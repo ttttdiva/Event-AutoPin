@@ -6,9 +6,9 @@
     "date": "2026-12-01"
   },
   "mobile": {
-    "version": "1.4.85",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.85/EventAutoPin.apk",
-    "notes": "優先度・同一地図の推定直線距離・既存フォロワー参考値を使う任意の巡回案。密集番号のズームと順一覧に対応し、未知・古い情報を明示します。",
-    "date": "2026-11-01"
+    "version": "1.4.86",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.86/EventAutoPin.apk",
+    "notes": "Xの公開投稿から、長文・記事・画像を取得できるようにしました。自己返信は対象イベントとサークルを照合してお品書きの解析に使います。",
+    "date": "2026-12-01"
   }
 }
