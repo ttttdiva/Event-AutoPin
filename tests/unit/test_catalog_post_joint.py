@@ -958,3 +958,50 @@ def test_validation_diagnostic_emits_only_structured_safe_fields(capsys):
     payload = json.loads(output.split("catalog_validation_diagnostic ", 1)[1])
     assert payload == {"run_id": "UNKNOWN", "stage": "validation", "path": "$.items[2].price", "code": "INVALID_PRICE"}
     assert "sk-SECRET" not in output
+
+@pytest.mark.parametrize("field,value,reason", [("event_match", "unknown", "event_unknown"),
+                                               ("circle_match", "mismatch", "circle_mismatch"),
+                                               ("classification", "preview", "preview")])
+def test_monitor_rejects_without_mutation_or_publication(tmp_path, monkeypatch, field, value, reason):
+    raw = result()
+    raw["circle_match"] = "match"
+    raw[field] = value
+    if value == "preview":
+        raw["items"] = []
+    processor, _, _, _ = prepare_processor(tmp_path, monkeypatch, [raw])
+    circle = Circle(name="circle", items=[{"name": "old"}])
+    outcome = asyncio.run(catalog_post.process_event_monitor_post(
+        processor, circle, POST, MEDIA, "event", "2026-09-13", URL,
+        circle_name="circle", space="A1", account="example"))
+    assert outcome == {"status": "rejected", "reason": reason}
+    assert circle.items == [{"name": "old"}]
+    assert not list(tmp_path.iterdir())
+
+
+def test_monitor_accepts_with_local_images_and_staged_circle(tmp_path, monkeypatch):
+    import io
+    raw = result()
+    raw["circle_match"] = "match"
+    processor, requests, downloads, _ = prepare_processor(tmp_path, monkeypatch, [raw])
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(image, format="PNG")
+    slots = []
+    async def loader(slot):
+        slots.append(slot)
+        return image.getvalue()
+    circle = Circle(name="circle", items=[{"name": "old"}])
+    outcome = asyncio.run(catalog_post.process_event_monitor_post(
+        processor, circle, POST, MEDIA, "event", "2026-09-13", URL,
+        circle_name="circle", space="A1", account="example", image_loader=loader))
+    assert outcome["status"] == "accepted"
+    assert circle.items == [{"name": "old"}]
+    assert outcome["circle"].items[0]["name"] == "新刊A"
+    assert slots == [0, 1] and downloads == []
+    assert len(outcome["created_images"]) == 2
+    assert all(p.is_file() and p.name.startswith("monitor_") for p in outcome["created_images"])
+    assert 'circle_match' in requests[0][1]
+
+
+def test_monitor_requires_valid_circle_schema():
+    with pytest.raises(ValueError, match="circle_match"):
+        CatalogPostAnalyzer.parse(json.dumps(result()), 2, POST, strict_circle=True)

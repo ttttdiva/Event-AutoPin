@@ -87,6 +87,7 @@ docs/mobile-item-purchase-ui.md
 docs/mockups/map-cell-highlight-ui-mock.html
 docs/public-repository-sync.md
 docs/catalog-joint-analysis.md
+docs/event-monitor-catalog.md
 docs/mobile-model-catalog.md
 docs/release-checklist.md
 docs/TWITTER_RATE_LIMIT.md
@@ -269,6 +270,7 @@ src/utils/archiver.py
 src/utils/atomic_json.py
 src/utils/catalog_image_analyzer.py
 src/utils/catalog_post_analyzer.py
+src/utils/event_monitor_client.py
 src/utils/catalog_updater.py
 src/utils/circle_master.py
 src/utils/circle_cut_vision.py
@@ -315,6 +317,8 @@ tests/unit/test_auto_coordinate_generator_event_json.py
 tests/unit/test_base_adapter.py
 tests/unit/test_catalog_geometry_resolver.py
 tests/unit/test_catalog_post_joint.py
+tests/unit/test_event_monitor_client.py
+tests/unit/test_event_monitor_flow.py
 tests/unit/test_post_model_settings_runtime.py
 tests/unit/test_coordinate_generation_diagnostics.py
 tests/unit/test_circle_master.py

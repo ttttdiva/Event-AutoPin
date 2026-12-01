@@ -156,6 +156,9 @@ class JSONReprocessor:
                 if update.get('items'):
                     circle['items'] = update['items']
 
+                if update.get('event_monitor_provenance'):
+                    circle['event_monitor_provenance'] = update['event_monitor_provenance']
+
                 if update.get('catalog_status'):
                     circle['catalog_status'] = update['catalog_status']
 
@@ -225,11 +228,11 @@ class JSONReprocessor:
 
         return data
 
-    def save_updated_json(self, data: Dict[str, Any], output_path: Optional[str] = None):
+    def save_updated_json(self, data: Dict[str, Any], output_path: Optional[str] = None, *, expected_sha256: Optional[str] = None):
         """更新されたevent.jsonを保存"""
         save_path = Path(output_path) if output_path else self.json_path
         try:
-            atomic_write_json(save_path, data)
+            atomic_write_json(save_path, data, expected_sha256=expected_sha256)
             self.logger.info(f"✅ event.jsonを更新しました: {save_path}")
         except Exception as e:
             self.logger.error(f"event.json保存エラー: {e}")

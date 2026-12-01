@@ -329,3 +329,23 @@ def test_parse_reply_handles_preamble_glued_to_first_row():
     found = parse_reply(text, ["kina", "zaku"])
     assert found["kina"].post_url == "https://x.com/kina/status/5" and not found["kina"].suspended
     assert found["zaku"].suspended and found["zaku"].post_url is None
+
+
+@pytest.mark.parametrize('code', ['unknown_delivery', 'cancelled'])
+def test_uncertain_monitor_delivery_stops_remaining_work_and_rescue(code):
+    searcher = fake_searcher([REPLY])
+    processor = make_processor(searcher)
+    legacy_calls = []
+    async def monitor(*_args):
+        raise GrokBuildError(code, 'pending')
+    async def legacy(*args):
+        legacy_calls.append(args)
+    processor._try_event_monitor = monitor
+    processor._process_single_circle = legacy
+    circles = circles_for('alice', 'bob')
+    run(processor, circles, on_event_monitor_commit=lambda *_: True)
+    assert not legacy_calls and not searcher.calls
+    assert processor.last_run_summary['status'] == 'failed'
+    assert processor.last_run_summary['grok_rescue']['reason'] == code
+    assert processor.last_run_summary['attempted_count'] == 1
+    assert processor.last_run_summary['target_outcomes'][1]['processing_status'] == 'not_attempted'

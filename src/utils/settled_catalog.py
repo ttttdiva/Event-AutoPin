@@ -6,6 +6,7 @@ event.json が既にあるイベントをもう一度フル実行しても、お
 """
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -86,6 +87,7 @@ class SettledCatalog:
                 for img in old.get("item_images") or []
                 if isinstance(img, dict) and img.get("path")
             ]
+            circle.event_monitor_provenance = deepcopy(old.get("event_monitor_provenance"))
             circle.catalog_status = old.get("catalog_status")
             circle.existing_only_status = old.get("existing_only_status")
             old_memo = [ln for ln in str(old.get("memo") or "").split(_MEMO_SEP) if ln]

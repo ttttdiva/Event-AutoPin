@@ -77,6 +77,8 @@ class Circle:
     sub_event: Optional[str] = None
     menu_url: Optional[str] = None
 
+    event_monitor_provenance: Optional[Dict[str, Any]] = None
+
     # 購入状態（0=未購入, 1=買えた, 2=買えなかった, 3=見送り）
     checked: int = 0
     
@@ -85,6 +87,8 @@ class Circle:
         data = self._base_dict()
         if self.sub_event:
             data['sub_event'] = self.sub_event
+        if self.event_monitor_provenance:
+            data['event_monitor_provenance'] = self.event_monitor_provenance
         if self.menu_url:
             data['menu_url'] = self.menu_url
         if self.circle_cut and self.circle_cut.source:

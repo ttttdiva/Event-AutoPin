@@ -45,3 +45,8 @@ app_backup.ab
 # 生成された検証結果と一時パッチ
 /artifacts/
 /shopping-app/temp/recommended-route-source.patch
+
+# Agent-owned local scratch, caches and worktrees
+/.runtime/codex-job-temp/
+/.runtime/claude-job-temp/
+/.runtime/agent-work/

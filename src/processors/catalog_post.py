@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
@@ -66,7 +67,9 @@ def _apply(processor: Any, circle: Any, state: Dict[str, Any], post_url: str) ->
 async def process_post(processor: Any, circle: Any, post_text: str, media_urls: List[str],
                        event_name: str, event_date: str = "", post_url: str = "",
                        deadline: Any = None, run_id: Optional[str] = None,
-                       trace: Any = None, manual: bool = False) -> Optional[str]:
+                       trace: Any = None, manual: bool = False,
+                       monitor_context: Optional[Dict[str, str]] = None,
+                       image_loader: Any = None) -> Any:
     """全画像の取得・検証が成功するまでCircleを書き換えない。
 
     戻り値はconfirmed/preview/absence。明示的な対象外はNone、取得・解析失敗は例外。
@@ -83,17 +86,28 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
     with tempfile.TemporaryDirectory(prefix=".catalog_joint_", dir=processor.output_path) as directory:
         paths = []
         names = []
-        for url in urls:
+        for slot, url in enumerate(urls):
             _check(deadline)
             suffix = Path(urlsplit(url).path).suffix.lower()
             if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
                 suffix = ".jpg"
             name = "catalog_" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24] + suffix
-            with trace_stage(run_id, "media.download", trace):
-                downloaded = await _await_with_optional_deadline(
-                    processor.twitter_extractor.download_catalog_image(url, Path(directory), name),
-                    deadline, stage="media.download",
-                )
+            if monitor_context is not None:
+                parsed = urlsplit(url)
+                if parsed.scheme != "https" or parsed.hostname != "pbs.twimg.com" or parsed.username or parsed.password or parsed.port not in (None, 443):
+                    raise ValueError("画像URLが不正です")
+            loaded = await image_loader(slot) if image_loader is not None else None
+            if loaded is not None:
+                if not isinstance(loaded, bytes) or not loaded:
+                    raise ValueError("画像データが不正です")
+                downloaded = Path(directory) / name
+                downloaded.write_bytes(loaded)
+            else:
+                with trace_stage(run_id, "media.download", trace):
+                    downloaded = await _await_with_optional_deadline(
+                        processor.twitter_extractor.download_catalog_image(url, Path(directory), name),
+                        deadline, stage="media.download",
+                    )
             _check(deadline)
             if not downloaded or not Path(downloaded).is_file():
                 raise RuntimeError("投稿の全画像を取得できないため、同時解析を中止します")
@@ -113,10 +127,22 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
                 additional_prompt=getattr(processor, "effective_additional_prompt", ""),
                 deadline=deadline, budget=deadline, stage="catalog.joint",
                 **({"manual": True} if manual else {}),
+                **({"circle_context": monitor_context} if monitor_context is not None else {}),
                 **({"run_id": run_id} if supports_keyword(processor.catalog_post_analyzer.analyze, "run_id") else {}),
             )
         _check(deadline)
         status = analysis["classification"]
+        if monitor_context is not None:
+            if status != "confirmed":
+                return {"status": "rejected", "reason": status}
+            if analysis.get("event_match") != "match":
+                return {"status": "rejected", "reason": "event_" + str(analysis.get("event_match", "unknown"))}
+            if analysis.get("circle_match") != "match":
+                return {"status": "rejected", "reason": "circle_" + str(analysis.get("circle_match", "unknown"))}
+            if not analysis.get("items") or not analysis.get("catalog_image_indices"):
+                return {"status": "rejected", "reason": "missing_evidence"}
+            prefix = hashlib.sha256((post_url + "\0" + repr(sorted(monitor_context.items()))).encode("utf-8")).hexdigest()[:20]
+            names = ["monitor_" + prefix + "_" + uuid.uuid4().hex + "_" + name for name in names]
         if status == "not_catalog":
             return None
         if status == "absence":
@@ -148,15 +174,53 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
             state = {"_partial_review": True, "items": items, "item_images": state["item_images"],
                      "review_notes": analysis["review_notes"]}
         # 全応答を検証した後で画像を公開する。非採用画像と一時ファイルは自動破棄される。
-        for i in indices:
+        created_images = []
+        try:
+            for i in indices:
+                _check(deadline)
+                target = processor.output_path / names[i - 1]
+                if monitor_context is None:
+                    os.replace(paths[i - 1], target)
+                else:
+                    try:
+                        with target.open("xb") as output:
+                            created_images.append(target)
+                            output.write(paths[i - 1].read_bytes())
+                    except FileExistsError:
+                        if target.read_bytes() != paths[i - 1].read_bytes():
+                            raise RuntimeError("公開画像の内容が一致しません")
             _check(deadline)
-            os.replace(paths[i - 1], processor.output_path / names[i - 1])
-        _check(deadline)
-        _apply(processor, circle, state, post_url)
+            _apply(processor, circle, state, post_url)
+        except BaseException:
+            for target in created_images:
+                target.unlink(missing_ok=True)
+            raise
         if state.get("_partial_review"):
             circle._joint_partial_state = state
         logger.info("本文と%d枚の画像から%d件の商品を同時解析しました (%s)", len(paths), len(items), analysis["model"])
+        if monitor_context is not None:
+            return {"status": "accepted", "reason": "confirmed_match", "circle": circle,
+                    "analysis": analysis, "created_images": created_images}
         return status
+
+
+async def process_event_monitor_post(processor: Any, circle: Any, post_text: str, media_urls: List[str],
+                                     event_name: str, event_date: str, post_url: str, *,
+                                     circle_name: str, space: str, account: str, image_loader: Any = None,
+                                     deadline: Any = None, run_id: Optional[str] = None, trace: Any = None) -> Dict[str, Any]:
+    parsed = urlsplit(post_url)
+    import re
+    if (parsed.scheme != "https" or parsed.hostname not in {"x.com", "twitter.com", "www.x.com", "www.twitter.com"}
+            or parsed.username or parsed.password or parsed.port not in (None, 443)
+            or not re.fullmatch(r"/[^/]+/status/\d+/?", parsed.path)):
+        raise ValueError("投稿URLが不正です")
+    if not media_urls or len(set(media_urls)) != len(media_urls):
+        return {"status": "rejected", "reason": "missing_media"}
+    staged = copy.deepcopy(circle)
+    return await process_post(processor, staged, post_text, media_urls, event_name, event_date, post_url,
+                              deadline=deadline, run_id=run_id, trace=trace,
+                              monitor_context={"circle_name": circle_name, "space": space, "account": account},
+                              image_loader=image_loader)
 
 
 async def process_candidates(processor: Any, circle: Any, candidates: List[Dict[str, Any]],

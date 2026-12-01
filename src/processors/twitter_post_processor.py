@@ -833,6 +833,7 @@ class TwitterPostProcessor:
         event: Event,
         debug_limit: int = None,
         on_circle_complete: Any = None,
+        on_event_monitor_commit: Any = None,
     ) -> List[Circle]:
         """
         サークルリストにTwitter情報を追加
@@ -925,6 +926,10 @@ class TwitterPostProcessor:
 
         self.last_run_summary["target_count"] = len(circles_with_twitter)
 
+        monitor_summary = {"candidate_count": 0, "accepted_count": 0,
+                           "fallback_count": 0, "legacy_search_count": 0, "skipped_search_count": 0,
+                           "rejected_reasons": {}, "elapsed_seconds": 0.0}
+        self.last_run_summary["event_monitor"] = monitor_summary
         target_outcomes = []
         for ordinal, circle in enumerate(circles_with_twitter, start=1):
             circle_index = getattr(circle, "_circle_index", None)
@@ -991,6 +996,7 @@ class TwitterPostProcessor:
         # X/Twitter scraping uses account rotation and checked-tweet bookkeeping.
         # Keep this sequential so per-circle state cannot be mixed.
         results = []
+        uncertain_grok_delivery = None
         continue_on_error = getattr(self.config, "continue_on_error", False)
         for circle in circles:
             circle._twitter_processing_succeeded = False
@@ -999,6 +1005,22 @@ class TwitterPostProcessor:
             self.last_run_summary["attempted_count"] += 1
             processing_error = None
             try:
+                monitor_accepted = False
+                if on_event_monitor_commit is not None:
+                    monitor_accepted = await self._try_event_monitor(
+                        circle, event, event_date, on_event_monitor_commit, monitor_summary)
+                if monitor_accepted:
+                    results.append(circle)
+                    circle._twitter_processing_succeeded = True
+                    target_outcome.update(fetch_outcome="catalog_found", processing_status="processed",
+                                          catalog_status="confirmed", item_count=len(circle.items),
+                                          item_image_count=len(circle.item_images),
+                                          persistence_status="saved", persisted_update=True)
+                    self.last_run_summary["catalog_found_count"] += 1
+                    continue
+                monitor_summary["legacy_search_count"] += 1
+                if on_event_monitor_commit is not None:
+                    monitor_summary["fallback_count"] += 1
                 results.append(
                     await self._process_single_circle(
                         circle,
@@ -1012,6 +1034,11 @@ class TwitterPostProcessor:
                 processing_error = e
 
             if processing_error is not None:
+                from ..utils.grok_build import GrokBuildError
+                if isinstance(processing_error, GrokBuildError) and processing_error.code in {
+                    "unknown_delivery", "cancelled"
+                }:
+                    uncertain_grok_delivery = processing_error.code
                 target_outcome.update(
                     fetch_outcome="processing_error",
                     processing_status="failed",
@@ -1019,7 +1046,7 @@ class TwitterPostProcessor:
                     item_count=len(getattr(circle, "items", []) or []),
                     item_image_count=len(getattr(circle, "item_images", []) or []),
                 )
-                if continue_on_error and not getattr(
+                if continue_on_error and not uncertain_grok_delivery and not getattr(
                     self.twitter_extractor, "_twscrape_unavailable_reason", None
                 ):
                     reason = f"{type(processing_error).__name__}: {processing_error}"
@@ -1127,15 +1154,22 @@ class TwitterPostProcessor:
 
         # twscrape後もお品書きが空のサークルをGrok Build(web検索)で再探索する。
         # 画像の解析は設定の画像モデルが行い、Grokの回答は投稿URLと状態の候補としてのみ使う。
-        try:
-            from .grok_rescue import run_grok_rescue
+        if uncertain_grok_delivery:
+            self.last_run_summary["grok_rescue"] = {
+                "status": "skipped", "reason": uncertain_grok_delivery,
+                "candidate_count": 0, "batches": 0, "processed": [],
+            }
+            logger.warning("Grok応答が未確定のため同一実行中の再探索を停止: %s", uncertain_grok_delivery)
+        else:
+            try:
+                from .grok_rescue import run_grok_rescue
 
-            self.last_run_summary["grok_rescue"] = await run_grok_rescue(
-                self, circles_with_twitter, results, event, event_date,
-                target_outcomes, on_circle_complete=on_circle_complete,
-            )
-        except Exception as rescue_error:  # noqa: BLE001 - 救済段は本処理を止めない
-            logger.warning("Grok再探索を実行できませんでした(続行): %s", type(rescue_error).__name__)
+                self.last_run_summary["grok_rescue"] = await run_grok_rescue(
+                    self, circles_with_twitter, results, event, event_date,
+                    target_outcomes, on_circle_complete=on_circle_complete,
+                )
+            except Exception as rescue_error:  # noqa: BLE001 - 救済段は本処理を止めない
+                logger.warning("Grok再探索を実行できませんでした(続行): %s", type(rescue_error).__name__)
 
         # 結果を統合
         updated_circles = self._merge_results(circles, circles_with_twitter, results)
@@ -1161,6 +1195,114 @@ class TwitterPostProcessor:
             )
 
         return updated_circles
+
+    async def _try_event_monitor(self, circle, event, event_date, commit, summary):
+        """48候補は保存と再読込が確認できた場合だけ通常探索を省略する。"""
+        import base64
+        from ..utils.event_monitor_client import EventMonitorClient
+        from ..utils.grok_build import GrokBuildError
+        started = time.monotonic()
+
+        def reject(reason):
+            reasons = summary["rejected_reasons"]
+            reasons[reason] = reasons.get(reason, 0) + 1
+
+        try:
+            client = EventMonitorClient.from_environment()
+            if client is None:
+                reject("provider_unconfigured")
+                return False
+            username = self._extract_username_from_url(circle.twitter_url)
+            if not username:
+                reject("invalid_account")
+                return False
+            args = dict(event_name=event.name, event_date=event_date.strftime("%Y-%m-%d"),
+                circle_id=hashlib.sha256((circle.name + "\0" + str(circle.space or "")).encode()).hexdigest(),
+                circle_name=circle.name, accounts=[{"platform": "twitter", "handle": username}], limit=5)
+            if circle.space:
+                args["space_number"] = circle.space
+            if event.venue:
+                args["venue"] = event.venue
+            response = await client.list_candidates(**args)
+            candidates = response.get("candidates", [])[:5]
+            summary["candidate_count"] += len(candidates)
+            if not candidates:
+                reject("no_candidates")
+            for candidate in candidates:
+                try:
+                    post_id = candidate["post_id"]
+                    media = candidate["media"]
+                    if (not isinstance(post_id, str) or not post_id.isdigit() or not media
+                            or str(candidate.get("url", "")).rstrip("/").rsplit("/", 1)[-1] != post_id):
+                        reject("candidate_invalid")
+                        continue
+                    if [item.get("slot") for item in media] != list(range(len(media))):
+                        reject("media_order_invalid")
+                        continue
+                    async def load(slot):
+                        item = media[slot]
+                        if not item.get("local_available"):
+                            return None
+                        data = await client.get_media(response["instance_id"], post_id, slot, item["url"])
+                        return base64.b64decode(data["content_base64"], validate=True)
+                    result = await catalog_post.process_event_monitor_post(
+                        self, circle, candidate.get("text", ""), [m["url"] for m in media],
+                        event.name, event_date, candidate["url"], circle_name=circle.name,
+                        space=circle.space or "", account=username, image_loader=load)
+                    if result.get("status") != "accepted":
+                        reject(str(result.get("reason") or "rejected"))
+                        continue
+                    staged = result["circle"]
+                    staged._checked_tweet_ids = sorted(set(getattr(staged, "_checked_tweet_ids", []) or []) | {int(post_id)})
+                    staged.event_monitor_provenance = {
+                        "instance_id": response["instance_id"], "post_id": post_id,
+                        "source_url": candidate["url"], "posted_at": candidate.get("posted_at"),
+                        "event_name": event.name, "event_date": event_date.strftime("%Y-%m-%d"),
+                        "circle_name": circle.name, "space": circle.space or "",
+                        "analysis": result["analysis"], "reason": result["reason"]}
+                    try:
+                        persisted = commit(circle, staged)
+                        if asyncio.iscoroutine(persisted):
+                            persisted = await persisted
+                    except Exception:
+                        # 結果不明の画像は参照されている可能性があるため保持する。
+                        reject("save_unknown")
+                        return False
+                    if not persisted:
+                        for image in result.get("created_images", []):
+                            try:
+                                image.unlink(missing_ok=True)
+                            except OSError:
+                                logger.warning("候補画像を削除できません: %s", image)
+                        reject("save_failed")
+                        return False
+                    circle.__dict__.update(staged.__dict__)
+                    summary["accepted_count"] += 1
+                    summary["skipped_search_count"] += 1
+                    return True
+                except GrokBuildError as exc:
+                    if exc.code in {"unknown_delivery", "cancelled"}:
+                        raise
+                    reject("analysis_error")
+                except ReprocessDeadlineExceeded:
+                    raise
+                except Exception as exc:
+                    logger.warning("48候補の解析に失敗: %s", type(exc).__name__)
+                    reject("analysis_error")
+            return False
+        except GrokBuildError as exc:
+            if exc.code in {"unknown_delivery", "cancelled"}:
+                raise
+            reject("analysis_error")
+            return False
+        except ReprocessDeadlineExceeded:
+            raise
+        except Exception as exc:
+            logger.warning("48候補を取得できません: %s", type(exc).__name__)
+            reject("provider_error")
+            return False
+        finally:
+            summary["elapsed_seconds"] += time.monotonic() - started
 
     async def _process_single_circle(
         self,

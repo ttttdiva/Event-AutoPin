@@ -925,11 +925,17 @@ class CircleListGenerator:
                             )
 
                 if circles and event:
+                    monitor_commit = None
+                    if os.environ.get("EVENT_AUTOPIN_EVENT_MONITOR_PATH"):
+                        formatter.carry_latest_manual_state = True
+                        monitor_commit = lambda original, staged: self._commit_event_monitor_circle(
+                            output_dir, event, original, staged)
                     # Twitter情報を追加
+                    twitter_kwargs = {"debug_limit": self.config.get("debug_limit")}
+                    if monitor_commit is not None:
+                        twitter_kwargs["on_event_monitor_commit"] = monitor_commit
                     updated_circles = asyncio.run(
-                        twitter_processor.process_circles(
-                            circles, event, debug_limit=self.config.get("debug_limit")
-                        )
+                        twitter_processor.process_circles(circles, event, **twitter_kwargs)
                     )
                     twitter_summary = dict(twitter_processor.last_run_summary)
                     result["twitter_processing"] = twitter_summary
@@ -1341,6 +1347,16 @@ class CircleListGenerator:
                 # event.json と同じく checked state もサークル単位で耐障害化する。
                 self._save_checked_tweets([circle], output_dir)
 
+            def checkpoint_monitor(original, staged):
+                saved = self._commit_event_monitor_circle(output_dir, event, original, staged)
+                if saved:
+                    refreshed = reprocessor.load_existing_json()
+                    if refreshed is None:
+                        raise RuntimeError("event monitor checkpoint reload failed")
+                    event_data.clear()
+                    event_data.update(refreshed)
+                return saved
+
             updated_circles = asyncio.run(
                 self._run_reprocess_targets(
                     circles_to_process,
@@ -1349,6 +1365,7 @@ class CircleListGenerator:
                     on_circle_complete=checkpoint_reprocess_circle,
                     allow_search=twitter_enabled,
                     source_prompts=source_prompts,
+                    on_event_monitor_commit=(checkpoint_monitor if twitter_enabled and os.environ.get("EVENT_AUTOPIN_EVENT_MONITOR_PATH") else None),
                 )
             )
             twitter_summary = dict(twitter_processor.last_run_summary)
@@ -1493,6 +1510,7 @@ class CircleListGenerator:
         on_circle_complete: Any = None,
         allow_search: bool = True,
         source_prompts: Optional[Dict[str, str]] = None,
+        on_event_monitor_commit: Any = None,
     ) -> List[Any]:
         """再処理対象を保存URL優先・timeline fallback付きで処理する。
 
@@ -1606,6 +1624,8 @@ class CircleListGenerator:
             kwargs = {"debug_limit": len(search_targets)}
             if on_circle_complete is not None:
                 kwargs["on_circle_complete"] = on_circle_complete
+            if on_event_monitor_commit is not None:
+                kwargs["on_event_monitor_commit"] = on_event_monitor_commit
             await twitter_processor.process_circles(search_targets, event, **kwargs)
             if isinstance(getattr(twitter_processor, "last_run_summary", None), dict):
                 search_summaries.append(dict(twitter_processor.last_run_summary))
@@ -1647,6 +1667,72 @@ class CircleListGenerator:
                 )
             twitter_processor.last_run_summary = merged_summary
         return circles_to_process
+
+    def _commit_event_monitor_circle(self, output_dir, event, original, staged):
+        """最新 event.json の対象だけを既存 reprocessor で条件付き保存する。"""
+        import hashlib
+        from copy import deepcopy
+        path = Path(output_dir) / "event.json"
+        try:
+            raw = path.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
+            saved_event = data.get("event") or {}
+            event_date = event.date.date().isoformat() if hasattr(event.date, "date") else str(event.date or "")[:10]
+            if saved_event.get("name") != event.name or str(saved_event.get("date") or "")[:10] != event_date:
+                return False
+            matches = [i for i, item in enumerate(data.get("circles") or [])
+                       if item.get("name") == original.name and (item.get("space") or "") == (original.space or "")]
+            if len(matches) != 1:
+                return False
+            idx = matches[0]
+            from src.utils.url_validation import normalize_twitter_profile_url
+            account = normalize_twitter_profile_url(original.twitter_url)
+            existing_account = data["circles"][idx].get("twitter_url")
+            normalized_existing = normalize_twitter_profile_url(existing_account) if existing_account else None
+            if not account or (existing_account and (not normalized_existing or normalized_existing.lower() != account.lower())):
+                return False
+            old = deepcopy(data["circles"][idx])
+            data["circles"][idx]["twitter_url"] = account
+            staged._circle_index = idx
+            provenance = staged.event_monitor_provenance
+            provenance["event_id"] = hashlib.sha256((event.name + "\0" + event_date + "\0" + str(event.url or "")).encode()).hexdigest()
+            provenance["circle_id"] = hashlib.sha256((original.name + "\0" + str(original.space or "")).encode()).hexdigest()
+            update = self._build_reprocess_update(staged)
+            if not update:
+                return False
+            update["event_monitor_provenance"] = provenance
+            reprocessor = JSONReprocessor(str(path), self.logger, str(output_dir))
+            reprocessor.update_catalog_links(data, [update])
+            target = data["circles"][idx]
+            target["item_images"] = [{"path": image.path, "source": image.source} for image in staged.item_images]
+            from src.formatters.json_formatter import JSONFormatter
+            JSONFormatter._carry_circle_manual_state([old], [target])
+            expected = hashlib.sha256(raw).hexdigest()
+            try:
+                reprocessor.save_updated_json(data, expected_sha256=expected)
+            except FileExistsError:
+                return False
+            except Exception:
+                # replace後のエラーでは read-back で確定する。結果不明なら呼出元に伝える。
+                try:
+                    check = json.loads(path.read_text(encoding="utf-8"))
+                    if check != data:
+                        raise RuntimeError("event monitor save result unknown")
+                except Exception as read_error:
+                    raise RuntimeError("event monitor save result unknown") from read_error
+            try:
+                check = json.loads(path.read_text(encoding="utf-8"))
+                saved = check["circles"][idx]
+            except (OSError, ValueError, KeyError, TypeError, IndexError) as read_error:
+                raise RuntimeError("event monitor read-back unavailable") from read_error
+            if (saved.get("event_monitor_provenance") != provenance or saved.get("items") != target.get("items")
+                    or saved.get("item_images") != target.get("item_images")):
+                raise RuntimeError("event monitor read-back mismatch")
+            if not all((Path(output_dir) / image.path).is_file() for image in staged.item_images):
+                raise RuntimeError("event monitor image missing after save")
+            return True
+        except (FileNotFoundError, ValueError, KeyError, TypeError, IndexError):
+            return False
 
     def _build_reprocess_update(self, circle: Any) -> Optional[Dict[str, Any]]:
         """Circle の再処理結果を event.json 更新形式へ変換する。"""

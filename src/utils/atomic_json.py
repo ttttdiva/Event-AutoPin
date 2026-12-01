@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import tempfile
 import threading
@@ -36,6 +37,7 @@ def atomic_write_json(
     *,
     indent: int = 2,
     trailing_newline: bool = True,
+    expected_sha256: Optional[str] = None,
 ) -> None:
     """Serialize *data* to a sibling temp file and atomically replace *path*.
 
@@ -66,6 +68,13 @@ def atomic_write_json(
         # denied on Windows.  Serialize publication and retry only bounded
         # sharing/access errors; the destination remains intact on failure.
         with _REPLACE_LOCK:
+            if expected_sha256 is not None:
+                try:
+                    actual = hashlib.sha256(destination.read_bytes()).hexdigest()
+                except FileNotFoundError:
+                    actual = None
+                if actual != expected_sha256:
+                    raise FileExistsError("event.json changed during conditional save")
             last_error: Optional[OSError] = None
             for attempt in range(20):
                 try:

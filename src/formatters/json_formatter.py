@@ -116,6 +116,27 @@ class JSONFormatter(BaseOutputFormatter):
             except (json.JSONDecodeError, OSError):
                 pass
 
+        # 先読みの間に更新された購入状態を最終出力に引き継ぐ。
+        if getattr(self, 'carry_latest_manual_state', False) and existing_path.exists():
+            with existing_path.open('r', encoding='utf-8') as handle:
+                latest = json.load(handle)
+            latest_circles = latest.get('circles') or []
+            new_circles = data.get('circles') or []
+            self._carry_circle_manual_state(latest_circles, new_circles)
+            # 明示的に未購入へ戻した状態も古い baseline で上書きしない。
+            for circle in new_circles:
+                matches = [old for old in latest_circles if self._circle_key(old) == self._circle_key(circle)]
+                if len(matches) == 1:
+                    old = matches[0]
+                    for key in ('checked', 'priority_color', 'pin_x', 'pin_y', 'map_number'):
+                        if key in old:
+                            circle[key] = deepcopy(old[key])
+                    old_items = {str(item.get('name') or ''): item for item in old.get('items') or [] if isinstance(item, dict)}
+                    for item in circle.get('items') or []:
+                        previous = old_items.get(str(item.get('name') or ''))
+                        if previous and 'checked' in previous:
+                            item['checked'] = previous['checked']
+
         # Grok再探索などで記録したXアカウント状態は、お品書き未取得のサークル分を次回へ引き継ぐ。
         if self._baseline_existing is not None:
             previous = (self._baseline_existing.get('metadata') or {}).get('x_account_status')
