@@ -308,6 +308,7 @@ src/utils/site_parsing_llm.py
 src/utils/twitter_extractor.py
 src/utils/twitter_extractor_v2.py
 src/utils/url_validation.py
+src/utils/x_public_post.py
 tests/__init__.py
 tests/conftest.py
 tests/README.md

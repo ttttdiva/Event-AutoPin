@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from ..models import ItemImage
 from ..utils.reprocess_deadline import ReprocessDeadlineExceeded
 from ..utils.reprocess_trace import supports_keyword, trace_stage
+from ..utils.x_public_post import catalog_self_replies
 
 logger = logging.getLogger(__name__)
 _FIELDS = ("items", "item_images", "catalog_status", "existing_only_status", "_detected_genre", "_product_types")
@@ -44,7 +45,10 @@ def _apply(processor: Any, circle: Any, state: Dict[str, Any], post_url: str) ->
                 circle.items.append(item)
                 known.add(key)
         existing_paths = {image.path for image in circle.item_images}
-        circle.item_images.extend(copy.deepcopy(image) for image in state["item_images"] if image.path not in existing_paths)
+        for image in state["item_images"]:
+            if image.path not in existing_paths:
+                circle.item_images.append(copy.deepcopy(image))
+                existing_paths.add(image.path)
         circle.catalog_status = "needs_recheck"
         for note in state["review_notes"]:
             if note not in (circle.memo or ""):
@@ -68,6 +72,7 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
                        event_name: str, event_date: str = "", post_url: str = "",
                        deadline: Any = None, run_id: Optional[str] = None,
                        trace: Any = None, manual: bool = False,
+                       preserve_existing: bool = False,
                        monitor_context: Optional[Dict[str, str]] = None,
                        image_loader: Any = None) -> Any:
     """全画像の取得・検証が成功するまでCircleを書き換えない。
@@ -170,9 +175,9 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
                  "existing_only_status": "既刊のみ" if analysis["is_existing_only"] else None,
                  "_detected_genre": processor._infer_genre_from_items(items),
                  "_product_types": list(dict.fromkeys(item["type"] for item in items if item["type"]))}
-        if manual and analysis.get("review_notes"):
+        if preserve_existing or (manual and analysis.get("review_notes")):
             state = {"_partial_review": True, "items": items, "item_images": state["item_images"],
-                     "review_notes": analysis["review_notes"]}
+                     "review_notes": analysis.get("review_notes") or []}
         # 全応答を検証した後で画像を公開する。非採用画像と一時ファイルは自動破棄される。
         created_images = []
         try:
@@ -279,8 +284,12 @@ async def process_direct_post(processor: Any, circle: Any, tweet_id: str, post_u
         _check(deadline)
         _apply(processor, circle, cache[key], post_url)
         return True
-    tweet = await _call_with_optional_deadline(processor._fetch_tweet_detail, tweet_id,
-                                               deadline=deadline, run_id=run_id, trace=trace)
+    fetch = processor._fetch_tweet_detail
+    tweet = await _call_with_optional_deadline(
+        fetch, tweet_id, deadline=deadline, run_id=run_id, trace=trace,
+        **({"use_public": manual, "include_replies": manual}
+           if supports_keyword(fetch, "include_replies") else {}),
+    )
     _check(deadline)
     if not tweet or not (tweet.get("text") or tweet.get("media_urls")):
         processor._last_direct_post_outcome = "fetch_failed"
@@ -288,9 +297,36 @@ async def process_direct_post(processor: Any, circle: Any, tweet_id: str, post_u
     staged = copy.copy(circle)
     staged.items = copy.deepcopy(circle.items)
     staged.item_images = copy.deepcopy(circle.item_images)
+    partial_thread = tweet.get("replies_partial", False)
     status = await process_post(processor, staged, tweet.get("text", ""), tweet.get("media_urls", []) or [],
-                                event_name, post_url=post_url, deadline=deadline, run_id=run_id, trace=trace, manual=manual)
+                                event_name, post_url=post_url, deadline=deadline, run_id=run_id,
+                                trace=trace, manual=manual, preserve_existing=partial_thread)
     _check(deadline)
+    if status in {"confirmed", "preview"} and partial_thread:
+        partial_state = getattr(staged, "_joint_partial_state", None) or {
+            "_partial_review": True, "items": [], "item_images": [], "review_notes": [],
+        }
+        event_date = str(getattr(processor.config, "event_date", "") or "")
+        for reply in catalog_self_replies(tweet, circle.twitter_url, event_name, event_date):
+            candidate = copy.copy(circle)
+            candidate.items, candidate.item_images = [], []
+            try:
+                reply_status = await process_post(
+                    processor, candidate, reply["text"], reply["media_urls"], event_name,
+                    post_url=reply["url"], deadline=deadline, run_id=run_id, trace=trace,
+                    preserve_existing=True,
+                )
+            except ReprocessDeadlineExceeded:
+                raise
+            except Exception as exc:
+                logger.info("自己返信 %s の解析に失敗しました (%s)", reply["id"], type(exc).__name__)
+                continue
+            if reply_status == "confirmed":
+                evidence = candidate._joint_partial_state
+                for field in ("items", "item_images", "review_notes"):
+                    partial_state[field].extend(evidence[field])
+        staged._joint_partial_state = partial_state
+        status = "confirmed"
     if status is None:
         processor._last_direct_post_outcome = "not_catalog"
         return False
@@ -298,6 +334,7 @@ async def process_direct_post(processor: Any, circle: Any, tweet_id: str, post_u
     state = (getattr(staged, "_joint_partial_state", None) or _snapshot(staged) if status == "confirmed" else
              {"absence_status": "欠席"} if status == "absence" else {"catalog_status": "preview"})
     _check(deadline)
-    cache[key] = copy.deepcopy(state)
+    if not partial_thread:
+        cache[key] = copy.deepcopy(state)
     _apply(processor, circle, state, post_url)
     return True

@@ -29,6 +29,7 @@ from ..utils.reprocess_trace import (
     trace_stage,
 )
 from ..utils.url_validation import normalize_twitter_profile_url
+from ..utils.x_public_post import PublicPostError, fetch_public_post
 from ..utils.llm_attempts import (
     api_models_from_attempts,
     build_image_llm_attempts,
@@ -1685,9 +1686,12 @@ class TwitterPostProcessor:
             run_id=run_id,
             trace=trace,
             deadline=deadline,
+            **({"use_public": manual} if supports_keyword(self._fetch_tweet_detail, "use_public") else {}),
         )
         if deadline is not None:
             deadline.require_time(stage="twitter.tweet_details")
+        if not (tweet_detail.get("text") or tweet_detail.get("media_urls")):
+            return False
         updated = False
 
         if post_url and post_url not in (circle.memo or ""):
@@ -1876,6 +1880,43 @@ class TwitterPostProcessor:
         run_id: Optional[str] = None,
         trace: Any = None,
         deadline: Optional[ReprocessDeadline] = None,
+        *,
+        use_public: bool = True,
+        include_replies: bool = False,
+    ) -> Dict[str, Any]:
+        """個別投稿は公開取得を優先し、不足時に既存の認証取得を試す。"""
+        failure = None
+        if use_public:
+            try:
+                with trace_stage(run_id, "twitter.public_post", trace):
+                    detail = await _await_with_optional_deadline(
+                        fetch_public_post(tweet_id, include_replies=include_replies),
+                        deadline, stage="twitter.public_post",
+                    )
+                logger.info("X投稿 %s を公開取得しました (%s、自己返信%d件、引用%s)",
+                            tweet_id, detail["source"], len(detail["self_replies"]),
+                            "あり" if detail["quoted_post"] else "なし")
+                if detail.get("related_lookup_error"):
+                    logger.info("X投稿 %s の関連投稿取得は部分結果です (%s)",
+                                tweet_id, detail["related_lookup_error"])
+                return detail
+            except PublicPostError as exc:
+                failure = exc
+                logger.info("X投稿 %s の公開取得に失敗したためtwscrapeへ切り替えます (%s)", tweet_id, exc)
+        detail = await self._fetch_tweet_detail_with_twscrape(tweet_id, run_id, trace, deadline)
+        if use_public:
+            if failure and failure.incomplete:
+                logger.info("X投稿 %s の全文はtwscrapeの応答から確認できませんでした", tweet_id)
+                return {}
+            logger.info("X投稿 %s のtwscrapeフォールバック結果は%sです", tweet_id, "取得成功" if detail else "取得不能")
+        return detail
+
+    async def _fetch_tweet_detail_with_twscrape(
+        self,
+        tweet_id: str,
+        run_id: Optional[str] = None,
+        trace: Any = None,
+        deadline: Optional[ReprocessDeadline] = None,
     ) -> Dict[str, Any]:
         """twscrapeでツイート1件を取得し、本文とメディアURLを返す"""
         try:
@@ -1900,7 +1941,7 @@ class TwitterPostProcessor:
                 )
                 if deadline is not None:
                     deadline.require_time(stage="twitter.tweet_details")
-            if not tweet:
+            if not tweet or str(tweet.id) != tweet_id:
                 return {}
 
             media_urls: List[str] = []
@@ -1931,7 +1972,7 @@ class TwitterPostProcessor:
 
     async def _fetch_tweet_media(self, tweet_id: str) -> List[str]:
         """twscrape でツイート1件を取得し、メディアURLリストを返す"""
-        tweet_detail = await self._fetch_tweet_detail(tweet_id)
+        tweet_detail = await self._fetch_tweet_detail_with_twscrape(tweet_id)
         if tweet_detail:
             return list(tweet_detail.get("media_urls", []))
         return []

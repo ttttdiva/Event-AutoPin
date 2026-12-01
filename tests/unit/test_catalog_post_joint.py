@@ -464,6 +464,35 @@ def test_direct_post_joint_replaces_catalog_preserves_checks_and_image_mapping(t
     assert not list(tmp_path.glob(".catalog_joint_*"))
 
 
+def test_partial_thread_only_adds_items_from_current_event(tmp_path, monkeypatch):
+    old = {"name": "手動登録", "price": 900, "checked": 1}
+    reply_url = "https://x.com/example/status/124"
+    processor, requests, _, _ = prepare_processor(tmp_path, monkeypatch, [
+        result(product(name="主投稿の商品")),
+        result(product(name="今年の追加品"), event_match="match"),
+    ])
+
+    async def fetch(_tweet_id, **_kwargs):
+        return {
+            "text": "東京創作祭のお品書き", "media_urls": MEDIA, "author": "example", "replies_partial": True,
+            "self_replies": [
+                {"id": "124", "text": "2026/9/13 東京創作祭で追加品を頒布", "media_urls": MEDIA, "url": reply_url},
+                {"id": "125", "text": "2025/9/13 東京創作祭で旧作を頒布", "media_urls": MEDIA},
+                {"id": "126", "text": "2026/9/13 東京創作祭で別サークルへの委託頒布", "media_urls": MEDIA},
+            ],
+        }
+
+    processor._fetch_tweet_detail = fetch
+    circle = Circle(name="circle", twitter_url="https://x.com/example", items=[old], item_images=[ItemImage(path="old.png")])
+    assert asyncio.run(processor.process_circle_from_post_url(circle, URL, "東京創作祭"))
+    assert len(requests) == 2
+    assert circle.items[0] == old
+    assert circle.item_images[0].path == "old.png"
+    assert circle.items[-1]["catalog_evidence"]["source_url"] == reply_url
+    assert circle.catalog_status == "needs_recheck"
+    assert not processor._joint_post_cache
+
+
 def test_free_correction_overrides_old_nonzero_price(tmp_path, monkeypatch):
     raw = result(product(price=0, price_basis="free_explicit", price_text="無料", price_image_index=0, text_evidence="新刊Aは無料"))
     processor, _, _, _ = prepare_processor(tmp_path, monkeypatch, [raw])

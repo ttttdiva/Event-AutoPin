@@ -15,6 +15,11 @@ new Function("exports", ts.transpileModule(
   fs.readFileSync(path.join(__dirname, "../database-core.ts"), "utf8"),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
 ).outputText)(coreExports);
+const lookupExports = {};
+new Function("exports", ts.transpileModule(
+  fs.readFileSync(path.join(__dirname, "x-post-lookup.ts"), "utf8"),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
+).outputText)(lookupExports);
 const oldCut = "file:///documents/images/1/items/old-cut.jpg";
 const oldImage = "file:///documents/images/1/items/old-other.jpg";
 const postUrl = "https://x.com/example/status/123";
@@ -46,6 +51,7 @@ function harness(result, options = {}) {
   }
   options.setup?.(sqlite);
   const files = new Set([oldCut, oldImage]);
+  const hashes = new Map([[oldCut, "old-cut"], [oldImage, "old-image"]]);
   const deleted = [];
   const registeredCuts = [];
   let downloads = 0;
@@ -71,11 +77,12 @@ function harness(result, options = {}) {
   const mocks = {
     "expo-file-system/legacy": {
       documentDirectory: "file:///documents/",
-      async getInfoAsync(uri) { return { exists: files.has(uri) }; },
+      async getInfoAsync(uri) { return { exists: files.has(uri), md5: hashes.get(uri) }; },
       async makeDirectoryAsync(uri) { files.add(uri); },
       async copyAsync({ from, to }) {
         assert.ok(files.has(from));
         files.add(to);
+        if (hashes.has(from)) hashes.set(to, hashes.get(from));
         if (options.failCopy) throw new Error("画像コピー失敗");
       },
       async deleteAsync(uri) {
@@ -107,7 +114,11 @@ function harness(result, options = {}) {
       async getCatalogPostReasoningEffort() { return options.effort ?? "none"; },
     },
     "./x-post-lookup": {
-      async fetchXPostDetail() { options.duringFetch?.(sqlite); return { text: "投稿全文", imageUrls: result.image_urls ?? [] }; },
+      catalogSelfReplies: lookupExports.catalogSelfReplies,
+      async fetchXPostDetail() {
+        options.duringFetch?.(sqlite);
+        return { text: "投稿全文", imageUrls: result.image_urls ?? [], ...options.post };
+      },
     },
     "./image-downloader": {
       guessExt: () => "jpg",
@@ -116,6 +127,7 @@ function harness(result, options = {}) {
         if (downloads === options.failDownloadAt) return null;
         const localPath = directory + name;
         files.add(localPath);
+        if (options.imageHashes?.[url]) hashes.set(localPath, options.imageHashes[url]);
         return { localPath, filename: name };
       },
     },
@@ -126,6 +138,7 @@ function harness(result, options = {}) {
     LlmClient: class {
       constructor(model) { assert.deepEqual(model, options.model ?? { id: "gpt-test", apiType: "openai" }); }
       async analyzePost(prompt, urls, requestOptions) {
+        if (prompt.startsWith("確認済み自己返信")) return options.analyzeReplies(prompt, urls, sqlite);
         assert.match(prompt, /投稿全文/);
         assert.deepEqual(urls, result.image_urls ?? []);
         assert.equal(requestOptions.reasoningEffort, options.effort ?? "none");
@@ -157,6 +170,58 @@ function harness(result, options = {}) {
     close() { sqlite.close(); },
   };
 }
+
+const replyPost = {
+  author: "example", text: "投稿全文・東京創作祭のお品書き", repliesPartial: true,
+  selfReplies: [
+    { id: "124", author: "example", parentId: "123", text: "2026/9/13 東京創作祭で新作を頒布" },
+    { id: "125", author: "example", parentId: "124", text: "2025/9/13 東京創作祭で旧作を頒布" },
+    { id: "126", author: "example", parentId: "123", text: "2026/9/13 東京創作祭で別サークルへの委託頒布" },
+  ],
+};
+function setupReplyTarget(db) {
+  db.exec(`CREATE TABLE events (id INTEGER PRIMARY KEY, name TEXT, date TEXT);
+    INSERT INTO events VALUES (1, '東京創作祭', '2026-09-13');
+    ALTER TABLE circles ADD COLUMN twitter_url TEXT;
+    UPDATE circles SET twitter_url = 'https://x.com/example';`);
+}
+
+test("自己返信は対象年・サークルを照合して追加し、既存品と重複画像を守る", async () => {
+  const h = harness({ classification: "confirmed", items: [], image_urls: ["same.jpg", "new.jpg"] }, {
+    setup: setupReplyTarget, post: replyPost, imageHashes: { "same.jpg": "old-image", "new.jpg": "new-photo" },
+    analyzeReplies(prompt, urls) {
+      assert.match(prompt, /新作を頒布/);
+      assert.doesNotMatch(prompt, /旧作|委託頒布/);
+      assert.deepEqual(urls, []);
+      return JSON.stringify({ classification: "confirmed", items: [
+        { name: "既存の商品", type: "本", price: 100 },
+        { name: "新作", type: "本", price: 400 },
+      ] });
+    },
+  });
+  try {
+    const result = await h.run();
+    assert.equal(result.success, true);
+    assert.equal(result.imageCount, 1);
+    assert.deepEqual(h.rows("items").map(item => item.price), [500, 400]);
+    assert.equal(h.rows("item_images").length, 3);
+    assert.equal(h.rows("circles")[0].catalog_status, "needs_recheck");
+  } finally { h.close(); }
+});
+
+test("返信解析後にXアカウントが変更されれば更新を中止", async () => {
+  const h = harness({ classification: "preview", items: [] }, {
+    setup: setupReplyTarget, post: replyPost,
+    analyzeReplies(_prompt, _urls, db) {
+      db.exec("UPDATE circles SET twitter_url = 'https://x.com/other'");
+      return JSON.stringify({ classification: "confirmed", items: [{ name: "新作", price: 400 }] });
+    },
+  });
+  try {
+    await assert.rejects(h.run(), /Xアカウントが変更/);
+    h.assertPreserved();
+  } finally { h.close(); }
+});
 
 test("空の投稿解析では既存の頒布物・画像・購入状態を変更しない", async () => {
   const h = harness({ image_urls: [], items: [] });
