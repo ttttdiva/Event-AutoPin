@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.41",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.41/EventAutoPin.exe",
-    "notes": "クロール実行画面を2カラム化し、ソース・AIモデル設定と実行管理を統合。Grok検索3方式、設定検証、バックアップ、再処理の反映を改善。",
-    "date": "2026-11-03"
+    "version": "0.1.42",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.42/EventAutoPin.exe",
+    "notes": "EventMonitorのイベント投稿をおしながき候補に使い、一致した投稿を保存できた場合に探索を省略します。",
+    "date": "2026-12-01"
   },
   "mobile": {
     "version": "1.4.85",
