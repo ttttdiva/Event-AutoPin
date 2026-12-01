@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.42",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.42/EventAutoPin.exe",
-    "notes": "EventMonitorのイベント投稿をおしながき候補に使い、一致した投稿を保存できた場合に探索を省略します。",
+    "version": "0.1.43",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.43/EventAutoPin.exe",
+    "notes": "Xの公開投稿取得を改善しました。Cookie不要で本文と画像を取得し、長文と記事を補完します。自己返信は対象イベントとサークルを照合してお品書き解析に利用します。",
     "date": "2026-12-01"
   },
   "mobile": {
