@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.43",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.43/EventAutoPin.exe",
-    "notes": "Xの公開投稿取得を改善しました。Cookie不要で本文と画像を取得し、長文と記事を補完します。自己返信は対象イベントとサークルを照合してお品書き解析に利用します。",
-    "date": "2026-12-01"
+    "version": "0.1.45",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.45/EventAutoPin.exe",
+    "notes": "GPT‑6.1 Solの推論強度highに対応しました。X検索期間と取得・判定・保存件数の表示、会場地図からの座標再生成、端のピンの保存を修正しました。",
+    "date": "2026-12-02"
   },
   "mobile": {
     "version": "1.4.86",
