@@ -9342,6 +9342,7 @@ function isValidEventDate(value: unknown): value is string {
   applyOperationEvent({ type: "request-pipeline" });
   setEventPipelineButtonsDisabled(true);
   let pipelineRunState: CrawlPipelineRunState | "invalid" = "complete";
+  let pipelineResultText = "";
   try {
   const crawlSettings = currentCrawlSettings();
   const formSources = ensureCrawlSourcesFromForm();
@@ -9560,6 +9561,7 @@ function isValidEventDate(value: unknown): value is string {
   // 再処理モードの場合はプレビューなしで直接実行
   if (crawlSettings.reprocess) {
     const response = await runJob("run_main_pipeline", payload, true);
+    pipelineResultText = resultEl.textContent ?? "";
     pipelineRunState = crawlPipelineRunState(response);
     if (!(await reloadExternalEvent(externalReloadOwner))) {
       pipelineRunState = "error";
@@ -9639,6 +9641,7 @@ function isValidEventDate(value: unknown): value is string {
   resultEl.textContent = "収集処理を実行中...";
   }
   const pipelineResponse = await runJob("run_main_pipeline", payload, true);
+  pipelineResultText = resultEl.textContent ?? "";
   pipelineRunState = crawlPipelineRunState(pipelineResponse);
   if (!(await reloadExternalEvent(externalReloadOwner))) {
     pipelineRunState = "error";
@@ -9701,6 +9704,12 @@ function isValidEventDate(value: unknown): value is string {
     pipelineRunState = "error";
     resultEl.textContent = `パイプライン実行エラー: ${String(error)}`;
   } finally {
+    // イベント再読込の通知と、実行結果の件数・エラーを同じ欄に残す。
+    const reloadNotice = resultEl.textContent ?? "";
+    if (pipelineResultText && reloadNotice !== pipelineResultText) {
+      resultEl.textContent = reloadNotice ? `${pipelineResultText}\n\n${reloadNotice}` : pipelineResultText;
+      resultEl.scrollTop = resultEl.scrollHeight;
+    }
     if (isPipelineOperation(operationState)) {
       applyOperationEvent({ type: "finish-pipeline" });
     }

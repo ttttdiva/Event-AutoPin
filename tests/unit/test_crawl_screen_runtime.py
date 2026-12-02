@@ -669,6 +669,31 @@ def test_crawl_busy_event_switch_double_run_and_failure_recovery():
 
 
 @pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")
+def test_partial_catalog_result_remains_visible_after_event_reload():
+    with _crawl_page(event_entries=_event_entries()) as (page, _run_dir):
+        _select_event(page, "ui07-crawl-a")
+        page.locator("#reprocess").select_option("true")
+        page.evaluate(
+            """() => { window.__eventAutoPinPostModelFixture.pipelineResult = {
+              ok: true, bridge: { status: 'partial', twitter_processing: {
+                status: 'partial', target_count: 2, raw_timeline_post_count: 3,
+                ai_checked_post_count: 2, ai_filter_call_count: 1, saved_catalog_count: 1,
+                saved_item_count: 8, saved_item_image_count: 2, needs_recheck_count: 1,
+                target_outcomes: [{catalog_status: 'needs_recheck'}],
+              } },
+            }; }"""
+        )
+        page.locator("#runPipelineBtn").click()
+        page.locator('.crawl-run-bar[data-state="partial"]').wait_for(state="visible", timeout=30_000)
+        result = page.locator("#result").inner_text()
+        assert "一部未解決" in result
+        assert "タイムライン 3件" in result
+        assert "AI判定: 2件・1回" in result
+        assert "おしながき 1件 / 品目 8件 / 画像 2件" in result
+        assert "おしながき要再確認: 1件" in result
+
+
+@pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")
 def test_crawl_preset_theme_help_and_responsive_layout():
     """preset保存/選択/削除、theme、help、主要viewportの到達性を確認する。"""
 

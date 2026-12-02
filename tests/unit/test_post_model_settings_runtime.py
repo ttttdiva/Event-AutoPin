@@ -425,6 +425,9 @@ export async function invoke(command, args = {}) {
     if (args.job === "run_main_pipeline" && fixture.pipelineFailure) {
       return { ok: false, bridge: { status: "error", error: "fixture-pipeline-failure" } };
     }
+    if (args.job === "run_main_pipeline" && fixture.pipelineResult) {
+      return fixture.pipelineResult;
+    }
     return { ok: true, bridge: { status: "ok", data: {} } };
   }
   throw new Error("UI07 post model fixture blocked Tauri command: " + command);
