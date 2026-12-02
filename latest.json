@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.45",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.45/EventAutoPin.exe",
-    "notes": "GPT‑6.1 Solの推論強度highに対応しました。X検索期間と取得・判定・保存件数の表示、会場地図からの座標再生成、端のピンの保存を修正しました。",
+    "version": "0.1.46",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.46/EventAutoPin.exe",
+    "notes": "おしながきに要確認の品目がある場合も、確認できた品目・根拠画像・投稿URLを保存します。要再確認の表示と絞り込みを追加し、再処理時に既存の品目と画像を保持します。",
     "date": "2026-12-02"
   },
   "mobile": {
