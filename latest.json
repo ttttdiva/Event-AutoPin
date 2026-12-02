@@ -6,9 +6,9 @@
     "date": "2026-12-02"
   },
   "mobile": {
-    "version": "1.4.86",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.86/EventAutoPin.apk",
-    "notes": "Xの公開投稿から、長文・記事・画像を取得できるようにしました。自己返信は対象イベントとサークルを照合してお品書きの解析に使います。",
-    "date": "2026-12-01"
+    "version": "1.4.87",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.87/EventAutoPin.apk",
+    "notes": "イベント地図の再読込、購入状態の連動と保持、0円の入力、頒布物の並べ替え・保存を修正しました。",
+    "date": "2026-12-02"
   }
 }
