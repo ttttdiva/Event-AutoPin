@@ -26,7 +26,6 @@ import {
   getCircle,
   getEventSummary,
   updateCirclePurchaseStatus,
-  updateItemsFromCirclePurchaseStatus,
   getEventMaps,
   getItemImagesByCircle,
   updateCirclePin,
@@ -104,6 +103,7 @@ export default function CircleListScreen() {
   const [event, setEvent] = useState<EventType | null>(null);
   const [expandedCircleId, setExpandedCircleId] = useState<number | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const showMap = viewMode === "map" || viewMode === "split";
   const [mapFmpRequest, setMapFmpRequest] = useState<{
     key: string;
     startedAt: number | null;
@@ -119,6 +119,7 @@ export default function CircleListScreen() {
   );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [dataRevision, setDataRevision] = useState(0);
   const [favorites, setFavorites] = useState<FavoriteCircle[]>([]);
   const [favoritesLoaded, setFavoritesLoaded] = useState(false);
   const localShoppingStartedAt = event?.shoppingStartedAt ?? null;
@@ -151,6 +152,7 @@ export default function CircleListScreen() {
   // 経過時間
   const searchRequestRef = useRef(0);
   const mapRequestRef = useRef(0);
+  const mapLoadedRevisionRef = useRef<number | null>(null);
   const loadEpochGuardRef = useRef(createLoadEpochGuard());
   const activeEventIdRef = useRef(eventId);
   activeEventIdRef.current = eventId;
@@ -385,8 +387,9 @@ export default function CircleListScreen() {
           : mapped;
       });
       setCircles(mappedCircles);
-      setMaps([]);
-      setItemNamesMap(new Map());
+      ++mapRequestRef.current;
+      ++searchRequestRef.current;
+      setDataRevision((revision) => revision + 1);
       if (!summary) return;
     } catch (e) {
       console.error("データ読み込みエラー:", e);
@@ -416,8 +419,10 @@ export default function CircleListScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     await loadData();
+    setStatusCommitRevision((revision) => revision + 1);
+    refreshStats(eventId);
     setRefreshing(false);
-  }, [eventId]);
+  }, [eventId, refreshStats]);
 
   const applyCircleStatusLocal = useCallback(
     (id: number, status: PurchaseStatusValue) => {
@@ -468,12 +473,7 @@ export default function CircleListScreen() {
   );
 
   const enqueueStatusMutation = useCallback(
-    (
-      id: number,
-      nextStatus: PurchaseStatusValue,
-      operation: () => Promise<PurchaseStatusValue>,
-      rollback: (status: PurchaseStatusValue) => Promise<void>,
-    ) => {
+    (id: number, nextStatus: PurchaseStatusValue) => {
       const expectedCircle =
         circlesRef.current.find((circle) => circle.id === id) ?? null;
       // Captured by the rendered callback. A stale callback from route A must
@@ -502,32 +502,31 @@ export default function CircleListScreen() {
         try {
           // The queue serializes absolute DB writes, so rapid intents cannot
           // overwrite one another with stale cycle reads.
-          const committedStatus = await operation();
+          await updateCirclePurchaseStatus(id, nextStatus);
           if (session !== mutationSessionRef.current) return;
-          committedStatusRef.current.set(key, committedStatus);
+          committedStatusRef.current.set(key, nextStatus);
           if (statusMutationGuardRef.current.isCurrent(key, token)) {
             pendingStatusRef.current.delete(key);
-            applyCircleStatusLocal(id, committedStatus);
+            applyCircleStatusLocal(id, nextStatus);
             setStatusCommitRevision((revision) => revision + 1);
             void refreshStats(eventId);
           }
         } catch (error) {
-          // Restore the database before the next queued intent executes. Only
-          // the latest token is allowed to roll the UI back or show an alert.
+          // SQLite has already rolled back the write. Only the latest intent
+          // can restore the UI or show the error.
           if (
             session !== mutationSessionRef.current ||
             !(await canWriteCircleMutation(expectedCircle, session))
           ) {
             return;
           }
-          await rollback(operationRollback).catch(() => undefined);
           if (statusMutationGuardRef.current.isCurrent(key, token)) {
             pendingStatusRef.current.delete(key);
             applyCircleStatusLocal(id, operationRollback);
-            // The rollback itself is a committed DB write. Reload the
-            // expanded detail after it settles so linked item statuses cannot
-            // remain from the optimistic interval.
+            // A preceding queued intent may have committed without updating
+            // the expanded detail while this intent was pending.
             setStatusCommitRevision((revision) => revision + 1);
+            void refreshStats(eventId);
             Alert.alert("更新エラー", String((error as Error)?.message ?? error));
           }
         }
@@ -565,21 +564,7 @@ export default function CircleListScreen() {
         : previous === PURCHASE_STATUS.COULDNT_BUY
         ? PURCHASE_STATUS.SKIPPED
         : PURCHASE_STATUS.NOT_YET;
-    enqueueStatusMutation(
-      id,
-      newStatus,
-      async () => {
-        // Write the intended absolute value. A queued rapid tap must not
-        // re-read a stale status with cycleCirclePurchaseStatus.
-        await updateCirclePurchaseStatus(id, newStatus);
-        await updateItemsFromCirclePurchaseStatus(id, newStatus);
-        return newStatus;
-      },
-      async (rollbackStatus) => {
-        await updateCirclePurchaseStatus(id, rollbackStatus);
-        await updateItemsFromCirclePurchaseStatus(id, rollbackStatus);
-      },
-    );
+    enqueueStatusMutation(id, newStatus);
   }, [enqueueStatusMutation, eventId, mutationSessionVersion]);
 
   const openPurchaseStatusMenu = useCallback((circle: Circle) => {
@@ -591,21 +576,7 @@ export default function CircleListScreen() {
         PURCHASE_STATUS.SKIPPED,
       ] as PurchaseStatusValue[]).map((status) => ({
         text: PURCHASE_STATUS_LABELS[status].label,
-        onPress: async () => {
-          enqueueStatusMutation(
-            circle.id,
-            status,
-            async () => {
-              await updateCirclePurchaseStatus(circle.id, status);
-              await updateItemsFromCirclePurchaseStatus(circle.id, status);
-              return status;
-            },
-            async (rollbackStatus) => {
-              await updateCirclePurchaseStatus(circle.id, rollbackStatus);
-              await updateItemsFromCirclePurchaseStatus(circle.id, rollbackStatus);
-            },
-          );
-        },
+        onPress: () => enqueueStatusMutation(circle.id, status),
       })),
       { text: "キャンセル", style: "cancel" },
     ]);
@@ -921,15 +892,19 @@ export default function CircleListScreen() {
   // マップ画像はマップ表示後にのみ取得する。
   useEffect(() => {
     mapRequestRef.current += 1;
+    mapLoadedRevisionRef.current = null;
     setMaps([]);
+    setItemNamesMap(new Map());
   }, [eventId]);
 
   useEffect(() => {
-    if ((viewMode !== "map" && viewMode !== "split") || maps.length > 0) return;
+    if (!showMap || mapLoadedRevisionRef.current === dataRevision) return;
     const requestId = ++mapRequestRef.current;
     const endSqlMetrics = beginSqlMetricsScope("event-map-load");
     getEventMaps(eventId).then((rows) => {
-      if (requestId === mapRequestRef.current) setMaps(rows);
+      if (requestId !== mapRequestRef.current) return;
+      mapLoadedRevisionRef.current = dataRevision;
+      setMaps(rows);
     }).catch((error) => console.error("マップ読み込みエラー:", error))
       .finally(() => {
         const snapshot = endSqlMetrics();
@@ -937,7 +912,7 @@ export default function CircleListScreen() {
         recordUiMetric("event-map-sql-elapsed-ms", snapshot.elapsedMs);
         recordUiMetric("event-map-sql-wall-ms", snapshot.wallElapsedMs);
       });
-  }, [eventId, viewMode, maps.length]);
+  }, [eventId, showMap, dataRevision]);
 
   // 空検索では SQL を発行せず、入力停止後 200ms でアイテム全文検索する。
   useEffect(() => {
@@ -985,7 +960,7 @@ export default function CircleListScreen() {
       clearTimeout(timer);
       cancelSearchFmp();
     };
-  }, [eventId, searchQuery]);
+  }, [eventId, searchQuery, dataRevision]);
 
   async function handleMarkCatalogNeedsRecheck(circle: Circle) {
     const result = await markCircleCatalogNeedsRecheck(circle.id);
@@ -1525,7 +1500,6 @@ export default function CircleListScreen() {
   }
 
   // M5: 統一レンダリング - MapViewを1インスタンスにしてズーム状態を維持
-  const showMap = viewMode === "map" || viewMode === "split";
   const showList = viewMode === "list" || viewMode === "split";
 
   return (

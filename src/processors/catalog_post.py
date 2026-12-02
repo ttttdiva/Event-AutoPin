@@ -125,6 +125,7 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
             names.append("catalog_" + hashlib.sha256(path.read_bytes()).hexdigest()[:24] + suffix)
 
         with trace_stage(run_id, "catalog.joint", trace):
+            processor._record_direct_catalog_analysis(post_url)
             analysis = await _run_in_executor_with_optional_deadline(
                 asyncio.get_running_loop(), processor.catalog_post_analyzer.analyze,
                 paths, post_text, event_name=event_name,
@@ -137,6 +138,8 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
             )
         _check(deadline)
         status = analysis["classification"]
+        if status in {"confirmed", "preview"}:
+            processor._record_direct_catalog_analysis(post_url, detected=True)
         if monitor_context is not None:
             if status != "confirmed":
                 return {"status": "rejected", "reason": status}

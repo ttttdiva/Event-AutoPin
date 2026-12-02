@@ -31,6 +31,7 @@ from src.commands.desktop_bridge import (
     _job_reprocess_circle_from_image,
     _job_reprocess_circle_from_post,
     _job_run_main_pipeline,
+    _job_run_multi_main_pipeline,
     _job_parse_site_preview,
     _merge_multi_event_outputs,
     _payload_url_list,
@@ -113,7 +114,7 @@ def test_twitter_processing_resultをstderrマーカーから復元できる():
     assert result == {"status": "failed", "failed_count": 2}
 
 
-def test_複数イベントのTwitter失敗を集約できる():
+def test_複数イベントのTwitter成功と失敗を部分結果に集約できる():
     result = _aggregate_twitter_processing_results(
         [
             {
@@ -123,6 +124,10 @@ def test_複数イベントのTwitter失敗を集約できる():
                     "processed_count": 2,
                     "failed_count": 0,
                     "invalid_url_count": 1,
+                    "raw_timeline_post_count": 12,
+                    "ai_checked_post_count": 4,
+                    "saved_item_count": 2,
+                    "target_outcomes": [{"fetch_outcome": "no_catalog_found"}],
                 }
             },
             {
@@ -132,6 +137,9 @@ def test_複数イベントのTwitter失敗を集約できる():
                     "processed_count": 0,
                     "failed_count": 3,
                     "invalid_url_count": 0,
+                    "raw_timeline_post_count": 7,
+                    "rate_limited_count": 3,
+                    "target_outcomes": [{"fetch_outcome": "rate_limited"}],
                     "reason": "twscrape error",
                 }
             },
@@ -139,13 +147,109 @@ def test_複数イベントのTwitter失敗を集約できる():
     )
 
     assert result == {
-        "status": "failed",
+        "status": "partial",
         "target_count": 5,
         "processed_count": 2,
         "failed_count": 3,
         "invalid_url_count": 1,
+        "raw_timeline_post_count": 19,
+        "ai_checked_post_count": 4,
+        "saved_item_count": 2,
+        "rate_limited_count": 3,
+        "target_outcomes": [
+            {"fetch_outcome": "no_catalog_found", "source_result_index": 0},
+            {"fetch_outcome": "rate_limited", "source_result_index": 1},
+        ],
         "reason": "twscrape error",
     }
+
+
+def test_main_subprocess_retains_large_twitter_result_outside_log_limit(tmp_path, capsys):
+    results = [{"fetch_outcome": "empty_period", "target_ordinal": i} for i in range(70)]
+    summary = {
+        "status": "partial",
+        "target_outcomes": results,
+        "ai_checked_post_count": 3,
+        "saved_item_count": 2,
+        "reason": "token=" + "fixture-value",
+    }
+    marker = "TWITTER_PROCESSING_RESULT="
+    fixture_script = tmp_path / "main.py"
+    fixture_script.write_text(
+        "import sys\n"
+        f"print({(marker + json.dumps(summary))!r}, file=sys.stderr)\n"
+        "for _ in range(15):\n    print('x' * 1900, file=sys.stderr)\n",
+        encoding="utf-8",
+    )
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    previous_coordinates = output_dir / "coordinate_generation_summary.json"
+    previous_coordinates.write_text('{"status":"success"}', encoding="utf-8")
+
+    result = _run_main_process(
+        tmp_path, fixture_script, {"output_dir": str(output_dir)}, {}, tmp_path / "run"
+    )
+
+    assert result["status"] == "partial"
+    assert result["returncode"] == 0
+    assert result["diagnostic"]["failure_stage"] == "twitter_post_processing"
+    assert result["diagnostic"]["stderr_truncated"] is True
+    assert result["twitter_processing"] == {**summary, "reason": "token=<redacted>"}
+    assert result["coordinate_generation"] == {"status": "not_requested", "attempted": 0}
+    assert previous_coordinates.is_file()
+    assert marker not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", ["twitter_post_processing", "coordinate_generation"])
+def test_multi_pipeline_commits_successful_source_data_with_partial_result(tmp_path, monkeypatch, failure):
+    urls = ["https://first.example.test/event", "https://second.example.test/event"]
+
+    def run_source(_root, _main, config, _payload, _run_dir):
+        first = config["url"] == urls[0]
+        out = Path(config["output_dir"])
+        out.mkdir(parents=True)
+        (out / "event.json").write_text(
+            json.dumps({"event": {"name": "first" if first else "second"}, "circles": [
+                {"name": "processed" if first else "preserved", "space": "A-01"},
+            ]}),
+            encoding="utf-8",
+        )
+        twitter_failed = not first and failure == "twitter_post_processing"
+        coordinate_failed = not first and failure == "coordinate_generation"
+        return {
+            "status": "ok" if first else "error",
+            "returncode": 0 if first else 1,
+            "diagnostic": {"failure_stage": None if first else failure},
+            "twitter_processing": {
+                "status": "failed" if twitter_failed else "ok",
+                "raw_timeline_post_count": 4 if first else 2,
+                "saved_item_count": 1 if first else 0,
+            },
+            "coordinate_generation": {
+                "status": "failed" if coordinate_failed else "success",
+                "attempted": 1,
+                "succeeded": int(not coordinate_failed),
+                "failed": int(coordinate_failed),
+                "total_unresolved": 1 if coordinate_failed else 0,
+            },
+        }
+
+    monkeypatch.setattr("src.commands.desktop_bridge._run_main_process", run_source)
+    final = tmp_path / "final"
+    result = _job_run_multi_main_pipeline(
+        {"url": urls[0], "urls": urls, "output_dir": str(final)}, tmp_path, tmp_path / "main.py", urls
+    )
+
+    assert result["status"] == "partial"
+    assert result["merged_circle_count"] == 2
+    assert result["twitter_processing"]["raw_timeline_post_count"] == 6
+    assert result["twitter_processing"]["saved_item_count"] == 1
+    assert result["twitter_processing"]["status"] == ("partial" if failure == "twitter_post_processing" else "ok")
+    assert result["coordinate_generation"]["status"] == ("partial" if failure == "coordinate_generation" else "success")
+    saved = json.loads((final / "event.json").read_text(encoding="utf-8"))
+    assert [item["name"] for item in saved["circles"]] == ["processed", "preserved"]
+    assert saved["metadata"]["twitter_processing"] == result["twitter_processing"]
+    assert saved["metadata"]["coordinate_generation"] == result["coordinate_generation"]
 
 
 def test_ocr診断はパスとsecretを除去してbridgeエラーへ返す(tmp_path: Path, monkeypatch):
@@ -802,6 +906,14 @@ class TestBuildExtractCommand:
         assert "--days-after" in cmd and "3" in cmd
         assert "--backup" in cmd
 
+    def test_検索期間の空白はCLI既定値に委ねて明示ゼロは維持する(self):
+        cmd = _build_extract_command(
+            {"event_file": "e.json", "event_date": "2026-03-29", "days_before": " ", "days_after": 0}
+        )
+
+        assert "--days-before" not in cmd
+        assert cmd[-2:] == ["--days-after", "0"]
+
     def test_backupがFalseならフラグは付かない(self):
         cmd = _build_extract_command(
             {"event_file": "e.json", "event_date": "2026-03-29", "backup": False}
@@ -1369,6 +1481,20 @@ class TestMultiEventHelpers:
         assert _payload_url_list({"url": "[https://one.test/list/]"}) == [
             "https://one.test/list/"
         ]
+
+    def test_invalid_source_leaves_existing_merged_output(self, tmp_path: Path):
+        source = tmp_path / "source"
+        final = tmp_path / "final"
+        source.mkdir()
+        final.mkdir()
+        (source / "event.json").write_text("{", encoding="utf-8")
+        old_event = final / "event.json"
+        old_event.write_text('{"event":{"name":"previous"}}', encoding="utf-8")
+
+        with pytest.raises(json.JSONDecodeError):
+            _merge_multi_event_outputs([{"url": "https://example.test", "output_dir": source}], final)
+
+        assert json.loads(old_event.read_text(encoding="utf-8"))["event"]["name"] == "previous"
 
     def test_merge_multi_event_outputs_copies_files_and_marks_sources(
         self, tmp_path: Path

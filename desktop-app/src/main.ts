@@ -59,6 +59,7 @@ import {
   imageColumnAssetReferences,
   eventMapImageNumber,
   mapNumberFromMapName,
+  mapPinFromTableRow,
   runImageDeletionTransaction,
   selectActiveMapImages,
   type EventMapImage,
@@ -141,6 +142,8 @@ import {
   type CrawlSource,
 } from "./crawl-settings";
 import {
+  CRAWL_FUTURE_DATE_WARNING,
+  crawlDateRange,
   crawlValidationMessage,
   validateCrawlRequest,
 } from "./crawl-validation";
@@ -678,8 +681,8 @@ function circlesToTableState(data: any): TableState {
       アイテムタグ: uniqueItemTags.join(", "),
       色: String(effectiveCirclePriority(c)) + ".0",
       マップ番号: String(c.map_number ?? 0),
-      ピンX: String(c.pin_x ?? 0),
-      ピンY: String(c.pin_y ?? 0),
+      ピンX: String(c.pin_x ?? ""),
+      ピンY: String(c.pin_y ?? ""),
       サークル画像: c.circle_cut_filename || "",
       アイテム画像: itemImagePaths.join("\n"),
       チェック: String(c.checked ?? 0),
@@ -3423,14 +3426,15 @@ function startElapsedTimer() {
   }, 1000);
 }
 
-function finishElapsedTimer(ok: boolean) {
+function finishElapsedTimer(ok: boolean, partial = false) {
   if (progressTimer) {
     window.clearInterval(progressTimer);
     progressTimer = null;
   }
   const elapsed = formatElapsed(Date.now() - progressStartTime);
-  progressEl.value = ok ? 100 : 0;
-  progressTextEl.textContent = ok ? `完了（${elapsed}）` : `失敗（${elapsed}）`;
+  if (!partial) progressEl.value = ok ? 100 : 0;
+  const status = partial ? "一部未完了" : ok ? "完了" : "失敗";
+  progressTextEl.textContent = `${status}（${elapsed}）`;
 }
 
 function findHeaderByCandidates(
@@ -3665,7 +3669,7 @@ async function saveConfig() {
 
   try {
     await saveProjectConfig();
-    projectCrawlSettings = currentCrawlSettings();
+    projectCrawlSettings = normalizeCrawlSettings(currentCrawlSettings(), projectCrawlSettings);
     resultEl.textContent = "設定を保存しました";
     await loadModelCatalog(true);
   } catch (error) {
@@ -4097,7 +4101,10 @@ async function runJob(
         ),
       },
     );
-    if (withProgress) finishElapsedTimer(Boolean(response.ok));
+    if (withProgress) {
+      const partial = job === "run_main_pipeline" && crawlPipelineRunState(response) === "partial";
+      finishElapsedTimer(Boolean(response.ok), partial);
+    }
     if (withProgress) {
       // リアルタイムログを保持し、エラー情報があれば末尾に追記
       const bridge = response.bridge as Record<string, unknown> | undefined;
@@ -4107,18 +4114,67 @@ async function runJob(
       const twitterProcessing = bridge?.twitter_processing as
         | Record<string, unknown>
         | undefined;
-      if (twitterProcessing?.status === "failed") {
+      if (twitterProcessing && !["disabled", "no_targets"].includes(String(twitterProcessing.status))) {
+        const xLabels: Record<string, string> = {
+          failed: "X投稿の収集・解析に失敗しました",
+          partial: "X投稿の収集・解析に一部失敗しました",
+          skipped: "X投稿の収集・解析を実行しませんでした",
+        };
+        const label = xLabels[String(twitterProcessing.status)] ?? "X投稿の収集・解析結果";
         resultEl.textContent +=
-          `\n❌ X/Twitterクロール失敗\n` +
-          `対象: ${twitterProcessing.target_count ?? 0}件 / ` +
-          `処理済み: ${twitterProcessing.processed_count ?? 0}件 / ` +
-          `未処理・失敗: ${twitterProcessing.failed_count ?? 0}件\n` +
-          `不正URL除外: ${twitterProcessing.invalid_url_count ?? 0}件\n` +
-          `理由: ${twitterProcessing.reason ?? "不明"}\n`;
-      } else if (Number(twitterProcessing?.invalid_url_count ?? 0) > 0) {
+          `\n${label}\n` +
+          `サークル: 対象 ${twitterProcessing.target_count ?? 0}件 / 未解決・失敗 ${twitterProcessing.failed_count ?? 0}件\n` +
+          `投稿: タイムライン ${twitterProcessing.raw_timeline_post_count ?? 0}件 / 期間内 ${twitterProcessing.in_period_post_count ?? 0}件 / オリジナル ${twitterProcessing.original_post_count ?? 0}件 / キーワード候補 ${twitterProcessing.keyword_candidate_count ?? 0}件\n` +
+          `AI判定: ${twitterProcessing.ai_checked_post_count ?? 0}件・${twitterProcessing.ai_filter_call_count ?? 0}回 / Grok検索 ${twitterProcessing.grok_search_call_count ?? 0}回（失敗 ${twitterProcessing.grok_search_failed_count ?? 0}回） / 検出 ${twitterProcessing.catalog_detected_count ?? 0}件\n` +
+          `保存: おしながき ${twitterProcessing.saved_catalog_count ?? 0}件 / 品目 ${twitterProcessing.saved_item_count ?? 0}件 / 画像 ${twitterProcessing.saved_item_image_count ?? 0}件\n`;
+        const windows = Array.isArray(twitterProcessing.search_windows)
+          ? twitterProcessing.search_windows : [twitterProcessing.search_window];
+        for (const window of windows) {
+          if (window?.start_utc && window?.end_exclusive_utc) {
+            resultEl.textContent += `期間: ${window.start_utc} から ${window.end_exclusive_utc} の直前まで（UTC）\n`;
+          }
+        }
+        const outcomes: Record<string, string> = {
+          empty_period: "期間内の投稿なし", no_original_posts: "オリジナル投稿なし",
+          no_keyword_candidates: "キーワード候補なし", already_checked: "判定済み",
+          no_catalog_found: "検索・判定後に未検出", rate_limited: "取得制限",
+          user_lookup_unresolved: "アカウント未解決", timeline_unresolved: "タイムライン取得失敗",
+          account_suspended: "凍結アカウント", account_not_found: "アカウントが見つからない",
+          queue_unavailable: "取得用アカウント利用不可", transport_failure: "通信失敗",
+          ai_filter_failed: "AI判定失敗", analysis_failed: "おしながき解析失敗",
+          processing_error: "処理失敗",
+        };
+        const counts: Record<string, number> = {};
+        if (Array.isArray(twitterProcessing.target_outcomes)) {
+          for (const target of twitterProcessing.target_outcomes) {
+            const outcome = String(target?.fetch_outcome);
+            if (Object.prototype.hasOwnProperty.call(outcomes, outcome)) counts[outcome] = (counts[outcome] ?? 0) + 1;
+          }
+        }
+        const details = Object.entries(counts).map(([outcome, count]) => `${outcomes[outcome]} ${count}件`);
+        if (details.length) resultEl.textContent += `${details.join(" / ")}\n`;
+        if (twitterProcessing.reason) resultEl.textContent += `理由: ${twitterProcessing.reason}\n`;
+      }
+      if (Number(twitterProcessing?.invalid_url_count ?? 0) > 0) {
         resultEl.textContent +=
           `\n⚠️ 不正なX/Twitter URLを ` +
           `${twitterProcessing?.invalid_url_count ?? 0}件除外しました。\n`;
+      }
+      const coordinates = bridge?.coordinate_generation as Record<string, unknown> | undefined;
+      const coordinateLabels: Record<string, string> = {
+        skipped: "座標生成は設定により未実施",
+        not_requested: "座標生成は設定により未実施",
+        failed: "座標生成に失敗しました",
+        partial: "座標生成は一部未解決です",
+        ok: "座標生成が完了しました",
+        success: "座標生成が完了しました",
+      };
+      const coordinateLabel = coordinateLabels[String(coordinates?.status)];
+      if (coordinateLabel) {
+        resultEl.textContent += `\n${coordinateLabel}\n`;
+        if (coordinates?.total_updated !== undefined || coordinates?.total_unresolved !== undefined) {
+          resultEl.textContent += `更新 ${coordinates.total_updated ?? 0}件 / 未解決 ${coordinates.total_unresolved ?? 0}件\n`;
+        }
       }
     } else {
       resultEl.textContent = formatResult(job, response);
@@ -8337,7 +8393,6 @@ function applyCrawlPreset(value: CrawlPresetValue): void {
   }
   hydrateModelControls();
   updateModelExecutionOrderSummaries();
-  applyCrawlSettingsToControls(currentCrawlSettings());
   updateCrawlDateRange();
   updateCrawlSettingsStatus();
   saveFormValues();
@@ -8560,7 +8615,7 @@ function hydrateCrawlEditor(meta: EventMeta, loadedEvent: Record<string, unknown
   crawlSourcesHydratedForOwner = owner;
   syncCrawlSourceFields();
   renderCrawlSourceRows();
-  applyCrawlSettingsToControls(meta.crawl_settings || projectCrawlSettings);
+  applyCrawlSettingsToControls(normalizeCrawlSettings(meta.crawl_settings, projectCrawlSettings));
   updateCrawlDateRange();
 }
 
@@ -8595,15 +8650,15 @@ function updateCrawlDateRange(): void {
     range.textContent = "検索対象期間：イベントを選択してください";
     return;
   }
-  const parsed = new Date(`${date}T00:00:00Z`);
-  if (Number.isNaN(parsed.getTime())) {
+  const dates = crawlDateRange(date, settings);
+  if (!dates) {
     range.textContent = "検索対象期間：開催日を確認してください";
     return;
   }
-  const from = new Date(parsed.getTime() - settings.days_before * 86400000);
-  const to = new Date(parsed.getTime() + settings.days_after * 86400000);
-  const iso = (value: Date) => value.toISOString().slice(0, 10);
-  range.textContent = `検索対象期間：${iso(from)} 〜 ${iso(to)}`;
+  const futureMessage = dates.futureOnly && settings.collect_catalogs && settings.enable_twitter_catalog
+    ? `。${CRAWL_FUTURE_DATE_WARNING}。`
+    : "";
+  range.textContent = `検索対象期間：${dates.from} 〜 ${dates.to}（両端を含む、UTC）${futureMessage}`;
 }
 
 let grokAvailabilityGeneration = 0;
@@ -9279,7 +9334,7 @@ function isValidEventDate(value: unknown): value is string {
   }
   applyOperationEvent({ type: "request-pipeline" });
   setEventPipelineButtonsDisabled(true);
-  let pipelineRunState: "complete" | "error" | "invalid" = "complete";
+  let pipelineRunState: CrawlPipelineRunState | "invalid" = "complete";
   try {
   const crawlSettings = currentCrawlSettings();
   const formSources = ensureCrawlSourcesFromForm();
@@ -9498,7 +9553,7 @@ function isValidEventDate(value: unknown): value is string {
   // 再処理モードの場合はプレビューなしで直接実行
   if (crawlSettings.reprocess) {
     const response = await runJob("run_main_pipeline", payload, true);
-    if (!response?.ok) pipelineRunState = "error";
+    pipelineRunState = crawlPipelineRunState(response);
     if (!(await reloadExternalEvent(externalReloadOwner))) {
       pipelineRunState = "error";
       resultEl.textContent =
@@ -9577,7 +9632,7 @@ function isValidEventDate(value: unknown): value is string {
   resultEl.textContent = "収集処理を実行中...";
   }
   const pipelineResponse = await runJob("run_main_pipeline", payload, true);
-  if (!pipelineResponse?.ok) pipelineRunState = "error";
+  pipelineRunState = crawlPipelineRunState(pipelineResponse);
   if (!(await reloadExternalEvent(externalReloadOwner))) {
     pipelineRunState = "error";
     resultEl.textContent =
@@ -9646,9 +9701,21 @@ function isValidEventDate(value: unknown): value is string {
     const bar = document.querySelector<HTMLElement>(".crawl-run-bar");
     if (bar) bar.dataset.state = pipelineRunState;
     const state = document.getElementById("crawlRunState");
-    if (state) state.textContent = pipelineRunState === "complete" ? "完了" : pipelineRunState === "invalid" ? "設定確認が必要" : "エラー";
+    if (state) state.textContent = { complete: "完了", partial: "一部未完了", invalid: "設定確認が必要", error: "エラー" }[pipelineRunState];
   }
 });
+
+type CrawlPipelineRunState = "complete" | "partial" | "error";
+
+function crawlPipelineRunState(response: Awaited<ReturnType<typeof runJob>>): CrawlPipelineRunState {
+  const bridge = response?.bridge as Record<string, unknown> | undefined;
+  if (bridge?.status === "error" || bridge?.status === "failed") return "error";
+  if (bridge?.status === "partial") return "partial";
+  const twitter = bridge?.twitter_processing as Record<string, unknown> | undefined;
+  const coordinates = bridge?.coordinate_generation as Record<string, unknown> | undefined;
+  if (!bridge?.status && (twitter?.status === "partial" || coordinates?.status === "partial")) return "partial";
+  return response?.ok ? "complete" : "error";
+}
 
 /** プレビューテーブルのHTML生成 */
 function buildPreviewTableHtml(circles: any[]): string {
@@ -11509,8 +11576,8 @@ async function loadProjectConfig(): Promise<boolean> {
     const backup = parseYamlValue(raw, "backup");
     const reprocess = parseYamlValue(raw, "reprocess");
     const regenerateCoordinates = parseYamlValue(raw, "regenerate_coordinates");
-    const daysBefore = parseYamlValue(raw, "days_before");
-    const daysAfter = parseYamlValue(raw, "days_after");
+    const daysBefore = parseYamlValue(raw, "days_before").split("#", 1)[0].trim().replace(/^'|'$/g, "");
+    const daysAfter = parseYamlValue(raw, "days_after").split("#", 1)[0].trim().replace(/^'|'$/g, "");
     const verbose = parseYamlValue(raw, "verbose");
     const skipCircleImages = parseYamlValue(raw, "skip_circle_images");
     projectCrawlSettings = normalizeCrawlSettings({
@@ -11547,6 +11614,7 @@ function buildConfigYaml(): string {
     (document.getElementById(id) as HTMLInputElement).value;
   const sel = (id: string) =>
     (document.getElementById(id) as HTMLSelectElement).value;
+  const crawlSettings = normalizeCrawlSettings(currentCrawlSettings(), projectCrawlSettings);
 
   const models = selectedTextApiModels();
   const modelsYamlLines = models.length > 0
@@ -11737,8 +11805,8 @@ function buildConfigYaml(): string {
     `backup: ${sel("backup")}`,
     `reprocess: ${sel("reprocess")}`,
     `regenerate_coordinates: ${sel("regen")}`,
-    `days_before: ${controlValue("daysBefore") || "30"}`,
-    `days_after: ${controlValue("daysAfter") || "7"}`,
+    `days_before: ${crawlSettings.days_before}`,
+    `days_after: ${crawlSettings.days_after}`,
     "",
     `verbose: ${sel("verbose")}`,
     "",
@@ -11843,13 +11911,18 @@ function restoreFormValues() {
   if (!raw) return;
   try {
     const data = JSON.parse(raw) as Record<string, string>;
+    projectCrawlSettings = normalizeCrawlSettings({ days_before: data.daysBefore, days_after: data.daysAfter }, projectCrawlSettings);
     for (const [id, val] of Object.entries(data)) {
       const el = document.getElementById(id) as
         | HTMLInputElement
         | HTMLSelectElement
         | HTMLTextAreaElement
         | null;
-      if (el instanceof HTMLInputElement && el.type === "checkbox") {
+      if (el instanceof HTMLInputElement && id === "daysBefore") {
+        el.value = String(projectCrawlSettings.days_before);
+      } else if (el instanceof HTMLInputElement && id === "daysAfter") {
+        el.value = String(projectCrawlSettings.days_after);
+      } else if (el instanceof HTMLInputElement && el.type === "checkbox") {
         el.checked = val === "true";
       } else if (el && val) {
         el.value = val;
@@ -12590,9 +12663,9 @@ function renderMapPins() {
     const rowMapNum = parseFloat(String(row["マップ番号"] ?? "0")) || 0;
     if (rowMapNum > 0 && rowMapNum !== mapNum) return;
 
-    const px = parseFloat(String(row["ピンX"] ?? "0"));
-    const py = parseFloat(String(row["ピンY"] ?? "0"));
-    if (!px && !py) return; // 座標なし
+    const coordinates = mapPinFromTableRow(row);
+    if (!coordinates) return;
+    const { x: px, y: py } = coordinates;
 
     // 色フィルター
     const colorVal = String(parseFloat(String(row["色"] ?? "5")) || 5);
@@ -12770,11 +12843,10 @@ function showMapInfo(rowIdx: number) {
   const name = String(row["サークル名"] ?? "");
   const tag = String(row["ペンネーム"] ?? "");
   const memo = String(row["サークルメモ"] ?? "");
-  const pinX = parseFloat(String(row["ピンX"] ?? "0"));
-  const pinY = parseFloat(String(row["ピンY"] ?? "0"));
-  const px = pinX.toFixed(4);
-  const py = pinY.toFixed(4);
-  const hasPin = Boolean(pinX || pinY);
+  const coordinates = mapPinFromTableRow(row);
+  const coordinateLabel = coordinates
+    ? `(${coordinates.x.toFixed(4)}, ${coordinates.y.toFixed(4)})`
+    : "未配置";
   const opt = getColorOption(String(row["色"] ?? "5"));
   const colorLabel = opt ? opt.label : "なし";
 
@@ -12795,10 +12867,10 @@ function showMapInfo(rowIdx: number) {
     ${cutHtml}
     <div class="detail-row"><span class="detail-label">タグ</span><span>${escapeHtml(tag)}</span></div>
     <div class="detail-row"><span class="detail-label">優先度</span><span>${escapeHtml(colorLabel)}</span></div>
-    <div class="detail-row"><span class="detail-label">座標</span><span>(${px}, ${py})</span></div>
+    <div class="detail-row"><span class="detail-label">座標</span><span>${coordinateLabel}</span></div>
     ${memo ? `<div class="detail-row"><span class="detail-label">メモ</span><span>${escapeHtml(memo)}</span></div>` : ""}
     ${isUrlValue(memo) ? `<a href="${escapeHtml(memo)}" target="_blank" rel="noopener" class="link-sm">開く</a>` : ""}
-    ${hasPin ? `<button id="mapAddCalibrationPointBtn" class="btn-secondary text-xs px-2 py-1 rounded mt-2">校正点に追加</button>` : ""}
+    ${coordinates ? `<button id="mapAddCalibrationPointBtn" class="btn-secondary text-xs px-2 py-1 rounded mt-2">校正点に追加</button>` : ""}
   `;
   if (cutSrc) {
     mapInfoCard
@@ -12816,12 +12888,12 @@ function addMapCalibrationPoint(rowIdx: number) {
   if (!row) return;
   const space = String(row["スペース"] ?? "").trim();
   const name = String(row["サークル名"] ?? "").trim();
-  const pinX = parseFloat(String(row["ピンX"] ?? "0"));
-  const pinY = parseFloat(String(row["ピンY"] ?? "0"));
-  if (!space || !Number.isFinite(pinX) || !Number.isFinite(pinY) || !(pinX || pinY)) {
+  const coordinates = mapPinFromTableRow(row);
+  if (!space || !coordinates) {
     resultEl.textContent = "校正点に追加するには、先にこのサークルのピンを配置してください";
     return;
   }
+  const { x: pinX, y: pinY } = coordinates;
   if (!eventJsonData.event) eventJsonData.event = {};
   const eventObj = eventJsonData.event as Record<string, any>;
   const points = Array.isArray(eventObj.map_calibration_points)
@@ -12860,8 +12932,8 @@ function showMapPinContextMenu(x: number, y: number, rowIdx: number) {
   deleteItem.textContent = "ピンを削除";
   deleteItem.addEventListener("click", () => {
     menu.remove();
-    tableState.rows[rowIdx]["ピンX"] = "0";
-    tableState.rows[rowIdx]["ピンY"] = "0";
+    tableState.rows[rowIdx]["ピンX"] = "";
+    tableState.rows[rowIdx]["ピンY"] = "";
     saveNow();
     renderMapPins();
     renderMapCircleList();
@@ -12885,11 +12957,7 @@ function showPinAddModal(normX: number, normY: number) {
   // 未配置サークルを取得
   const unplaced = tableState.rows
     .map((row, idx) => ({ row, idx }))
-    .filter(({ row }) => {
-      const px = parseFloat(String(row["ピンX"] ?? "0"));
-      const py = parseFloat(String(row["ピンY"] ?? "0"));
-      return !px && !py && String(row["サークル名"] ?? "").trim();
-    });
+    .filter(({ row }) => !mapPinFromTableRow(row) && String(row["サークル名"] ?? "").trim());
 
   if (!unplaced.length) {
     resultEl.textContent = "未配置のサークルがありません";
@@ -12987,9 +13055,7 @@ function renderMapCircleList() {
     .filter(({ row }) => {
       const name = String(row["サークル名"] ?? "").trim();
       if (!name) return false;
-      const px = parseFloat(String(row["ピンX"] ?? "0"));
-      const py = parseFloat(String(row["ピンY"] ?? "0"));
-      const placed = !!(px || py);
+      const placed = mapPinFromTableRow(row) !== null;
       if (filterMode === "unplaced" && placed) return false;
       if (filterMode === "placed" && !placed) return false;
       if (query) {
@@ -13029,10 +13095,7 @@ function renderMapCircleList() {
       const opt = getColorOption(String(row["色"] ?? "5"));
       const pinColor = opt ? opt.bgColor : "#ccc";
       const placing = idx === mapPlacingRow ? " placing" : "";
-      const px = parseFloat(String(row["ピンX"] ?? "0"));
-      const py = parseFloat(String(row["ピンY"] ?? "0"));
-      const placedMark =
-        px || py
+      const placedMark = mapPinFromTableRow(row)
           ? `<div class="circle-pin-badge" style="background-color:${pinColor};"></div>`
           : "";
 
@@ -13056,10 +13119,9 @@ function renderMapCircleList() {
   listEl.querySelectorAll<HTMLDivElement>(".map-circle-item").forEach((el) => {
     el.addEventListener("click", () => {
       const idx = Number(el.dataset.idx);
-      const px = parseFloat(String(tableState.rows[idx]["ピンX"] ?? "0"));
-      const py = parseFloat(String(tableState.rows[idx]["ピンY"] ?? "0"));
+      const coordinates = mapPinFromTableRow(tableState.rows[idx]);
 
-      if (px || py) {
+      if (coordinates) {
         // 配置済み → ピンにフォーカス
         mapSelectedRow = idx;
         showMapInfo(idx);
@@ -13070,8 +13132,8 @@ function renderMapCircleList() {
         const pin = mapInner.querySelector(`.map-pin[data-row="${idx}"]`);
         if (pin) pin.classList.add("selected");
         // そのピンが見えるようにパン
-        const pinLeft = px * mapImgWidth + mapPinOffsetX;
-        const pinTop = py * mapImgHeight + mapPinOffsetY;
+        const pinLeft = coordinates.x * mapImgWidth + mapPinOffsetX;
+        const pinTop = coordinates.y * mapImgHeight + mapPinOffsetY;
         const vpW = mapViewport.clientWidth;
         const vpH = mapViewport.clientHeight;
         mapPanX = vpW / 2 - pinLeft * mapScale;
@@ -14215,7 +14277,7 @@ function captureCrawlMetaSnapshot(): CrawlMetaSnapshot | null {
   const currentSettings = currentCrawlSettings();
   const persistedSettings = crawlSettingsDaysAreValid(currentSettings)
     ? currentSettings
-    : normalizeCrawlSettings(ev.meta.crawl_settings ?? projectCrawlSettings);
+    : normalizeCrawlSettings(ev.meta.crawl_settings, projectCrawlSettings);
   const ownerKey = eventMetaOwnerKey(ev.slug, ev.dir);
   const provenanceUrls = crawlLoadedSourceOwner === ownerKey && crawlLoadedSourceHasData
     ? crawlLoadedSourceUrls

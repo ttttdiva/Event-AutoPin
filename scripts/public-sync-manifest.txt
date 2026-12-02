@@ -178,6 +178,7 @@ shopping-app/lib/follower-metadata.test.ts
 shopping-app/lib/recommended-route.ts
 shopping-app/lib/recommended-route.test.ts
 shopping-app/lib/recommended-route-ui.test.js
+shopping-app/lib/event-detail-reload.test.js
 shopping-app/lib/event-load-epoch.test.ts
 shopping-app/lib/event-context.tsx
 shopping-app/lib/event-load-epoch.ts
@@ -306,6 +307,7 @@ src/utils/reprocess_helpers.py
 src/utils/reprocess_trace.py
 src/utils/site_parsing_llm.py
 src/utils/twitter_extractor.py
+src/utils/twitter_search_window.py
 src/utils/twitter_extractor_v2.py
 src/utils/url_validation.py
 src/utils/x_public_post.py
@@ -355,8 +357,10 @@ tests/unit/test_twitter_cookie_routing.py
 tests/unit/test_twitter_extractor_prompt.py
 tests/unit/test_twitter_post_processor_items.py
 tests/unit/test_twitter_processing_summary.py
+tests/unit/test_twitter_search_window.py
 tests/unit/test_unlimited_ocr_parser.py
 tests/unit/test_main_coordinate_pipeline.py
+tests/fixtures/event_quality/event.json
 tests/fixtures/unlimited_ocr_pin_center/event.json
 sha256:2705e6da0181921dbc5d3529a7e9c833d9efa0ebe316c4bf77fc24ebcdd0d2ec tests/fixtures/unlimited_ocr_pin_center/map_01.png
 tests/fixtures/unlimited_ocr_pin_center/ground_truth.json

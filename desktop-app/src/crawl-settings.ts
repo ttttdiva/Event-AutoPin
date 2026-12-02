@@ -68,6 +68,9 @@ function booleanValue(value: unknown, fallback: boolean): boolean {
 }
 
 export function nonNegativeInteger(value: unknown, fallback: number): number {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) {
+    return fallback;
+  }
   const number = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(number) || number < 0) return fallback;
   return Math.floor(number);

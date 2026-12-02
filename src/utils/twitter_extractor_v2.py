@@ -13,7 +13,7 @@ except ImportError:
 
 import asyncio
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import List, Dict, Optional, Any, Set
 from pathlib import Path
 import os
@@ -29,6 +29,7 @@ from twscrape.models import Tweet, User
 from ..utils.logger import setup_logger
 from ..utils.llm_client import LLMClient
 from ..utils.downloader import Downloader
+from ..utils.twitter_search_window import build_twitter_search_window
 
 # Logger
 logger = setup_logger(__name__)
@@ -293,11 +294,13 @@ class TwitterExtractorV2:
         Returns:
             お品書きツイートのリスト
         """
+        window = build_twitter_search_window(event_date, days_before, days_after)
+        period = window.as_metadata()
+        if window.is_future():
+            logger.warning("X検索期間がすべて未来のため取得を省略: %s", period)
+            return []
+        logger.info("X検索期間（終端を含まない）: %s", period)
         await self.initialize()
-        
-        # 検索期間を設定（UTC時間として設定）
-        start_date = (event_date - timedelta(days=days_before)).replace(tzinfo=timezone.utc)
-        end_date = (event_date + timedelta(days=days_after)).replace(tzinfo=timezone.utc)
         
         catalog_tweets = []
         
@@ -314,7 +317,7 @@ class TwitterExtractorV2:
             tweets = []
             async for tweet in self.api.user_tweets(user.id, limit=100):
                 # 期間内のツイートのみ
-                if start_date <= tweet.date <= end_date:
+                if window.contains(tweet.date):
                     tweets.append(tweet)
             
             # お品書き関連ツイート・欠席ツイートをフィルタリング
@@ -392,6 +395,10 @@ class TwitterExtractorV2:
         Returns:
             {サークル名: お品書きツイートリスト} の辞書
         """
+        window = build_twitter_search_window(event_date, days_before, days_after)
+        if window.is_future():
+            logger.warning("X検索期間がすべて未来のため取得を省略: %s", window.as_metadata())
+            return {circle.get('name', 'Unknown'): [] for circle in circles}
         await self.initialize()
         
         results = {}

@@ -1,0 +1,54 @@
+{
+  "event": {
+    "name": "地図と買い物の検証イベント",
+    "url": "https://event.example.invalid/quality-fixture",
+    "date": "2026-12-02",
+    "maps": [
+      { "filename": "maps/first.png" },
+      { "filename": "maps/second.png" },
+      { "filename": "maps/annex.png", "map_number": 7 }
+    ]
+  },
+  "circles": [
+    {
+      "name": "北の印刷室",
+      "space": "A-10",
+      "hall": "北",
+      "genres": ["漫画"],
+      "priority_color": 15,
+      "map_number": 2,
+      "pin_x": 0,
+      "pin_y": 0,
+      "checked": 0,
+      "items": [
+        { "name": "無料の案内", "price": 0, "checked": 0 },
+        { "name": "短編集", "price": 500, "checked": 0 },
+        { "name": "価格未定の本", "checked": 0 }
+      ]
+    },
+    {
+      "name": "南の工房",
+      "space": "B-02",
+      "hall": "南",
+      "genres": ["グッズ"],
+      "map_number": 1,
+      "pin_x": 1,
+      "pin_y": 0.5,
+      "checked": 2
+    },
+    {
+      "name": "配置未定の棚",
+      "space": "A-02",
+      "hall": "北",
+      "genres": ["漫画"],
+      "pin_x": null,
+      "pin_y": null,
+      "checked": 3
+    }
+  ],
+  "metadata": {
+    "generated_at": "2026-12-02T00:00:00Z",
+    "format_version": "1.0",
+    "total_circles": 3
+  }
+}

@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import yaml
 import argparse
+import asyncio
+from copy import deepcopy
 import json
 import re
 from typing import Dict, Any, Union, List, Optional
@@ -22,6 +24,8 @@ from src.formatters import FormatterFactory
 from src.core import ExtractionPipeline
 from src.utils import setup_logger, LLMClient, ProgressLogger
 from src.utils.api_cost_tracker import get_cost_tracker
+from src.utils.crawl_execution import CrawlValidationError, normalize_crawl_days
+from src.utils.grok_build import GrokBuildError
 from src.utils.llm_attempts import (
     api_models_from_attempts,
     build_text_llm_attempts,
@@ -39,10 +43,58 @@ from src.utils.llm_attempts import (
     DEFAULT_TEXT_PRIMARY_PROVIDER,
 )
 from src.processors import TwitterPostProcessor, TwitterConfig
+from src.processors.twitter_post_processor import _twitter_target_identity_sha256
 from src.utils.pattern_manager import PatternManager
 from src.utils.json_reprocessor import JSONReprocessor
 from src.utils.output_cleanup import protected_output_entry_names
 from src.utils.settled_catalog import SettledCatalog, load_settled_catalog
+
+
+_TWITTER_ACTIVITY_COUNTS = (
+    "raw_timeline_post_count", "in_period_post_count", "original_post_count",
+    "keyword_candidate_count", "ai_checked_post_count", "ai_filter_call_count",
+    "catalog_detected_count", "rate_limited_count", "ai_filter_failed_count",
+    "analysis_failed_count", "grok_search_call_count", "grok_search_failed_count",
+)
+_TWITTER_SAVED_COUNTS = ("saved_catalog_count", "saved_item_count", "saved_item_image_count")
+
+
+def _saved_catalog_updates(
+    before: List[Dict[str, Any]],
+    after: List[Dict[str, Any]],
+    updated_indices: set[int],
+) -> Dict[int, Dict[str, int]]:
+    """数えるのは保存対象に反映したおしながきの差分だけ。"""
+    saved = {}
+    for index in sorted(updated_indices):
+        if not 0 <= index < len(after):
+            continue
+        old = before[index] if index < len(before) else {}
+        new = after[index]
+        items = new.get("items") or []
+        saved_items = len(items) if items != (old.get("items") or []) else 0
+        def image_paths(circle: Dict[str, Any]) -> set[str]:
+            return {
+                path for image in (circle.get("item_images") or [])
+                if isinstance(image, dict) and isinstance(path := image.get("path"), str) and path
+            }
+
+        saved_images = len(image_paths(new) - image_paths(old))
+        catalog_status = new.get("catalog_status")
+        saved_catalog = bool(
+            saved_items or saved_images
+            or catalog_status in {"confirmed", "preview", "no_extractable_items"}
+            and (catalog_status != old.get("catalog_status") or new.get("memo") != old.get("memo"))
+        )
+        saved[index] = dict(zip(_TWITTER_SAVED_COUNTS, (int(saved_catalog), saved_items, saved_images)))
+    return saved
+
+
+def _record_saved_catalog_counts(summary: Dict[str, Any], saved: Dict[int, Dict[str, int]]) -> None:
+    summary.update({key: sum(counts[key] for counts in saved.values()) for key in _TWITTER_SAVED_COUNTS})
+    for target in summary.get("target_outcomes") or []:
+        index = target.get("circle_index")
+        target.update({key: saved.get(index, {}).get(key, 0) for key in _TWITTER_SAVED_COUNTS})
 
 
 def _merge_x_account_metadata(event_data: Dict[str, Any], twitter_processor: Any) -> Dict[str, Any]:
@@ -100,6 +152,17 @@ def _merge_reprocess_target_outcomes(
         "not_observed",
         "processing_error",
         "outcome_unavailable",
+        "empty_period",
+        "no_original_posts",
+        "already_checked",
+        "no_keyword_candidates",
+        "future_period",
+        "rate_limited",
+        "ai_filter_failed",
+        "analysis_failed",
+        "absence_found",
+        "account_suspended",
+        "account_not_found",
     }
     allowed_processing_statuses = {
         "processed",
@@ -158,6 +221,7 @@ def _merge_reprocess_target_outcomes(
             "catalog_status": catalog_status if catalog_status in allowed_catalog_statuses else "none",
             "item_count": bounded_count(record.get("item_count")),
             "item_image_count": bounded_count(record.get("item_image_count")),
+            **{key: bounded_count(record.get(key)) for key in (*_TWITTER_ACTIVITY_COUNTS, *_TWITTER_SAVED_COUNTS)},
             "persistence_status": (
                 persistence_status
                 if isinstance(persistence_status, str)
@@ -367,7 +431,15 @@ class CircleListGenerator:
             raise FileNotFoundError(f"設定ファイルが見つかりません: {config_path}")
 
         with open(config_file, "r", encoding="utf-8") as f:
-            return yaml.safe_load(f)
+            config = yaml.safe_load(f)
+        if not isinstance(config, dict):
+            raise ValueError("設定ファイルのルートには設定項目を指定してください")
+        for key, default in (("days_before", 30), ("days_after", 7)):
+            try:
+                config[key] = normalize_crawl_days(config.get(key), name=key, default=default)
+            except CrawlValidationError:
+                config[key] = default
+        return config
 
     def _create_site_config(self) -> SiteConfig:
         """サイト設定を作成"""
@@ -376,15 +448,7 @@ class CircleListGenerator:
         site_type = AdapterFactory.detect_site_type(url)
         self.logger.info(f"サイトタイプを自動検出: {site_type.value}")
 
-        # map_url / map_urls をmap_urlsリストに変換
-        map_urls = []
-        raw_map_urls = self.config.get("map_urls")
-        if isinstance(raw_map_urls, list):
-            map_urls.extend(str(url).strip() for url in raw_map_urls if str(url).strip())
-        if self.config.get("map_url"):
-            map_url = str(self.config["map_url"]).strip()
-            if map_url and map_url not in map_urls:
-                map_urls.append(map_url)
+        map_urls = self._configured_map_urls()
 
         # エクストラクタ設定（デフォルト）
         extractor_config = ExtractorConfig()
@@ -598,10 +662,7 @@ class CircleListGenerator:
                     regenerate_coordinates=regenerate_coordinates
                 )
 
-            coordinate_requested = bool(
-                regenerate_coordinates and self._should_generate_coordinates()
-            )
-            coordinate_ok = True
+            coordinate_requested = regenerate_coordinates
 
             # output_dirの既存ファイルをクリア（フルパイプラインは最初からやり直す）。
             # ただし、おしながきが確定済みのサークルは取り込み済みとして保持し、やり直さない。
@@ -619,7 +680,9 @@ class CircleListGenerator:
             if output_dir.exists():
                 import shutil
 
-                protected_names = protected_output_entry_names(output_dir)
+                protected_names = protected_output_entry_names(
+                    output_dir, keep_maps=not self._configured_map_urls()
+                )
                 protected_names |= settled_catalog.protected_names()
                 for item in output_dir.iterdir():
                     if item.name in protected_names:
@@ -644,11 +707,10 @@ class CircleListGenerator:
             twitter_enabled = bool(
                 self.config.get("enable_twitter_catalog", True) and collect_catalogs
             )
-            has_map = regenerate_coordinates and self._should_generate_coordinates()
             total_steps = 3  # 基本: 初期化 + パイプライン + 後処理
             if twitter_enabled:
                 total_steps += 1  # Twitter処理
-            if has_map:
+            if coordinate_requested:
                 total_steps += 1  # 座標生成
             pipeline_progress = ProgressLogger(
                 self.logger, total_steps, "パイプライン "
@@ -925,6 +987,7 @@ class CircleListGenerator:
                             )
 
                 if circles and event:
+                    before_twitter = [deepcopy(circle.to_dict()) for circle in circles]
                     monitor_commit = None
                     if os.environ.get("EVENT_AUTOPIN_EVENT_MONITOR_PATH"):
                         formatter.carry_latest_manual_state = True
@@ -981,7 +1044,10 @@ class CircleListGenerator:
                                 "❌ Twitter未解決対象があり、成功したサークルがないためevent.json保存を中止します: "
                                 f"{len(unresolved_targets)}件"
                             )
+                            if coordinate_requested:
+                                self._run_requested_coordinate_generation(True)
                             return False
+                        twitter_summary["status"] = "partial"
                         self.logger.warning(
                             "⚠️ 一部のサークルが未解決です。"
                             f"成功した{len(successful_circles)}件を保存し、"
@@ -1016,9 +1082,25 @@ class CircleListGenerator:
                         **(getattr(twitter_processor, "metadata_for_event_json", None) or dict)(),
                     }
                     data = formatter.format_data(updated_circles, event)
+                    successful_indices = {
+                        index for index, circle in enumerate(updated_circles)
+                        if getattr(circle, "_twitter_processing_succeeded", False)
+                    }
+                    failed_indices = {
+                        target.get("circle_index") for target in twitter_summary.get("target_outcomes", [])
+                        if target.get("processing_status") in {"failed", "unresolved"}
+                    }
+                    for index in failed_indices:
+                        if isinstance(index, int) and 0 <= index < len(before_twitter) and index < len(data["circles"]):
+                            data["circles"][index] = before_twitter[index]
+                    _record_saved_catalog_counts(
+                        twitter_summary, _saved_catalog_updates(before_twitter, data["circles"], successful_indices)
+                    )
                     data.setdefault("metadata", {})["twitter_processing"] = twitter_summary
                     output_path = formatter.save(data, "event.json")
                     result["output_files"]["data"] = output_path
+                    print("TWITTER_PROCESSING_RESULT=" + json.dumps(twitter_summary, ensure_ascii=False),
+                          file=sys.stderr, flush=True)
 
                     if twitter_summary.get("status") == "failed":
                         self.logger.warning("⚠️ Twitter処理は失敗を含んで終了しました")
@@ -1026,31 +1108,29 @@ class CircleListGenerator:
                         self.logger.warning(
                             "⚠️ Twitter処理は一部失敗しましたが、成功分を保存しました"
                         )
-                    else:
+                    elif twitter_summary.get("status") == "ok":
                         self.logger.info("✅ Twitter処理が完了しました！")
                 else:
                     self.logger.warning("Twitter処理に必要なデータが不足しています")
-                pipeline_progress.update(1, "Twitter処理完了")
+                pipeline_progress.update(1, "Twitter処理終了")
 
             # 座標自動生成（オプショナル）
+            coordinate_ok = self._run_requested_coordinate_generation(coordinate_requested)
             if coordinate_requested:
-                self.logger.info("\n=== 座標自動生成を開始 ===")
-                coordinate_ok = self._generate_coordinates()
-                if coordinate_ok:
-                    self.logger.info("✅ 座標生成完了")
-                else:
-                    self.logger.error(
-                        "❌ 座標生成に失敗しました: "
-                        f"{self.coordinate_generation_summary.get('error') or self.coordinate_generation_summary.get('status')}"
-                    )
-                pipeline_progress.update(1, "座標生成完了")
+                pipeline_progress.update(1, "座標処理終了")
 
             # 古いファイルのクリーンアップは不要（event.jsonは上書き）
 
-            pipeline_progress.update(1, "後処理完了")
-            if result.get("twitter_processing", {}).get("status") == "failed":
+            twitter_status = result.get("twitter_processing", {}).get("status")
+            coordinate_status = self.coordinate_generation_summary.get("status")
+            incomplete = (
+                twitter_status in {"failed", "partial"}
+                or coordinate_status in {"failed", "partial"}
+            )
+            pipeline_progress.update(1, "後処理終了（一部未完了）" if incomplete else "後処理完了")
+            if incomplete:
                 self.logger.warning(
-                    "⚠️ サークルリスト生成は完了しましたが、X/Twitter処理は失敗しました"
+                    "⚠️ サークルリストを保存しました。一部の処理が未完了です"
                 )
             else:
                 self.logger.info("✅ サークルリスト生成が正常に完了しました！")
@@ -1060,7 +1140,7 @@ class CircleListGenerator:
             # API料金サマリー
             get_cost_tracker().log_summary()
 
-            return not coordinate_requested or coordinate_ok
+            return coordinate_ok
 
         except Exception as e:
             self.logger.error(f"❌ 予期しないエラー: {e}", exc_info=True)
@@ -1072,7 +1152,7 @@ class CircleListGenerator:
             self.logger.info("\n=== 再処理モードで実行 ===")
 
             total_steps = 3
-            if regenerate_coordinates and self._should_generate_coordinates():
+            if regenerate_coordinates:
                 total_steps += 1
             reprocess_progress = ProgressLogger(self.logger, total_steps, "再処理 ")
 
@@ -1083,7 +1163,22 @@ class CircleListGenerator:
             event_data = reprocessor.load_existing_json()
             if event_data is None:
                 self.logger.error("既存のevent.jsonが見つかりません")
+                if regenerate_coordinates:
+                    self._run_requested_coordinate_generation(True)
                 return False
+
+            reprocess_progress.update(1, "event.json読み込み完了")
+            collect_catalogs = bool(self.config.get("collect_catalogs", True))
+            if not collect_catalogs:
+                self.logger.info(
+                    "collect_catalogs=falseのため、保存済みevent.jsonのおしながき再処理をスキップします"
+                )
+                return self._run_requested_coordinate_generation(regenerate_coordinates)
+
+            circles_without_catalog = reprocessor.extract_circles_without_catalog(event_data)
+            if not circles_without_catalog:
+                self.logger.info("おしながきの再処理対象がありません")
+                return self._run_requested_coordinate_generation(regenerate_coordinates)
 
             from datetime import datetime
 
@@ -1111,47 +1206,7 @@ class CircleListGenerator:
                 if event_date_obj is None:
                     event_date_obj = datetime.now()
 
-            circles_without_catalog = reprocessor.extract_circles_without_catalog(
-                event_data
-            )
-
-            collect_catalogs = bool(self.config.get("collect_catalogs", True))
             twitter_enabled = bool(self.config.get("enable_twitter_catalog", True))
-
-            reprocess_progress.update(1, "event.json読み込み完了")
-
-            if not circles_without_catalog:
-                self.logger.info(
-                    "✅ すべてのサークルにおしながきリンクが記載されています"
-                )
-
-                coordinate_requested = bool(
-                    regenerate_coordinates and self._should_generate_coordinates()
-                )
-                coordinate_ok = True
-                if coordinate_requested:
-                    self.logger.info("\n=== 座標再生成のみ実行します ===")
-                    coordinate_ok = self._generate_coordinates()
-                    if coordinate_ok:
-                        self.logger.info("✅ 座標再生成完了")
-                    else:
-                        self.logger.warning("⚠️ 座標再生成に失敗しました")
-
-                return not coordinate_requested or coordinate_ok
-
-            # 再処理でも collect_catalogs は本文・画像収集の上位ガード。
-            # 既存event.jsonを壊さず、座標だけを明示された場合は後段へ進む。
-            if not collect_catalogs:
-                self.logger.info(
-                    "collect_catalogs=falseのため、保存済みevent.jsonのおしながき再処理をスキップします"
-                )
-                coordinate_requested = bool(
-                    regenerate_coordinates and self._should_generate_coordinates()
-                )
-                coordinate_ok = True
-                if coordinate_requested:
-                    coordinate_ok = self._generate_coordinates()
-                return not coordinate_requested or coordinate_ok
 
             self.logger.info(
                 f"\n{len(circles_without_catalog)}件のサークルを再処理します"
@@ -1326,11 +1381,11 @@ class CircleListGenerator:
 
             import asyncio
 
-            checkpointed_count = 0
+            checkpointed_indices: set[int] = set()
+            before_twitter = deepcopy(event_data.get("circles") or [])
 
             def checkpoint_reprocess_circle(circle):
                 """成功済みサークルを全件終了待ちにせず即時保存する。"""
-                nonlocal checkpointed_count
                 if not getattr(circle, "_twitter_processing_succeeded", False):
                     return
 
@@ -1338,10 +1393,10 @@ class CircleListGenerator:
                 if update:
                     reprocessor.update_catalog_links(event_data, [update])
                     reprocessor.save_updated_json(event_data)
-                    checkpointed_count += 1
+                    checkpointed_indices.add(update["circle_index"])
                     self.logger.info(
                         f"再処理チェックポイント保存: {circle.name} "
-                        f"({checkpointed_count}件目)"
+                        f"({len(checkpointed_indices)}件)"
                     )
 
                 # event.json と同じく checked state もサークル単位で耐障害化する。
@@ -1419,7 +1474,7 @@ class CircleListGenerator:
                     flush=True,
                 )
 
-            reprocess_progress.update(1, "Twitter処理完了")
+            reprocess_progress.update(1, "Twitter処理終了")
 
             self._save_checked_tweets(updated_circles, output_dir)
 
@@ -1438,19 +1493,21 @@ class CircleListGenerator:
             event_data = reprocessor.update_catalog_links(event_data, update_data)
             event_data = reprocessor.apply_default_cuts_for_missing(event_data)
             remaining_targets = reprocessor.extract_circles_without_catalog(event_data)
-            twitter_summary.update(
-                _reprocess_completion_summary(
-                    circles_without_catalog,
-                    remaining_targets,
-                    len(update_data),
-                )
-            )
-            persisted_update_indices = {
+            persisted_update_indices = checkpointed_indices | {
                 update.get("circle_index")
                 for update in update_data
                 if isinstance(update.get("circle_index"), int)
                 and not isinstance(update.get("circle_index"), bool)
             }
+            twitter_summary.update(_reprocess_completion_summary(
+                circles_without_catalog, remaining_targets, len(persisted_update_indices),
+            ))
+            saved_catalog_updates = _saved_catalog_updates(
+                before_twitter, event_data.get("circles") or [], persisted_update_indices
+            )
+            _record_saved_catalog_counts(twitter_summary, saved_catalog_updates)
+            if has_failures and (updated_circles or checkpointed_indices):
+                twitter_summary["status"] = "partial"
             remaining_target_indices = {
                 target.get("circle_index")
                 for target in remaining_targets
@@ -1477,26 +1534,17 @@ class CircleListGenerator:
             )
 
             reprocess_progress.update(1, "event.json保存完了")
-            self.logger.info(f"✅ {len(update_data)}件のおしながき結果を保存しました")
-
-            coordinate_requested = bool(
-                regenerate_coordinates and self._should_generate_coordinates()
+            self.logger.info(
+                f"おしながき保存結果: {twitter_summary['saved_catalog_count']}件 / "
+                f"品目 {twitter_summary['saved_item_count']}件 / 画像 {twitter_summary['saved_item_image_count']}件"
             )
-            coordinate_ok = True
-            if coordinate_requested:
-                self.logger.info("\n=== 座標再生成を開始 ===")
-                coordinate_ok = self._generate_coordinates()
-                if coordinate_ok:
-                    self.logger.info("✅ 座標再生成完了")
-                else:
-                    self.logger.warning(
-                        "⚠️ 座標再生成に失敗しましたが、処理は継続します"
-                    )
+
+            coordinate_ok = self._run_requested_coordinate_generation(
+                regenerate_coordinates
+            )
 
             get_cost_tracker().log_summary()
-            return (not has_failures or bool(updated_circles)) and (
-                not coordinate_requested or coordinate_ok
-            )
+            return (not has_failures or bool(updated_circles) or bool(checkpointed_indices)) and coordinate_ok
 
         except Exception as e:
             self.logger.error(f"再処理中にエラー: {e}", exc_info=True)
@@ -1518,6 +1566,7 @@ class CircleListGenerator:
         event.jsonに残る明示ポストURLだけを直接処理する。
         """
         search_targets_by_prompt: Dict[str, List[Any]] = {}
+        direct_outcomes: Dict[int, Dict[str, Any]] = {}
         source_prompts = source_prompts or {}
         base_prompt = str(
             getattr(getattr(twitter_processor, "config", None), "additional_prompt", "")
@@ -1584,12 +1633,34 @@ class CircleListGenerator:
                     )
                     continue
 
-                processed = await twitter_processor.process_circle_from_post_url(
-                    circle,
-                    post_url,
-                    event.name,
-                    use_text_detail=True,
-                )
+                direct_error = None
+                try:
+                    processed = await twitter_processor.process_circle_from_post_url(
+                        circle, post_url, event.name, use_text_detail=True,
+                    )
+                except Exception as error:
+                    if isinstance(error, GrokBuildError) and error.code in {"unknown_delivery", "cancelled"}:
+                        raise
+                    processed = False
+                    direct_error = type(error).__name__
+                    self.logger.warning(f"保存済みX投稿の再処理に失敗しました: {direct_error}")
+
+                stats = getattr(twitter_processor, "_last_direct_catalog_stats", None)
+                index = getattr(circle, "_circle_index", None)
+                if direct_error and not isinstance(stats, dict):
+                    stats = {"outcome": "processing_error"}
+                if isinstance(stats, dict) and isinstance(index, int):
+                    record = direct_outcomes.setdefault(index, {
+                        "circle_index": index,
+                        "circle_identity_sha256": _twitter_target_identity_sha256(circle),
+                        "target_ordinal": len(direct_outcomes) + 1,
+                    })
+                    for key in _TWITTER_ACTIVITY_COUNTS:
+                        record[key] = record.get(key, 0) + stats.get(key, 0)
+                    outcome = stats.get("outcome") or ("processing_error" if direct_error else "outcome_unavailable")
+                    failed = outcome in {"analysis_failed", "transport_failure", "processing_error", "rate_limited"}
+                    record.update(fetch_outcome=outcome, processing_status="failed" if failed else "processed",
+                                  catalog_status=getattr(circle, "catalog_status", None) or "none")
 
                 # 同じrunのtimeline fallbackで同一投稿を再取得させない。
                 if tweet_id is not None:
@@ -1604,12 +1675,13 @@ class CircleListGenerator:
                     checked_ids.add(tweet_id)
                     circle._checked_tweet_ids = sorted(checked_ids)
 
-                if circle.items:
-                    circle._twitter_processing_succeeded = processed is True
-                    if on_circle_complete is not None and circle._twitter_processing_succeeded:
+                if processed is True and (circle.items or circle.item_images or circle.catalog_status or circle.existing_only_status):
+                    circle._twitter_processing_succeeded = True
+                    if on_circle_complete is not None:
                         callback_result = on_circle_complete(circle)
                         if asyncio.iscoroutine(callback_result):
                             await callback_result
+                if circle.items:
                     break
 
             # 保存URLがない場合だけでなく、保存URLで品目を得られなかった
@@ -1642,6 +1714,11 @@ class CircleListGenerator:
                     "tweet_fetch_success_count",
                     "catalog_found_count",
                     "no_catalog_found_count",
+                    "user_lookup_unresolved_count",
+                    "timeline_unresolved_count",
+                    "transport_failure_count",
+                    "queue_unavailable_count",
+                    *_TWITTER_ACTIVITY_COUNTS,
                 ):
                     merged_summary[key] = int(merged_summary.get(key) or 0) + int(
                         summary.get(key) or 0
@@ -1659,13 +1736,47 @@ class CircleListGenerator:
                 ]
                 if reasons:
                     merged_summary["reason"] = "; ".join(dict.fromkeys(reasons))
-                statuses = {str(merged_summary.get("status") or ""), str(summary.get("status") or "")}
+                statuses = {merged_summary.get("status"), summary.get("status")}
                 merged_summary["status"] = (
+                    "partial" if "partial" in statuses or statuses == {"failed", "ok"} else
                     "failed" if "failed" in statuses else
-                    "partial" if "partial" in statuses else
-                    "ok"
+                    "ok" if "ok" in statuses else
+                    str(summary.get("status") or merged_summary.get("status") or "no_targets")
                 )
             twitter_processor.last_run_summary = merged_summary
+        if direct_outcomes:
+            summary = twitter_processor.last_run_summary
+            outcomes = summary.setdefault("target_outcomes", [])
+            timeline_records = {target.get("circle_index"): target for target in outcomes}
+            for index, direct in direct_outcomes.items():
+                for key in _TWITTER_ACTIVITY_COUNTS:
+                    summary[key] = summary.get(key, 0) + direct.get(key, 0)
+                timeline = timeline_records.get(index)
+                if timeline is not None:
+                    for key in _TWITTER_ACTIVITY_COUNTS:
+                        timeline[key] = timeline.get(key, 0) + direct.get(key, 0)
+                    if timeline.get("processing_status") != "not_attempted":
+                        continue
+                    for key in ("fetch_outcome", "processing_status", "catalog_status"):
+                        timeline[key] = direct[key]
+                else:
+                    outcomes.append(direct)
+                    summary["target_count"] = summary.get("target_count", 0) + 1
+                summary["attempted_count"] = summary.get("attempted_count", 0) + 1
+                if direct["processing_status"] == "failed":
+                    summary["failed_count"] = summary.get("failed_count", 0) + 1
+                    summary.setdefault("unresolved_targets", []).append({
+                        "circle_index": index, "outcome": direct["fetch_outcome"],
+                    })
+                else:
+                    summary["processed_count"] = summary.get("processed_count", 0) + 1
+                    count_key = {"catalog_found": "catalog_found_count", "no_catalog_found": "no_catalog_found_count"}.get(direct["fetch_outcome"])
+                    if count_key:
+                        summary[count_key] = summary.get(count_key, 0) + 1
+            if summary.get("failed_count"):
+                summary["status"] = "partial" if summary.get("processed_count") else "failed"
+            elif not search_summaries:
+                summary["status"] = "ok"
         return circles_to_process
 
     def _commit_event_monitor_circle(self, output_dir, event, original, staged):
@@ -1900,18 +2011,102 @@ class CircleListGenerator:
                 f"✅ {saved_count}サークルのジャンルをcircle_masterに保存しました"
             )
 
-    def _should_generate_coordinates(self) -> bool:
-        """座標生成が必要かを判定"""
-        return bool(self.config.get("map_url") or self.config.get("map_urls"))
+    def _run_requested_coordinate_generation(self, requested: bool) -> bool:
+        if not requested:
+            self.logger.info("座標再生成: オフ")
+            return True
 
-    def _find_local_map_file(self, output_dir: str, map_number: int) -> Optional[Path]:
-        base = Path(output_dir)
-        suffixes = ["jpg", "jpeg", "png", "webp"]
-        for folder in [base / "maps", base]:
-            for suffix in suffixes:
-                candidate = folder / f"map_{map_number:02d}.{suffix}"
-                if candidate.exists():
-                    return candidate
+        self.logger.info("座標再生成を開始します")
+        updated = self._generate_coordinates()
+        summary = self.coordinate_generation_summary
+        if summary["status"] == "partial":
+            self.logger.warning(
+                "座標を一部更新しました: 更新%d件、未解決%d件、失敗マップ%d枚",
+                summary["total_updated"],
+                summary["total_unresolved"],
+                summary["failed"],
+            )
+        elif updated:
+            self.logger.info("座標再生成完了: 更新%d件", summary["total_updated"])
+        else:
+            self.logger.error("座標再生成に失敗しました: %s", summary.get("error"))
+        return updated
+
+    def _configured_map_urls(self) -> list[str]:
+        raw_map_urls = self.config.get("map_urls")
+        map_urls = []
+        if isinstance(raw_map_urls, list):
+            map_urls.extend(str(url).strip() for url in raw_map_urls if str(url).strip())
+        map_url = str(self.config.get("map_url") or "").strip()
+        if map_url and map_url not in map_urls:
+            map_urls.append(map_url)
+        return map_urls
+
+    def _coordinate_map_files(
+        self, output_dir: Path, event_data: Dict[str, Any]
+    ) -> list[tuple[int, Optional[Path]]]:
+        from src.space_locator.auto_coordinate_generator import parse_map_number
+
+        output_dir = output_dir.resolve(strict=True)
+        saved_maps: Dict[int, str] = {}
+        event = event_data.get("event")
+        maps = event.get("maps") if isinstance(event, dict) else None
+        if isinstance(maps, list):
+            for index, entry in enumerate(maps, start=1):
+                if not isinstance(entry, dict):
+                    continue
+                raw_number = entry.get("map_number")
+                number = index if raw_number is None else parse_map_number(raw_number)
+                if number is not None:
+                    filename = str(entry.get("filename") or "").strip()
+                    if not saved_maps.get(number):
+                        saved_maps[number] = filename
+
+        if not saved_maps:
+            configured_count = len(self._configured_map_urls())
+            saved_maps.update(dict.fromkeys(range(1, configured_count + 1), ""))
+            for folder in (output_dir / "maps", output_dir):
+                try:
+                    if not folder.resolve(strict=True).is_relative_to(output_dir):
+                        continue
+                except (OSError, RuntimeError):
+                    continue
+                for candidate in folder.glob("map_*"):
+                    match = re.fullmatch(
+                        r"map_([0-9]+)\.(jpg|jpeg|png|webp)", candidate.name, re.IGNORECASE
+                    )
+                    number = parse_map_number(match[1]) if match else None
+                    reference = candidate.relative_to(output_dir)
+                    if number is not None and not saved_maps.get(number):
+                        if self._safe_coordinate_map_path(output_dir, reference) is not None:
+                            saved_maps[number] = str(reference)
+
+        result = []
+        for number, filename in sorted(saved_maps.items()):
+            candidate = self._safe_coordinate_map_path(output_dir, Path(filename))
+            if candidate is None:
+                for folder in (Path("maps"), Path()):
+                    for suffix in (".jpg", ".jpeg", ".png", ".webp"):
+                        reference = folder / f"map_{number:02d}{suffix}"
+                        candidate = self._safe_coordinate_map_path(output_dir, reference)
+                        if candidate is not None:
+                            break
+                    if candidate is not None:
+                        break
+            result.append((number, candidate))
+        return result
+
+    @staticmethod
+    def _safe_coordinate_map_path(output_dir: Path, reference: Path) -> Optional[Path]:
+        suffixes = {".jpg", ".jpeg", ".png", ".webp"}
+        if reference.anchor or ".." in reference.parts or reference.suffix.lower() not in suffixes:
+            return None
+        try:
+            candidate = (output_dir / reference).resolve(strict=True)
+            if candidate.is_relative_to(output_dir) and candidate.suffix.lower() in suffixes and candidate.is_file():
+                return candidate
+        except (OSError, RuntimeError, ValueError):
+            pass
         return None
 
     def _save_coordinate_generation_summary(self) -> None:
@@ -1926,116 +2121,87 @@ class CircleListGenerator:
         except (KeyError, OSError, TypeError, ValueError):
             self.logger.debug("座標生成サマリーの保存に失敗しました", exc_info=True)
 
+    def _fail_coordinate_generation(self, code: str, message: str, stage: str) -> bool:
+        self.coordinate_generation_summary = _coordinate_failure_payload(
+            code,
+            message,
+            stage=stage,
+            attempted=0,
+            succeeded=0,
+            partial=0,
+            failed=0,
+            total_updated=0,
+            total_unresolved=0,
+            maps=[],
+        )
+        self._save_coordinate_generation_summary()
+        return False
+
     def _generate_coordinates(self) -> bool:
         """座標を自動生成してevent.jsonを更新"""
         from src.space_locator import generate_coordinates_from_map
+        from src.space_locator.auto_coordinate_generator import parse_map_number
         from src.space_locator.json_updater import JSONUpdater
 
-        output_dir = self.config["output_dir"]
-        event_json_path = Path(output_dir) / "event.json"
+        output_dir = Path(self.config["output_dir"])
+        event_json_path = output_dir / "event.json"
 
-        # map_url/event.jsonの入力検証より先に、今回の座標生成に属さない
+        # 地図画像とevent.jsonの入力検証より先に、今回の座標生成に属さない
         # artifactを無効化する。入力段階でreturnしても前回summaryをGUIが
         # 今回の結果として読み込まないようにする。
         try:
-            output_root = Path(output_dir)
-            output_root.mkdir(parents=True, exist_ok=True)
-            (output_root / "coordinate_generation_summary.json").unlink(
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / "coordinate_generation_summary.json").unlink(
                 missing_ok=True
             )
-            for stale_path in output_root.glob("coordinates_map_*.json"):
+            for stale_path in output_dir.glob("coordinates_map_*.json"):
                 stale_path.unlink(missing_ok=True)
         except OSError as exc:
-            self.coordinate_generation_summary = {
-                "schema_version": 2,
-                "status": "failed",
-                "stage": "output",
-                "attempted": 0,
-                "succeeded": 0,
-                "failed": 0,
-                "total_updated": 0,
-                "maps": [],
-                "error": {
-                    "code": "coordinate_artifact_invalidation_failed",
-                    "message": str(exc),
-                },
-                "ocr": {
-                    "attempted": False,
-                    "runner_started": False,
-                    "candidate_count": 0,
-                    "validated_count": 0,
-                },
-            }
-            self._save_coordinate_generation_summary()
-            return False
+            return self._fail_coordinate_generation(
+                "coordinate_artifact_invalidation_failed", str(exc), "output"
+            )
 
-        raw_map_urls = self.config.get("map_urls")
-        map_urls = []
-        if isinstance(raw_map_urls, list):
-            map_urls.extend(str(url).strip() for url in raw_map_urls if str(url).strip())
-        if self.config.get("map_url"):
-            map_url = str(self.config["map_url"]).strip()
-            if map_url and map_url not in map_urls:
-                map_urls.append(map_url)
-        if not map_urls:
-            self.logger.error("map_urlが設定されていません")
-            self.coordinate_generation_summary = {
-                "schema_version": 2,
-                "status": "failed",
-                "stage": "input",
-                "attempted": 0,
-                "succeeded": 0,
-                "failed": 0,
-                "total_updated": 0,
-                "maps": [],
-                "error": {
-                    "code": "map_url_missing",
-                    "message": "map_urlが設定されていません",
-                },
-                "ocr": {
-                    "attempted": False,
-                    "runner_started": False,
-                    "candidate_count": 0,
-                    "validated_count": 0,
-                },
-            }
-            self._save_coordinate_generation_summary()
-            return False
+        try:
+            event_data = json.loads(event_json_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(event_data, dict):
+                raise ValueError("event.jsonのルートがオブジェクトではありません")
+        except FileNotFoundError:
+            return self._fail_coordinate_generation(
+                "event_json_missing", "event.jsonが見つかりません", "input"
+            )
+        except (OSError, ValueError):
+            return self._fail_coordinate_generation(
+                "event_json_invalid", "event.jsonを読み込めません", "input"
+            )
+
+        map_files = self._coordinate_map_files(output_dir, event_data)
+        if not map_files:
+            return self._fail_coordinate_generation(
+                "map_image_missing", "座標再生成に使用できるマップ画像がありません", "input"
+            )
+        map_numbers = {number for number, _ in map_files}
+        event = event_data.get("event")
+        saved_maps = event.get("maps") if isinstance(event, dict) else None
+        require_map_assignment = len(map_numbers) > 1 or (
+            isinstance(saved_maps, list) and len(saved_maps) > 1
+        )
+        circles = event_data.get("circles")
+        unassigned_circles = [
+            circle for circle in circles
+            if isinstance(circle, dict) and parse_map_number(circle.get("map_number")) not in map_numbers
+        ] if require_map_assignment and isinstance(circles, list) else []
 
         models = self._get_model_config()
         model = self.config.get("image_llm_model") or (
             models[0] if isinstance(models, list) else models
         )
 
-        if not event_json_path.exists():
-            self.logger.error(f"event.jsonが見つかりません: {event_json_path}")
-            self.coordinate_generation_summary = {
-                "schema_version": 2,
-                "status": "failed",
-                "stage": "input",
-                "attempted": 0,
-                "succeeded": 0,
-                "failed": 0,
-                "total_updated": 0,
-                "maps": [],
-                "error": {
-                    "code": "event_json_missing",
-                    "message": f"event.jsonが見つかりません: {event_json_path}",
-                },
-                "ocr": {
-                    "attempted": False,
-                    "runner_started": False,
-                    "candidate_count": 0,
-                    "validated_count": 0,
-                },
-            }
-            self._save_coordinate_generation_summary()
-            return False
-
         try:
             total_updated = 0
+            total_unresolved = len(unassigned_circles)
             attempted = 0
             succeeded = 0
+            partial = 0
             failed = 0
             map_diagnostics: list[Dict[str, Any]] = []
             ocr_config = self.config.get("ocr_config")
@@ -2043,17 +2209,14 @@ class CircleListGenerator:
                 # config.yaml を直接実行する旧利用者も環境変数設定を利用可能。
                 ocr_config = None
 
-            for i, map_url in enumerate(map_urls):
-                self.logger.info(f"\nマップ{i+1}/{len(map_urls)}: {map_url}")
-
-                map_number = i + 1
-                local_map_path = self._find_local_map_file(output_dir, map_number)
+            for map_number, local_map_path in map_files:
+                self.logger.info("マップ番号%dの座標を生成します", map_number)
+                attempted += 1
                 if local_map_path is None:
                     self.logger.error(
                         f"マップファイルが見つかりません: map_{map_number:02d}.jpg/png/webp"
                     )
                     failed += 1
-                    attempted += 1
                     map_diagnostics.append(
                         {
                             "map_number": map_number,
@@ -2075,8 +2238,7 @@ class CircleListGenerator:
                     )
                     continue
 
-                attempted += 1
-                output_json = Path(output_dir) / f"coordinates_map_{map_number}.json"
+                output_json = output_dir / f"coordinates_map_{map_number}.json"
                 generation_kwargs = {
                     "image_path": str(local_map_path),
                     "event_json_path": str(event_json_path),
@@ -2086,7 +2248,22 @@ class CircleListGenerator:
                 }
                 if ocr_config:
                     generation_kwargs["ocr_config"] = ocr_config
-                coord_map = generate_coordinates_from_map(**generation_kwargs)
+                if require_map_assignment:
+                    generation_kwargs["require_map_assignment"] = True
+                try:
+                    coord_map = generate_coordinates_from_map(**generation_kwargs)
+                except Exception:
+                    self.logger.exception("マップ番号%dの座標生成中にエラーが発生しました", map_number)
+                    failed += 1
+                    map_diagnostics.append(
+                        _coordinate_failure_payload(
+                            "coordinate_generation_internal",
+                            "座標生成中にエラーが発生しました",
+                            stage="unknown",
+                            map_number=map_number,
+                        )
+                    )
+                    continue
 
                 if coord_map is None or (
                     isinstance(coord_map, dict)
@@ -2118,31 +2295,43 @@ class CircleListGenerator:
 
                 # event.jsonを更新
                 updater = JSONUpdater()
-                update_result = updater.update_event_json(
-                    event_json_path=str(event_json_path),
-                    coordinate_map=(
-                        coord_map
-                        if isinstance(coord_map, list)
-                        else coord_map.get("complete_grid", [])
-                    ),
-                    map_number=map_number,
-                )
+                try:
+                    update_result = updater.update_event_json(
+                        event_json_path=str(event_json_path),
+                        coordinate_map=(
+                            coord_map
+                            if isinstance(coord_map, list)
+                            else coord_map.get("complete_grid", [])
+                        ),
+                        map_number=map_number,
+                        **({"require_map_assignment": True} if require_map_assignment else {}),
+                    )
+                except Exception:
+                    self.logger.exception("マップ番号%dの座標を書き込めませんでした", map_number)
+                    update_result = None
 
                 if update_result:
                     updated = update_result["updated_count"]
                     skipped = update_result["skipped_count"]
-                    self.logger.info(f"更新: {updated}件 / スキップ: {skipped}件")
+                    unresolved = update_result.get("unresolved_count", 0)
+                    unresolved_spaces = update_result.get("unresolved_spaces", [])
+                    total_unresolved += unresolved
+                    self.logger.info("更新: %d件 / 未解決: %d件", updated, unresolved)
                     if updated > 0:
                         total_updated += updated
                         succeeded += 1
+                        if unresolved:
+                            partial += 1
                         map_diagnostics.append(
                             {
                                 "map_number": map_number,
-                                "status": "success",
+                                "status": "partial" if unresolved else "success",
                                 "image_path": str(local_map_path),
                                 "output_json": str(output_json),
                                 "updated_count": updated,
                                 "skipped_count": skipped,
+                                "unresolved_count": unresolved,
+                                "unresolved_spaces": unresolved_spaces,
                             }
                         )
                     else:
@@ -2159,6 +2348,8 @@ class CircleListGenerator:
                                 "output_json": str(output_json),
                                 "updated_count": 0,
                                 "skipped_count": skipped,
+                                "unresolved_count": unresolved,
+                                "unresolved_spaces": unresolved_spaces,
                                 "error": {
                                     "code": "coordinate_update_zero",
                                     "message": "event.jsonの座標更新対象がありませんでした",
@@ -2210,7 +2401,7 @@ class CircleListGenerator:
                     )
 
             self.logger.info(f"\n合計 {total_updated} 件の座標を更新しました")
-            status = "success" if succeeded == attempted and attempted else (
+            status = "success" if succeeded == attempted and attempted and not total_unresolved else (
                 "partial" if succeeded else "failed"
             )
             self.coordinate_generation_summary = {
@@ -2218,8 +2409,11 @@ class CircleListGenerator:
                 "status": status,
                 "attempted": attempted,
                 "succeeded": succeeded,
+                "partial": partial,
                 "failed": failed,
                 "total_updated": total_updated,
+                "total_unresolved": total_unresolved,
+                "unassigned_count": len(unassigned_circles),
                 "maps": map_diagnostics,
             }
             if status == "failed":
@@ -2261,8 +2455,10 @@ class CircleListGenerator:
                 "status": "failed",
                 "attempted": locals().get("attempted", 0),
                 "succeeded": locals().get("succeeded", 0),
+                "partial": locals().get("partial", 0),
                 "failed": locals().get("failed", 0) + 1,
                 "total_updated": locals().get("total_updated", 0),
+                "total_unresolved": locals().get("total_unresolved", 0),
                 "maps": locals().get("map_diagnostics", []),
                 "stage": "unknown",
                 "error": {
@@ -2301,14 +2497,18 @@ class CircleListGenerator:
 
         coordinate_summary = result.get("coordinate_generation")
         if coordinate_summary and coordinate_summary.get("status") != "not_requested":
+            status = coordinate_summary.get("status")
+            status_label = {"success": "完了", "partial": "一部未解決", "failed": "失敗"}.get(status, "不明")
+            partial = coordinate_summary.get("partial", 0)
+            complete = coordinate_summary.get("succeeded", 0) - partial
             print("\n座標生成:")
-            print(f"  状態: {coordinate_summary.get('status')}")
+            print(f"  状態: {status_label}")
             print(
                 "  マップ: "
-                f"{coordinate_summary.get('succeeded', 0)}/"
-                f"{coordinate_summary.get('attempted', 0)} 成功"
+                f"完了{complete}枚、一部未解決{partial}枚、失敗{coordinate_summary.get('failed', 0)}枚"
             )
             print(f"  更新: {coordinate_summary.get('total_updated', 0)}件")
+            print(f"  未解決: {coordinate_summary.get('total_unresolved', 0)}件")
             if coordinate_summary.get("error"):
                 error = coordinate_summary["error"]
                 if isinstance(error, dict):

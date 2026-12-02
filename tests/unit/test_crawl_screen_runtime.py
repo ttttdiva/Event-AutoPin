@@ -16,8 +16,8 @@ from typing import Any, Iterator
 import pytest
 
 from tests.unit.test_post_model_settings_runtime import (
-    _cached_chromium_executable,
     _free_port,
+    _launch_fixture_browser,
     _start_fixture,
     _stop_process,
     sync_playwright,
@@ -99,6 +99,7 @@ def _crawl_page(
     *,
     viewport: dict[str, int] | None = None,
     event_entries: list[dict[str, Any]] | None = None,
+    initial_project_yaml: str | None = None,
 ) -> Iterator[tuple[Any, Path]]:
     """固定Tauri/Vite fixtureを起動し、headless pageを返す。"""
 
@@ -112,14 +113,11 @@ def _crawl_page(
             _free_port(),
             event_entries=event_entries,
             grok_authenticated=True,
+            **({"initial_project_yaml": initial_project_yaml} if initial_project_yaml is not None else {}),
         )
         assert sync_playwright is not None
         with sync_playwright() as playwright:
-            browser_args: dict[str, Any] = {"headless": True}
-            executable = _cached_chromium_executable()
-            if executable:
-                browser_args["executable_path"] = executable
-            browser = playwright.chromium.launch(**browser_args)
+            browser = _launch_fixture_browser(playwright)
             try:
                 page = browser.new_page(viewport=viewport or {"width": 1440, "height": 960})
                 # Viteのmodule graphが大きいWindows端末ではDOMContentLoadedの通知が
@@ -576,6 +574,26 @@ def test_crawl_reprocess_build_off_omits_urls_and_invalid_guard():
         page.wait_for_function("() => document.querySelector('.crawl-run-bar')?.dataset.state === 'invalid'")
         assert len(_bridge_calls(page, "run_main_pipeline")) == before_invalid
         assert "再処理で実行する収集・座標処理がありません" in page.locator("#crawlSettingsCheck").inner_text()
+
+
+@pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")
+def test_crawl_search_days_restore_defaults_and_explicit_zero():
+    entries = _event_entries()
+    entries[0]["meta"].update(date="2099-04-02", crawl_settings={
+        "days_before": 0, "days_after": None, "collect_catalogs": True,
+        "enable_twitter_catalog": True,
+    })
+    entries[0]["data"]["event"]["date"] = "2099-04-02"
+    with _crawl_page(event_entries=entries, initial_project_yaml="days_before:\ndays_after: null\n") as (page, _):
+        _select_event(page, "ui07-crawl-a")
+        assert page.locator("#daysBefore").input_value() == "0"
+        assert page.locator("#daysAfter").input_value() == "7"
+        label = page.locator("#crawlDateRange").inner_text()
+        assert "2099-04-02 〜 2099-04-09" in label
+        assert "検索対象期間がまだ始まっていない" in label
+        _select_event(page, "ui07-crawl-b")
+        assert page.locator("#daysBefore").input_value() == "30"
+        assert page.locator("#daysAfter").input_value() == "7"
 
 
 @pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")

@@ -25,7 +25,7 @@ Event AutoPin の APK、EXE、installer、GitHub Release asset など公開用 a
 
 ### 一括実行（Windows開発checkout専用）
 
-実装・manifestの変更を先にcommit・pushし、作業ツリーをcleanにする。Git、認証済みGitHub CLI、Node.js、PowerShell 7（`pwsh.exe`）、既存Tauriビルド環境が必要。起動中のEventAutoPinは終了しておく。
+実装・manifestの変更を先にcommit・pushし、作業ツリーをcleanにする。開発側の未ステージの個人データ（`circle_master.json`、`default_cuts/`、追跡済みのルート `config.yaml`）は保持したまま実行できる。Git、認証済みGitHub CLI、Node.js、PowerShell 7（`pwsh.exe`）、既存Tauriビルド環境が必要。起動中のEventAutoPinは終了しておく。
 
 ```powershell
 # 公開予定の版を確認（バージョン変更・build・uploadはしない）

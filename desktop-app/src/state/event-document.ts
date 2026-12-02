@@ -113,6 +113,24 @@ function rowValue(row: Record<string, string> | undefined, key: string): string 
   return String(row?.[key] ?? "");
 }
 
+function parsePinCoordinate(value: string): number | null {
+  if (!value.trim()) return null;
+  const coordinate = Number(value);
+  return Number.isFinite(coordinate) ? coordinate : null;
+}
+
+export function mapPinFromTableRow(row: Record<string, string>): { x: number; y: number } | null {
+  const rawX = rowValue(row, "ピンX");
+  const rawY = rowValue(row, "ピンY");
+  const x = parsePinCoordinate(rawX);
+  const y = parsePinCoordinate(rawY);
+  if (x !== null && y !== null) return { x, y };
+  // 旧版は座標の 0 を null で保存した。残った軸だけで旧版が描画した端ピンを復元する。
+  if (!rawX.trim() && y !== null && y !== 0) return { x: 0, y };
+  if (!rawY.trim() && x !== null && x !== 0) return { x, y: 0 };
+  return null;
+}
+
 function hasEditedCell(
   row: Record<string, string>,
   baselineRow: Record<string, string> | undefined,
@@ -346,10 +364,10 @@ export function buildEventJsonSnapshot(
       circle.map_number = parseFloat(rowValue(row, "マップ番号") || "0") || null;
     }
     if (hasEditedCell(row, baselineRow, "ピンX")) {
-      circle.pin_x = parseFloat(rowValue(row, "ピンX") || "0") || null;
+      circle.pin_x = parsePinCoordinate(rowValue(row, "ピンX"));
     }
     if (hasEditedCell(row, baselineRow, "ピンY")) {
-      circle.pin_y = parseFloat(rowValue(row, "ピンY") || "0") || null;
+      circle.pin_y = parsePinCoordinate(rowValue(row, "ピンY"));
     }
     if (hasEditedCell(row, baselineRow, "サークル画像")) {
       circle.circle_cut_filename = rowValue(row, "サークル画像");

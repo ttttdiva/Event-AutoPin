@@ -58,13 +58,14 @@ function NewArchivePathspecFile([string]$Path, [string[]]$Pathspecs) {
 
 function ExtractArchive([string]$Archive, [string]$Destination) {
     # Windows' inbox tar.exe decodes Git's UTF-8 pax names using the active code
-    # page and can fail with "Invalid empty pathname" for Japanese paths.  Git's
-    # ZIP writer records UTF-8 names, and Expand-Archive preserves them without
-    # invoking an external tar implementation.
+    # page. Git's ZIP writer records UTF-8 names. Use the overload available
+    # under both Windows PowerShell 5.1 and PowerShell 7. Manifest chunks have
+    # disjoint files, so overwriting an existing file is an error.
     try {
-        Expand-Archive -LiteralPath $Archive -DestinationPath $Destination -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination, [Text.Encoding]::UTF8)
     } catch {
-        throw "Expand-Archive failed: $($_.Exception.Message)"
+        throw "ZIP archive extraction failed: $($_.Exception.Message)"
     }
 }
 
@@ -220,6 +221,7 @@ function IsProtectedRootPath([string]$Path) {
     $normalized = $Path.Replace('\', '/').TrimStart('/')
     $first = @($normalized.Split('/'))[0]
     return $normalized.Equals('latest.json', [StringComparison]::OrdinalIgnoreCase) -or
+        $normalized.Equals('config.yaml', [StringComparison]::OrdinalIgnoreCase) -or
         $first.Equals('.git', [StringComparison]::OrdinalIgnoreCase) -or
         $first.Equals('.github', [StringComparison]::OrdinalIgnoreCase) -or
         $first.Equals('release', [StringComparison]::OrdinalIgnoreCase) -or

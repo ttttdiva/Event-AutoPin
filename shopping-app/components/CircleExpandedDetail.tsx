@@ -272,10 +272,15 @@ export default function CircleExpandedDetail({
     setEditingMemo(false);
   }
 
+  function parseItemPrice(input: string): number | null {
+    const price = parseFloat(input);
+    return Number.isFinite(price) ? price : null;
+  }
+
   async function handleAddItem() {
     const name = newItemName.trim();
     if (!name) return;
-    const price = newItemPrice.trim() ? parseFloat(newItemPrice) || null : null;
+    const price = parseItemPrice(newItemPrice);
     const type = newItemType.trim() || null;
     const desc = newItemDesc.trim() || null;
     const item = await addItem(circle.id, name, price, type, desc);
@@ -304,9 +309,7 @@ export default function CircleExpandedDetail({
     if (!editingItemId) return;
     const name = editItemName.trim();
     if (!name) return;
-    const price = editItemPrice.trim()
-      ? parseFloat(editItemPrice) || null
-      : null;
+    const price = parseItemPrice(editItemPrice);
     const type = editItemType.trim() || null;
     const desc = editItemDesc.trim() || null;
     await updateItem(editingItemId, name, price, type, desc);
@@ -324,7 +327,12 @@ export default function CircleExpandedDetail({
 
   async function handleReorderItem(fromIndex: number, toIndex: number) {
     if (toIndex < 0 || toIndex >= items.length) return;
-    await reorderItem(circle.id, fromIndex, toIndex);
+    try {
+      await reorderItem(circle.id, fromIndex, toIndex);
+    } catch (error) {
+      Alert.alert("並べ替えエラー", String((error as Error)?.message ?? error));
+      return;
+    }
     setItems((prev) => {
       const next = [...prev];
       const [moved] = next.splice(fromIndex, 1);

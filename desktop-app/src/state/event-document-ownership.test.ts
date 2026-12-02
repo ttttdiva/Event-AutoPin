@@ -3,6 +3,7 @@ import {
   circleLinkMemo,
   collectEventAssetReferences,
   eventJsonDocumentsEqual,
+  mapPinFromTableRow,
   runImageDeletionTransaction,
   selectActiveMapImages,
   type EventJsonData,
@@ -618,3 +619,45 @@ for (const absence of ['absent', '欠席', null]) {
   }
 }
 console.log('欠席状態のモバイル互換値・保存・解除を検証しました');
+
+{
+  const original: EventJsonData = { circles: [{ name: "境界ピン", checked: 2 }] };
+  const baseline: TableState = { headers: ["ピンX", "ピンY"], rows: [{ ピンX: "", ピンY: "" }] };
+  const placed: TableState = { ...baseline, rows: [{ ピンX: "0", ピンY: "0" }] };
+  const placement = mapPinFromTableRow(placed.rows[0]);
+  assert(placement?.x === 0 && placement.y === 0, "地図と配置済み一覧は原点を配置済みとして扱う");
+  assert(mapPinFromTableRow(baseline.rows[0]) === null, "空の座標は未配置と判定する");
+  const reloaded = clone(buildEventJsonSnapshot(original, placed, baseline));
+  assert(reloaded.circles?.[0].pin_x === 0 && reloaded.circles?.[0].pin_y === 0, "原点のピンはJSON再読込でも保持する");
+  const cleared = clone(buildEventJsonSnapshot(reloaded, baseline, placed));
+  assert(cleared.circles?.[0].pin_x === null && cleared.circles?.[0].pin_y === null, "削除したピンの座標はnullで保存する");
+  assert(cleared.circles?.[0].checked === 2, "座標編集は購入状態を維持する");
+}
+
+{
+  const original: EventJsonData = {
+    circles: [
+      { pin_x: null, pin_y: 0.5 },
+      { pin_x: 0.25, pin_y: null },
+      { pin_x: null, pin_y: null },
+      { pin_x: null, pin_y: 0 },
+    ],
+  };
+  const baseline: TableState = {
+    headers: ["ピンX", "ピンY"],
+    rows: original.circles!.map((circle) => ({
+      ピンX: String(circle.pin_x ?? ""),
+      ピンY: String(circle.pin_y ?? ""),
+    })),
+  };
+  const [left, top, absent, incompleteOrigin] = baseline.rows.map(mapPinFromTableRow);
+  assert(left?.x === 0 && left.y === 0.5, "旧版の左端ピンを表示する");
+  assert(top?.x === 0.25 && top.y === 0, "旧版の上端ピンを表示する");
+  assert(absent === null && incompleteOrigin === null, "旧版の未配置ピンは未配置のままにする");
+  assert(mapPinFromTableRow({ ピンX: "不明", ピンY: "0.5" }) === null, "不正な座標は補完しない");
+  assert(eventJsonDocumentsEqual(buildEventJsonSnapshot(original, baseline, baseline), original), "旧版の座標は未編集時に書き換えない");
+
+  const moved = { ...baseline, rows: [{ ピンX: "0", ピンY: "0" }, ...baseline.rows.slice(1)] };
+  const movedCircle = buildEventJsonSnapshot(original, moved, baseline).circles?.[0];
+  assert(movedCircle?.pin_x === 0 && movedCircle.pin_y === 0, "旧版のピンを原点に移動すると両軸を保存する");
+}

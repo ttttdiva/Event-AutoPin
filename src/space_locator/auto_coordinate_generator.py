@@ -249,7 +249,7 @@ def expand_space_ids(space: str) -> List[Dict[str, Any]]:
 
 
 def load_event_json(event_json_path: str) -> Dict[str, Any]:
-    with open(event_json_path, "r", encoding="utf-8") as f:
+    with open(event_json_path, "r", encoding="utf-8-sig") as f:
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("event.json のルートがオブジェクトではありません")
@@ -322,9 +322,24 @@ def calibration_points_from_event(
     return result
 
 
+def parse_map_number(value: Any) -> Optional[int]:
+    if type(value) is int:
+        return value if value > 0 else None
+    if isinstance(value, float) and value.is_integer():
+        return int(value) if value > 0 else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        try:
+            return int(value) or None
+        except ValueError:
+            return None
+    return None
+
+
 def analyze_space_catalog_from_event(
     event_json_path: str,
     map_number: int = 1,
+    *,
+    require_map_assignment: bool = False,
 ) -> Dict[str, Any]:
     event_data = load_event_json(event_json_path)
     circles = event_data.get("circles", [])
@@ -375,15 +390,11 @@ def analyze_space_catalog_from_event(
                 # circles, including circles excluded from another map.
                 space_unparseable_count += 1
         circle_map_raw = circle.get("map_number")
-        if circle_map_raw is None:
-            circle_map = None
-        else:
-            try:
-                circle_map = int(circle_map_raw)
-            except (TypeError, ValueError):
-                invalid_circle_count += 1
-                continue
-        if map_count > 1 and circle_map is None:
+        circle_map = parse_map_number(circle_map_raw)
+        if circle_map_raw is not None and circle_map is None:
+            invalid_circle_count += 1
+            continue
+        if (map_count > 1 or require_map_assignment) and circle_map is None:
             map_unassigned_excluded_count += 1
             continue
         if circle_map is not None and circle_map != map_number:
@@ -3266,6 +3277,8 @@ def generate_coordinates_from_map(
     ocr_config: Optional[Mapping[str, Any]] = None,
     image_llm_attempts: Optional[Sequence[Mapping[str, Any]]] = None,
     image_api_reasoning_effort_map: Optional[Mapping[str, str]] = None,
+    *,
+    require_map_assignment: bool = False,
 ) -> Optional[Dict[str, Any]]:
     logger = logging.getLogger(__name__)
 
@@ -3277,6 +3290,7 @@ def generate_coordinates_from_map(
         catalog_info = analyze_space_catalog_from_event(
             event_json_path,
             map_number=map_number,
+            require_map_assignment=require_map_assignment,
         )
     except FileNotFoundError as exc:
         _write_failure_artifact(

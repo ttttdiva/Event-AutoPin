@@ -2138,7 +2138,7 @@ html.dark {
 }
 
 /* 状態文言はcrawlRunStateが読み上げを担い、アイコンは装飾のみ。 */
-.crawl-run-bar[data-state="invalid"] .crawl-ready-icon {
+.crawl-run-bar:is([data-state="invalid"], [data-state="partial"]) .crawl-ready-icon {
   border-color: #d4a94b;
   background: linear-gradient(#8d7134, #58421d);
   box-shadow: inset 0 0 0 2px #6a5028;
@@ -2159,12 +2159,12 @@ html.dark {
   background: linear-gradient(#638a47, #284325);
   box-shadow: inset 0 0 0 2px #1d3e12;
 }
-.crawl-run-bar[data-state="invalid"] .crawl-ready-icon > svg,
+.crawl-run-bar:is([data-state="invalid"], [data-state="partial"]) .crawl-ready-icon > svg,
 .crawl-run-bar[data-state="error"] .crawl-ready-icon > svg,
 .crawl-run-bar[data-state="busy"] .crawl-ready-icon > svg {
   display: none;
 }
-.crawl-run-bar[data-state="invalid"] .crawl-ready-icon::after {
+.crawl-run-bar:is([data-state="invalid"], [data-state="partial"]) .crawl-ready-icon::after {
   content: "!";
   font-size: 27px;
   font-weight: 800;

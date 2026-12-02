@@ -193,6 +193,7 @@ statusの値:
 
     def _parse_response(self, response_text: str) -> Dict[str, Any]:
         default = self._default_result()
+        unparseable = self._default_result(error="invalid_search_response")
 
         # 優先度1: ```json``` ブロックから抽出
         json_match = re.search(r"```json\s*(.*?)\s*```", response_text, re.DOTALL)
@@ -216,7 +217,7 @@ statusの値:
                         "tweet_url": urls[0],
                         "tweet_id": tweet_id,
                     }
-                return default
+                return unparseable
 
         try:
             data = json.loads(json_str)
@@ -231,9 +232,11 @@ statusの値:
                     "tweet_url": urls[0],
                     "tweet_id": tweet_id,
                 }
-            return default
+            return unparseable
 
-        status = data.get("status", "not_found")
+        status = data.get("status") if isinstance(data, dict) else None
+        if status not in ("found", "preview", "absence", "existing_only", "not_found"):
+            return unparseable
         tweet_url = data.get("tweet_url", "")
         tweet_id = self.extract_tweet_id_from_url(tweet_url) if tweet_url else None
 

@@ -15,7 +15,7 @@ except ImportError:
 import asyncio
 import hashlib
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import List, Dict, Optional, Any, Union, Tuple
 from pathlib import Path
 import os
@@ -119,6 +119,7 @@ from ..utils.logger import setup_logger
 from ..utils.llm_client import LLMClient
 from ..utils.downloader import Downloader
 from ..utils.llm_attempts import DEFAULT_TEXT_PRIMARY_MODEL
+from .twitter_search_window import build_twitter_search_window
 from .cookie_loader import (
     COOKIE_MAX_BYTES,
     CookieFileValidationError,
@@ -191,6 +192,30 @@ def _read_cookie_jar_without_logging(path: Path) -> Any:
         raise
     except (OSError, ValueError, RuntimeError) as exc:
         raise CookieFileValidationError("unreadable") from exc
+
+
+TWITTER_POST_COUNT_FIELDS = (
+    "raw_timeline_post_count",
+    "in_period_post_count",
+    "original_post_count",
+    "keyword_candidate_count",
+    "ai_checked_post_count",
+    "ai_filter_call_count",
+    "catalog_detected_count",
+)
+
+COMPLETED_FETCH_OUTCOMES = frozenset({
+    "catalog_found", "absence_found", "no_catalog_found", "empty_period",
+    "no_original_posts", "already_checked", "no_keyword_candidates",
+})
+
+
+def _is_rate_limit_error(exception: Exception) -> bool:
+    return (
+        getattr(exception, "status_code", None) == 429
+        or getattr(getattr(exception, "response", None), "status_code", None) == 429
+        or type(exception).__name__ == "RateLimitError"
+    )
 
 
 class CatalogTweetResult(list):
@@ -611,6 +636,7 @@ class TwitterExtractor:
             お品書きツイートのリスト
         """
         stats: Dict[str, Any] = {
+            **dict.fromkeys(TWITTER_POST_COUNT_FIELDS, 0),
             "outcome": "not_started",
             "reason": None,
             "user_lookup_success_count": 0,
@@ -625,13 +651,19 @@ class TwitterExtractor:
             "partial_tweet_count": 0,
         }
         self._last_fetch_stats = stats
-        await self.initialize()
-
-        # 検索期間を設定（UTC時間として設定）
-        start_date = (event_date - timedelta(days=days_before)).replace(tzinfo=timezone.utc)
-        end_date = (event_date + timedelta(days=days_after)).replace(tzinfo=timezone.utc)
-        
+        self._last_checked_tweet_ids = []
         catalog_tweets = CatalogTweetResult(fetch_stats=stats)
+        window = build_twitter_search_window(event_date, days_before, days_after)
+        stats["search_window"] = window.as_metadata()
+        if window.is_future():
+            stats.update(outcome="future_period", reason="検索対象の日付はすべて未来です")
+            logger.warning("Xの取得をスキップ: %s", stats["search_window"])
+            return catalog_tweets
+        try:
+            await self.initialize()
+        except Exception:
+            stats.update(outcome="transport_unresolved", reason="Xの取得環境を初期化できません", failure_stage="initialize")
+            raise
 
         if self._twscrape_unavailable_reason:
             logger.warning(
@@ -655,6 +687,8 @@ class TwitterExtractor:
             return catalog_tweets
         
         for retry in range(max_retries):
+            stage = "user_lookup"
+            tweet_count = 0
             try:
                 # 次のAPIインスタンスを取得
                 api = self._get_next_api_instance()
@@ -684,35 +718,40 @@ class TwitterExtractor:
                 
                 # ユーザーのツイートを取得
                 tweets = []
+                stage = "timeline_fetch"
                 try:
                     # user_tweets APIを使用（Search APIは不要）
                     logger.info(f"Using user_tweets API for @{username}")
-                    logger.info(f"Fetching tweets from {start_date.strftime('%Y-%m-%d')} to {end_date.strftime('%Y-%m-%d')}")
+                    logger.info(
+                        "X投稿の対象期間 UTC %s 以上、%s 未満",
+                        window.start.isoformat(), window.end_exclusive.isoformat(),
+                    )
                     
                     # 期間内のツイートのみ取得するために、limit を調整
                     # イベント前後の期間（デフォルト37日間）なら200件程度で十分
                     # 1日平均5ツイートとしても185件でカバー可能
                     limit = min(200, (days_before + days_after + 1) * 10)
                     
-                    tweet_count = 0
                     found_period_tweet = False  # 期間内のツイートを見つけたかどうか
                     consecutive_old = 0
                     
                     async for tweet in api.user_tweets(user.id, limit=limit):
                         tweet_count += 1
+                        stats["raw_timeline_post_count"] += 1
                         # 期間内のツイートのみ保存
-                        if start_date <= tweet.date <= end_date:
+                        if window.contains(tweet.date):
                             tweets.append(tweet)
+                            stats["in_period_post_count"] += 1
                             found_period_tweet = True
                         # タイムラインは固定ポストやRTの塊で日付順が崩れる。古い投稿を1件見ただけで
                         # 打ち切ると後ろの本物のお品書きを取り逃すため、連続して古い場合だけ終了する。
-                        elif tweet.date < start_date and found_period_tweet:
+                        elif tweet.date < window.start and found_period_tweet:
                             consecutive_old += 1
                             if consecutive_old >= 8:
                                 logger.info(f"Reached tweets before target period at tweet #{tweet_count}, stopping")
                                 break
                             continue
-                        if tweet.date >= start_date:
+                        if tweet.date >= window.start:
                             consecutive_old = 0
                         # まだ期間内のツイートを見つけていない場合は継続
                     
@@ -735,7 +774,10 @@ class TwitterExtractor:
                         return catalog_tweets
                     
                     # 成功したらループを抜ける
-                    stats["tweet_fetch_success_count"] = 1
+                    stats.update(
+                        tweet_fetch_success_count=1, reason=None, failure_stage=None,
+                        failure_code=None, response_status_code=None,
+                    )
                     break
                     
                 except Exception as e:
@@ -764,6 +806,18 @@ class TwitterExtractor:
                         
             except Exception as e:
                 last_exception = e
+                if _is_rate_limit_error(e):
+                    stats.update(
+                        outcome="rate_limited",
+                        reason="Xの取得制限に達しました",
+                        failure_stage=stage,
+                        failure_code="RATE_LIMITED",
+                        response_status_code=429,
+                        partial_tweet_count=tweet_count,
+                    )
+                    if retry < max_retries - 1:
+                        continue
+                    return catalog_tweets
                 if self._is_no_account_error(e):
                     self._record_queue_unavailable(
                         stats,
@@ -787,6 +841,12 @@ class TwitterExtractor:
                     await asyncio.sleep(1)
                     continue
                 else:
+                    stats.update(
+                        outcome="timeline_unresolved" if stage == "timeline_fetch" else "transport_unresolved",
+                        reason="Xの取得リクエストに失敗しました",
+                        failure_stage=stage,
+                        exception_type=type(e).__name__,
+                    )
                     raise
         
         # すべての試行が失敗した場合
@@ -803,6 +863,9 @@ class TwitterExtractor:
         if tweets is None:
             if stats.get("outcome") == "not_started":
                 stats.update(outcome="transport_unresolved", reason="no tweets fetched")
+            return catalog_tweets
+        if not tweets:
+            stats.update(outcome="empty_period", reason="対象期間に投稿がありません")
             return catalog_tweets
         
         # リツイートを除外（retweetedTweetプロパティとユーザーIDで判定）
@@ -837,7 +900,12 @@ class TwitterExtractor:
             
             # オリジナルツイートとして追加
             original_tweets.append(tweet)
-            
+
+        stats["original_post_count"] = len(original_tweets)
+        if not original_tweets:
+            stats.update(outcome="no_original_posts", reason="対象期間に本人の投稿がありません")
+            return catalog_tweets
+
         # チェック済みツイートをスキップ
         if skip_tweet_ids:
             before_count = len(original_tweets)
@@ -845,11 +913,9 @@ class TwitterExtractor:
             skipped = before_count - len(original_tweets)
             if skipped > 0:
                 logger.info(f"Skipped {skipped} already-checked tweets for @{username}")
-
-        # 今回チェックしたツイートIDを記録（checked_tweets.json用）
-        checked_tweet_ids = [tweet.id for tweet in original_tweets]
-        catalog_tweets.checked_tweet_ids = checked_tweet_ids
-        self._last_checked_tweet_ids = checked_tweet_ids
+        if not original_tweets:
+            stats.update(outcome="already_checked", reason="本人の投稿はすべて確認済みです")
+            return catalog_tweets
 
         # お品書き関連ツイートをフィルタリング
         logger.info(f"Processing {len(original_tweets)} original tweets from @{username} (after retweet filtering)")
@@ -861,9 +927,14 @@ class TwitterExtractor:
             if self._is_catalog_tweet(tweet) or self._is_absence_tweet(tweet):
                 keyword_candidates.append(tweet)
 
+        stats["keyword_candidate_count"] = len(keyword_candidates)
+        checked_tweet_ids = [tweet.id for tweet in original_tweets]
+
         if not keyword_candidates:
             logger.info(f"No keyword-matched tweets for @{username}")
-            stats.update(outcome="no_catalog_found", catalog_tweet_count=0)
+            catalog_tweets.checked_tweet_ids = checked_tweet_ids
+            self._last_checked_tweet_ids = checked_tweet_ids
+            stats.update(outcome="no_keyword_candidates", reason="投稿に判定対象のキーワードがありません")
             return catalog_tweets
 
         # イベント名が指定されている場合、LLMでバッチ判定
@@ -879,14 +950,24 @@ class TwitterExtractor:
             ]
 
             loop = asyncio.get_event_loop()
-            batch_result = await loop.run_in_executor(
-                None,
-                self.llm_client.batch_filter_catalog_tweets,
-                tweets_data,
-                event_name,
-                event_date.strftime('%Y-%m-%d'),
-                self.effective_additional_prompt,
-            )
+            stats["ai_checked_post_count"] = len(tweets_data)
+            stats["ai_filter_call_count"] = 1
+            try:
+                batch_result = await loop.run_in_executor(
+                    None,
+                    self.llm_client.batch_filter_catalog_tweets,
+                    tweets_data,
+                    event_name,
+                    event_date.strftime('%Y-%m-%d'),
+                    self.effective_additional_prompt,
+                )
+            except Exception as exc:
+                from .grok_build import GrokBuildError
+                stats.update(outcome="ai_filter_failed", reason="投稿のAI判定に失敗しました")
+                if isinstance(exc, GrokBuildError) and exc.code in {"unknown_delivery", "cancelled"}:
+                    raise
+                logger.warning("投稿のAI判定に失敗: %s", type(exc).__name__)
+                return catalog_tweets
 
             catalog_indices = set(batch_result.get('catalog_indices', []))
             absence_indices = set(batch_result.get('absence_indices', []))
@@ -930,10 +1011,20 @@ class TwitterExtractor:
                 }
                 catalog_tweets.append(tweet_data)
 
-        logger.info(f"Found {len(catalog_tweets)} catalog tweets for @{username}")
+        catalog_tweets.checked_tweet_ids = checked_tweet_ids
+        self._last_checked_tweet_ids = checked_tweet_ids
+        detected_count = sum(not tweet.get("is_absence", False) for tweet in catalog_tweets)
+        if detected_count:
+            outcome = "catalog_found"
+        elif catalog_tweets:
+            outcome = "absence_found"
+        else:
+            outcome = "no_catalog_found"
+        logger.info("X投稿の判定結果: おしながき%d件、欠席%d件", detected_count, len(catalog_tweets) - detected_count)
         stats.update(
-            outcome="catalog_found" if catalog_tweets else "no_catalog_found",
+            outcome=outcome,
             catalog_tweet_count=len(catalog_tweets),
+            catalog_detected_count=detected_count if stats["ai_filter_call_count"] else 0,
         )
 
         return catalog_tweets
@@ -1097,7 +1188,10 @@ class TwitterExtractor:
         event_file: str,
         event_date: datetime,
         output_dir: str = "twitter_catalogs",
-        debug_limit: int = None
+        debug_limit: int = None,
+        *,
+        days_before: int = 30,
+        days_after: int = 7,
     ) -> Dict[str, Any]:
         """
         イベントファイルからサークル情報を読み込み、お品書きを抽出
@@ -1107,7 +1201,8 @@ class TwitterExtractor:
             event_date: イベント開催日
             output_dir: 出力ディレクトリ
             debug_limit: デバッグ用に処理するサークル数を制限
-            use_search: Search APIを使用するか（デフォルト: True）
+            days_before: 開催日前の検索日数
+            days_after: 開催日後の検索日数
             
         Returns:
             サークルごとのお品書き情報
@@ -1169,8 +1264,7 @@ class TwitterExtractor:
             # お品書きツイートを抽出
             try:
                 catalog_tweets = await self.extract_catalog_tweets(
-                    username, 
-                    event_date
+                    username, event_date, days_before=days_before, days_after=days_after,
                 )
 
                 fetch_stats = getattr(catalog_tweets, "fetch_stats", None)
@@ -1179,12 +1273,16 @@ class TwitterExtractor:
                     if isinstance(fetch_stats, dict)
                     else None
                 )
-                if fetch_outcome not in {"catalog_found", "no_catalog_found"}:
+                observed = {
+                    "fetch_outcome": fetch_outcome or "fetch_outcome_missing",
+                    "fetch_stats": fetch_stats if isinstance(fetch_stats, dict) else {},
+                    "twitter_url": twitter_url,
+                }
+                if fetch_outcome not in COMPLETED_FETCH_OUTCOMES:
                     results[circle_name] = {
                         "status": "取得判定不能",
-                        "reason": fetch_outcome or "fetch_outcome_missing",
-                        "fetch_outcome": fetch_outcome or "fetch_outcome_missing",
-                        "twitter_url": twitter_url,
+                        "reason": observed["fetch_outcome"],
+                        **observed,
                     }
                     continue
                 
@@ -1203,8 +1301,7 @@ class TwitterExtractor:
                 if not catalog_tweets:
                     results[circle_name] = {
                         'status': 'お品書きなし',
-                        'fetch_outcome': fetch_outcome,
-                        'twitter_url': twitter_url
+                        **observed,
                     }
                     continue
                 
@@ -1214,8 +1311,7 @@ class TwitterExtractor:
                     results[circle_name] = {
                         'status': '不参加/委託',
                         'details': absence_tweet['text'],
-                        'fetch_outcome': fetch_outcome,
-                        'twitter_url': twitter_url
+                        **observed,
                     }
                     continue
                 
@@ -1241,9 +1337,8 @@ class TwitterExtractor:
                 
                 results[circle_name] = {
                     'status': 'お品書きあり',
-                    'fetch_outcome': fetch_outcome,
                     'catalogs': catalogs,
-                    'twitter_url': twitter_url
+                    **observed,
                 }
                 
             except Exception as e:

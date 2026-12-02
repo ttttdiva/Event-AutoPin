@@ -1365,72 +1365,57 @@ export async function deleteCircle(id: number): Promise<void> {
   invalidatePurchaseLookupCache();
 }
 
-/** 購入状態を更新（0=未購入, 1=買えた, 2=買えなかった） */
+/** サークルと連動する頒布物の購入状態をまとめて更新する。 */
 export async function updateCirclePurchaseStatus(
   id: number,
   status: PurchaseStatusValue,
 ): Promise<void> {
-  const txDb = await getDatabase();
-  await txDb.runAsync(
-    "UPDATE circles SET checked = ? WHERE id = ?",
-    status,
-    id,
-  );
+  const database = await getDatabase();
+  await database.withExclusiveTransactionAsync(async (tx) => {
+    await writeCirclePurchaseStatus(tx, id, status);
+  });
   invalidatePurchaseLookupCache();
 }
 
-// Keep only untouched or circle-linked items in sync with the circle status.
-async function updateLinkedItemsFromCircleStatus(
+async function writeCirclePurchaseStatus(
   txDb: SQLite.SQLiteDatabase,
   circleId: number,
   status: PurchaseStatusValue,
 ): Promise<void> {
-  if (status === PURCHASE_STATUS.NOT_YET) return;
-
+  await txDb.runAsync("UPDATE circles SET checked = ? WHERE id = ?", status, circleId);
   await txDb.runAsync(
     `UPDATE items
      SET purchase_status = ?, purchase_status_source = 'circle'
      WHERE circle_id = ?
-       AND (purchase_status = ? OR purchase_status_source = 'circle')`,
+       AND (purchase_status_source = 'circle'
+         OR (? <> 0 AND purchase_status = 0 AND purchase_status_source IS NULL))`,
     status,
     circleId,
-    PURCHASE_STATUS.NOT_YET,
+    status,
   );
-  invalidatePurchaseLookupCache();
-}
-
-export async function updateItemsFromCirclePurchaseStatus(
-  circleId: number,
-  status: PurchaseStatusValue,
-): Promise<void> {
-  const txDb = await getDatabase();
-  await updateLinkedItemsFromCircleStatus(txDb, circleId, status);
 }
 
 /** 購入状態を次の状態にトグル（0→1→2→3→0） */
 export async function cycleCirclePurchaseStatus(
   id: number,
 ): Promise<PurchaseStatusValue> {
-  const txDb = await getDatabase();
-  const row = await txDb.getFirstAsync<any>(
-    "SELECT checked FROM circles WHERE id = ?",
-    id,
-  );
-  const current = (row?.checked ?? 0) as PurchaseStatusValue;
-  const next: PurchaseStatusValue =
-    current === PURCHASE_STATUS.NOT_YET
+  const database = await getDatabase();
+  let next: PurchaseStatusValue = PURCHASE_STATUS.NOT_YET;
+  await database.withExclusiveTransactionAsync(async (tx) => {
+    const row = await tx.getFirstAsync<{ checked: PurchaseStatusValue }>(
+      "SELECT checked FROM circles WHERE id = ?",
+      id,
+    );
+    const current = row?.checked ?? PURCHASE_STATUS.NOT_YET;
+    next = current === PURCHASE_STATUS.NOT_YET
       ? PURCHASE_STATUS.BOUGHT
       : current === PURCHASE_STATUS.BOUGHT
         ? PURCHASE_STATUS.COULDNT_BUY
         : current === PURCHASE_STATUS.COULDNT_BUY
           ? PURCHASE_STATUS.SKIPPED
           : PURCHASE_STATUS.NOT_YET;
-  await txDb.runAsync(
-    "UPDATE circles SET checked = ? WHERE id = ?",
-    next,
-    id,
-  );
-  await updateLinkedItemsFromCircleStatus(txDb, id, next);
+    await writeCirclePurchaseStatus(tx, id, next);
+  });
   invalidatePurchaseLookupCache();
   return next;
 }
@@ -1623,13 +1608,15 @@ export async function addItem(
 ): Promise<Item> {
   const txDb = await getDatabase();
   const result = await txDb.runAsync(
-    "INSERT INTO items (circle_id, name, price, type, description, name_key) VALUES (?, ?, ?, ?, ?, ?)",
+    `INSERT INTO items (circle_id, name, price, type, description, name_key, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM items WHERE circle_id = ?))`,
     circleId,
     name,
     price,
     type,
     description,
     normalizePurchaseLookupKey(name),
+    circleId,
   );
   await updateItemFts(txDb, result.lastInsertRowId, name, description);
   return {
@@ -1810,28 +1797,19 @@ export async function reorderItem(
   fromIndex: number,
   toIndex: number,
 ): Promise<void> {
-  const txDb = await getDatabase();
-  const items = await txDb.getAllAsync<any>(
-    "SELECT id FROM items WHERE circle_id = ? ORDER BY sort_order ASC, id ASC",
-    circleId,
-  );
-  if (
-    fromIndex < 0 ||
-    fromIndex >= items.length ||
-    toIndex < 0 ||
-    toIndex >= items.length
-  )
-    return;
-  const ids = items.map((r: any) => r.id as number);
-  const [moved] = ids.splice(fromIndex, 1);
-  ids.splice(toIndex, 0, moved);
-  for (let i = 0; i < ids.length; i++) {
-    await txDb.runAsync(
-      "UPDATE items SET sort_order = ? WHERE id = ?",
-      i,
-      ids[i],
+  const database = await getDatabase();
+  await database.withExclusiveTransactionAsync(async (tx) => {
+    const items = await tx.getAllAsync<{ id: number }>(
+      "SELECT id FROM items WHERE circle_id = ? ORDER BY sort_order ASC, id ASC",
+      circleId,
     );
-  }
+    if (fromIndex < 0 || fromIndex >= items.length || toIndex < 0 || toIndex >= items.length) return;
+    const [moved] = items.splice(fromIndex, 1);
+    items.splice(toIndex, 0, moved);
+    for (const [index, item] of items.entries()) {
+      await tx.runAsync("UPDATE items SET sort_order = ? WHERE id = ?", index, item.id);
+    }
+  });
 }
 
 // --- お気に入りサークル ---
@@ -4945,7 +4923,9 @@ async function importEventFromExtractDir(
       mapInfo.filename,
     ]);
     if (mapSrc) {
-      const mapPath = `${imgDir}map_${Number(mapInfo.map_number ?? mapIndex + 1)}_${basenameFromPath(mapInfo.filename)}`;
+      const declaredNumber = Number(mapInfo.map_number ?? mapIndex + 1);
+      const mapNumber = Number.isSafeInteger(declaredNumber) ? declaredNumber : mapIndex + 1;
+      const mapPath = `${imgDir}map_${mapNumber}_${basenameFromPath(mapInfo.filename)}`;
       await ensureDirectory(mapPath.slice(0, mapPath.lastIndexOf("/") + 1));
       await copyImportedAssetCached(mapSrc.path, mapPath);
       await recordImportedAsset(txDb, eventId, mapSrc.logicalPath, mapPath, assetManifest);
@@ -4955,7 +4935,7 @@ async function importEventFromExtractDir(
         "INSERT INTO event_maps (event_id, filename, map_number, raw_json) VALUES (?, ?, ?, ?)",
         toSqlValue(eventId),
         toSqlValue(mapPath),
-        toSqlValue(mapInfo.map_number, 1),
+        toSqlValue(mapNumber),
         toSqlValue(serializeRaw(mapInfo)),
       );
     }
@@ -5061,19 +5041,23 @@ async function importEventFromExtractDir(
 
     // アイテム挿入
     if (circle.items) {
-      for (const item of circle.items) {
+      for (const [sortOrder, item] of circle.items.entries()) {
+        const source = item.purchase_status_source;
         const itemResult = await runImportSql(
           txDb,
           `頒布物登録 ${String(circle.name ?? "")}`,
-          "INSERT INTO items (circle_id, name, price, type, description, purchase_status, raw_json, name_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          `INSERT INTO items (circle_id, name, price, type, description, purchase_status,
+            purchase_status_source, raw_json, name_key, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           toSqlValue(circleId),
           toSqlValue(item.name, "不明"),
           toSqlValue(item.price),
           toSqlValue(item.type ?? item.genre),
           toSqlValue(item.description),
           toSqlValue(item.checked, 0),
+          source === "manual" || source === "circle" ? source : null,
           toSqlValue(serializeRaw(item)),
           toSqlValue(normalizePurchaseLookupKey(item.name)),
+          sortOrder,
         );
         if (!databaseOverride) {
           await updateItemFts(
@@ -6303,6 +6287,7 @@ export async function exportEventData(
         type: i.type ?? undefined,
         description: i.description ?? undefined,
         checked: i.purchaseStatus,
+        purchase_status_source: i.purchaseStatusSource ?? undefined,
       })),
       item_images: images.map((img) => ({
         ...parseJsonObject<Record<string, unknown>>(img.rawJson),

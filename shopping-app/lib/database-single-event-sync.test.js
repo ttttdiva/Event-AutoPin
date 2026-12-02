@@ -2,6 +2,9 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const Module = require("node:module");
 const { DatabaseSync } = require("node:sqlite");
+const JSZip = require("jszip");
+const qualityEvent = require("../../tests/fixtures/event_quality/event.json");
+const { buildMapPinIndex, selectMapPins } = require("./map-pin-index");
 
 function createFileSystem() {
   const entries = new Map();
@@ -168,6 +171,85 @@ function eventArchive(eventName, mapFilename, circleChecked = 0) {
   };
 }
 
+async function verifyShoppingListRoundTrip(db, sqlite, fileSystem) {
+  // 1x1 PNGを各マップから参照し、同じ画像を共有するZIPも往復できることを確かめる。
+  const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE0kAAAAASUVORK5CYII=", "base64");
+  const zip = new JSZip();
+  zip.file("event.json", JSON.stringify(qualityEvent));
+  for (const map of qualityEvent.event.maps) zip.file(map.filename, image);
+  const source = "file:///cache/shopping-fixture.zip";
+  fileSystem.setFile(source, await zip.generateAsync({ type: "nodebuffer" }));
+  const eventId = await db.importFromZip(source);
+  const rows = await db.getCircleListRows(eventId);
+  const north = rows.find((row) => row.space === "A-10");
+  const index = buildMapPinIndex(rows);
+  assert.deepEqual((await db.getEventMaps(eventId)).map((map) => map.mapNumber), [1, 2, 7]);
+  assert.deepEqual(selectMapPins(index, { mapNumber: 1, status: new Set([2, 3]) }).map((row) => row.space), ["B-02"]);
+  assert.deepEqual(selectMapPins(index, { mapNumber: 2, hall: "北" }).map((row) => [row.space, row.pinX, row.pinY]), [["A-10", 0, 0]]);
+
+  await db.reorderItem(north.id, 2, 0);
+  const added = await db.addItem(north.id, "追加した本", 200, null, null);
+  await db.updateItem(added.id, "編集した無料冊子", 0, null, "qualityfixture");
+  const order = ["価格未定の本", "無料の案内", "短編集", "編集した無料冊子"];
+  const savedItems = await db.getItemDetailRows(north.id);
+  assert.deepEqual(savedItems.map((item) => item.name), order, "追加品は並べ替え済みの列の末尾に保存する");
+  assert.deepEqual((await db.searchItemsByEvent(eventId, "qualityfixture")).map((item) => [item.name, item.price]), [[order[3], 0]]);
+  const [, free, book] = savedItems;
+  sqlite.exec(`CREATE TEMP TRIGGER reject_reorder BEFORE UPDATE OF sort_order ON items
+    WHEN OLD.id = ${book.id} BEGIN SELECT RAISE(ABORT, 'fixture reorder failure'); END`);
+  try {
+    await assert.rejects(db.reorderItem(north.id, 2, 0), /fixture reorder failure/);
+    assert.deepEqual((await db.getItemDetailRows(north.id)).map((item) => item.name), order);
+  } finally {
+    sqlite.exec("DROP TRIGGER reject_reorder");
+  }
+
+  await db.updateItemPurchaseStatus(free.id, 0);
+  sqlite.exec(`CREATE TEMP TRIGGER reject_status BEFORE UPDATE OF purchase_status ON items
+    WHEN OLD.id = ${book.id} BEGIN SELECT RAISE(ABORT, 'fixture status failure'); END`);
+  try {
+    await assert.rejects(db.updateCirclePurchaseStatus(north.id, 1), /fixture status failure/);
+    assert.equal((await db.getCircle(north.id)).purchaseStatus, 0);
+    assert.deepEqual((await db.getItemDetailRows(north.id)).map((item) => item.purchaseStatus), [0, 0, 0, 0]);
+  } finally {
+    sqlite.exec("DROP TRIGGER reject_status");
+  }
+  await db.updateCirclePurchaseStatus(north.id, 1);
+  assert.deepEqual((await db.getItemDetailRows(north.id)).map((item) => item.purchaseStatus), [1, 0, 1, 1]);
+  assert.equal((await db.getBudgetSummary(eventId)).totalBought, 500);
+
+  const output = await db.exportEventAsZip(eventId, undefined, { includeSharedSettings: false });
+  const exported = await JSZip.loadAsync(fileSystem.fileBytes(output));
+  const json = JSON.parse(await exported.file("event.json").async("string"));
+  const { aliases } = JSON.parse(await exported.file("asset_manifest.json").async("string"));
+  for (const map of json.event.maps) {
+    assert.deepEqual(await exported.file(aliases[map.filename]).async("nodebuffer"), image);
+  }
+  const exportedNorth = json.circles.find((circle) => circle.space === "A-10");
+  assert.deepEqual(exportedNorth.items.map((item) => [item.name, item.price ?? null, item.checked]),
+    [[order[0], null, 1], [order[1], 0, 0], [order[2], 500, 1], [order[3], 0, 1]]);
+  assert.equal(await db.importFromZip(output), eventId, "同じイベントをZIPで更新する");
+  assert.deepEqual(
+    (await db.getItemDetailRows(north.id)).map((item) => [item.id, item.name, item.purchaseStatus, item.purchaseStatusSource]),
+    savedItems.map((item, index) => [item.id, item.name, index === 1 ? 0 : 1, index === 1 ? "manual" : "circle"]),
+    "既存IDと購入状態を維持し、ZIPの配列順で表示する",
+  );
+  await db.deleteEventWithImages(eventId);
+  const restoredId = await db.importFromZip(output);
+  assert.deepEqual((await db.getEventMaps(restoredId)).map((map) => map.mapNumber), [1, 2, 7]);
+  const restoredRows = await db.getCircleListRows(restoredId);
+  assert.deepEqual(restoredRows.map((row) => [row.space, row.pinX, row.pinY, row.purchaseStatus]),
+    [["A-02", null, null, 3], ["A-10", 0, 0, 1], ["B-02", 1, 0.5, 2]]);
+  const restored = restoredRows.find((row) => row.space === "A-10");
+  assert.deepEqual((await db.getItemDetailRows(restored.id)).map((item) => [item.name, item.purchaseStatus, item.purchaseStatusSource]),
+    [[order[0], 1, "circle"], [order[1], 0, "manual"], [order[2], 1, "circle"], [order[3], 1, "circle"]]);
+  await db.updateCirclePurchaseStatus(restored.id, 0);
+  assert.deepEqual((await db.getItemDetailRows(restored.id)).map((item) => item.purchaseStatus), [0, 0, 0, 0]);
+  await db.updateCirclePurchaseStatus(restored.id, 2);
+  assert.deepEqual((await db.getItemDetailRows(restored.id)).map((item) => item.purchaseStatus), [2, 0, 2, 2]);
+  console.log("合成イベントの地図・購入状態・商品編集・並べ替え・ZIP往復を検証しました");
+}
+
 async function runDatabaseSingleEventSyncTests() {
   const sqlite = new DatabaseSync(":memory:");
   const database = createDatabase(sqlite);
@@ -196,8 +278,12 @@ async function runDatabaseSingleEventSyncTests() {
           return Object.values(archive).reduce((size, value) => size + Buffer.byteLength(value), 0);
         },
         unzip: async (source, destination) => {
-          const archive = fileSystem.archives.get(String(source).replace(/\\/g, "/"));
-          if (!archive) throw new Error(`missing archive: ${source}`);
+          let archive = fileSystem.archives.get(String(source).replace(/\\/g, "/"));
+          if (!archive) {
+            const zipped = await JSZip.loadAsync(fileSystem.fileBytes(source));
+            const files = Object.values(zipped.files).filter((entry) => !entry.dir);
+            archive = Object.fromEntries(await Promise.all(files.map(async (entry) => [entry.name, await entry.async("nodebuffer")])));
+          }
           await fileSystem.makeDirectoryAsync(destination, { intermediates: true });
           for (const [relative, value] of Object.entries(archive)) {
             fileSystem.setFile(`${destination}/${relative}`, value);
@@ -205,7 +291,14 @@ async function runDatabaseSingleEventSyncTests() {
           return destination;
         },
         zip: async (sourceDirectory, destination) => {
-          fileSystem.setFile(destination, `backup:${sourceDirectory}:${Date.now()}`);
+          const prefix = sourceDirectory.replace(/^file:\/\/\//, "/");
+          const zipped = new JSZip();
+          for (const [name, entry] of fileSystem.entries) {
+            if (entry.kind === "file" && name.startsWith(prefix)) {
+              zipped.file(name.slice(prefix.length), entry.content);
+            }
+          }
+          fileSystem.setFile(destination, await zipped.generateAsync({ type: "nodebuffer" }));
         },
       };
     }
@@ -424,6 +517,7 @@ async function runDatabaseSingleEventSyncTests() {
       return 40;
     } }), /対象イベントが変更されました/);
     console.log("legacy ZIP import: unique name/date updates preserve mobile state; different dates and ambiguous candidates remain separate PASS");
+    await verifyShoppingListRoundTrip(db, sqlite, fileSystem);
   } finally {
     Module._load = originalLoad;
     delete require.cache[databasePath];

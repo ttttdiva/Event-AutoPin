@@ -339,6 +339,9 @@ class LLMClient:
         normalized = str(model_name or "").strip().lower()
         if LLMClient._is_gpt56_general_model(normalized):
             return {"none", "low", "medium", "high", "xhigh", "max"}
+        # GPT-6.1 Sol: the official API model documentation specifies low through max.
+        if normalized == "gpt-6.1-sol":
+            return {"low", "medium", "high", "xhigh", "max"}
         if normalized == "gpt-5-pro" or normalized.startswith("gpt-5-pro-"):
             return {"high"}
         if normalized == "gpt-5.2" or normalized.startswith("gpt-5.2-"):
@@ -1713,28 +1716,31 @@ HTML:
 ```
 """
 
+        result_text = self.extract_data(prompt, temperature=0.1)
         try:
-            result_text = self.extract_data(prompt, temperature=0.1)
-            try:
-                result = json.loads(result_text)
-                self.logger.info(
-                    f"Batch filter: catalogs={result.get('catalog_indices', [])}, "
-                    f"best={result.get('best_index')}, "
-                    f"absences={result.get('absence_indices', [])}"
-                )
-                return result
-            except json.JSONDecodeError:
-                self.logger.warning(
-                    f"Failed to parse batch filter response: {result_text}"
-                )
-                return {
-                    "catalog_indices": [],
-                    "best_index": None,
-                    "absence_indices": [],
-                }
-        except Exception as e:
-            self.logger.error(f"Error in batch_filter_catalog_tweets: {e}")
-            return {"catalog_indices": [], "best_index": None, "absence_indices": []}
+            result = json.loads(result_text)
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("投稿のAI判定結果を読み取れません") from exc
+
+        def valid_index(index: Any) -> bool:
+            return type(index) is int and 0 <= index < len(tweets_data)
+
+        if not isinstance(result, dict):
+            raise ValueError("投稿のAI判定結果がオブジェクトではありません")
+        for field in ("catalog_indices", "absence_indices"):
+            indices = result.get(field)
+            if not isinstance(indices, list) or not all(map(valid_index, indices)):
+                raise ValueError("投稿のAI判定結果に不正な投稿番号があります")
+        best_index = result.get("best_index")
+        if best_index is not None and (
+            not valid_index(best_index) or best_index not in result["catalog_indices"]
+        ):
+            raise ValueError("投稿のAI判定結果に不正な候補番号があります")
+        self.logger.info(
+            "投稿のAI判定結果: おしながき候補%d件、欠席候補%d件",
+            len(result["catalog_indices"]), len(result["absence_indices"]),
+        )
+        return result
 
     def analyze_catalog_tweet_detail(
         self,

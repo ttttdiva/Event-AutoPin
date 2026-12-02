@@ -81,6 +81,11 @@ export function openAiEffortsForModel(modelId: string): string[] {
     return [...GPT_56_REASONING_EFFORTS];
   }
 
+  // GPT-6.1 Sol: official model documentation specifies low through max (no none/minimal).
+  if (normalized === "gpt-6.1-sol") {
+    return ["low", "medium", "high", "xhigh", "max"];
+  }
+
   if (normalized === "gpt-5-pro" || normalized === "gpt-5.2-pro") {
     return ["high"];
   }

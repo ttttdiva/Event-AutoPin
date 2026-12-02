@@ -470,7 +470,7 @@ def test_manifest_allows_dotfiles_but_rejects_traversal(tmp_path: Path) -> None:
     assert result.returncode != 0 and "unsafemanifestpath" in compact_output(result.stderr)
 
 
-@pytest.mark.parametrize("protected", ["latest.json", ".git/config", ".github/workflow.yml", "release/app.exe"])
+@pytest.mark.parametrize("protected", ["latest.json", "config.yaml", ".git/config", ".github/workflow.yml", "release/app.exe"])
 def test_manifest_cannot_manage_destination_protected_paths(tmp_path: Path, protected: str) -> None:
     source, destination = source_repo(tmp_path), destination_repo(tmp_path)
     if not protected.startswith(".git/"):

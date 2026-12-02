@@ -55,6 +55,8 @@ event_sources:
 
 実行前計画は有効なstage（通常実行のサイト解析、Xおしながき、サークル画像、座標、再処理の保存済みおしながき/Xまたは座標）へ展開されます。再処理では `collect_catalogs=true` のときだけ保存済みおしながき（`enable_twitter_catalog=false` なら明示URLのみ）をstageに追加し、`regenerate_coordinates=true` なら座標stageを追加します。有効なstageが1つもない（再処理で `collect_catalogs=false` かつ `regenerate_coordinates=false`）場合は、実行対象がないため停止します。日数は0以上3650以下の整数、通常実行の開催日は実在する `YYYY-MM-DD` です。
 
+Xの検索期間はUTCの暦日で、開催日の前後とも0日なら開催日全体を含みます。保存済み設定に値がない場合は前30日・後7日を補い、明示した0日は保持します。期間全体が未来の場合は画面に警告し、期間指定のX検索を実行しません。実行結果には取得・絞り込み・AI判定・保存の件数を表示します。座標生成では、未実施・失敗・一部未解決・完了を区別します。
+
 ## CookieのX routing
 
 明示した `cookie_file` はbridgeでプロジェクトルート基準に検証し、実行設定へ渡します。Twitter/X側の認証Cookieは、Netscape形式のうち `x.com` / `twitter.com` ドメインにある `auth_token` と `ct0` の組だけを使います。

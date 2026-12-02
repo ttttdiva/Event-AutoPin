@@ -534,7 +534,11 @@ def test_cache_is_event_scoped_and_preserves_each_circles_purchase_state(tmp_pat
     first = Circle(name="first", items=[{"name": "新刊A", "type": "新刊(漫画)", "checked": 1}])
     second = Circle(name="second", items=[{"name": "新刊A", "type": "新刊(漫画)", "checked": 2}])
     asyncio.run(processor.process_circle_from_post_url(first, URL, "A"))
+    assert processor._last_direct_catalog_stats["ai_checked_post_count"] == 1
+    assert processor._last_direct_catalog_stats["ai_filter_call_count"] == 1
+    assert processor._last_direct_catalog_stats["catalog_detected_count"] == 1
     asyncio.run(processor.process_circle_from_post_url(second, URL, "A"))
+    assert processor._last_direct_catalog_stats["ai_filter_call_count"] == 0
     assert second.items[0]["checked"] == 2 and len(requests) == 1
     asyncio.run(processor.process_circle_from_post_url(second, URL, "B"))
     assert len(requests) == 2 and len(fetches) == 2

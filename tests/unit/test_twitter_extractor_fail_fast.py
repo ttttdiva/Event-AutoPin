@@ -3,8 +3,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import src.utils.twitter_extractor as twitter_extractor_module
-from src.utils.twitter_extractor import CatalogTweetResult, TwitterExtractor
+from src.utils.llm_client import LLMClient
+from src.utils.twitter_extractor import CatalogTweetResult, TWITTER_POST_COUNT_FIELDS, TwitterExtractor
 
 
 class FailingUserLookupApi:
@@ -103,6 +106,7 @@ def test_timeline_queue_exhaustion_is_classified_without_exception_text():
     assert isinstance(result, CatalogTweetResult)
     assert result == []
     assert extractor._last_fetch_stats == {
+        **dict.fromkeys(TWITTER_POST_COUNT_FIELDS, 0),
         "outcome": "queue_unavailable",
         "reason": "no eligible account in request queue",
         "user_lookup_success_count": 1,
@@ -115,12 +119,124 @@ def test_timeline_queue_exhaustion_is_classified_without_exception_text():
         "failed_request_dispatched": False,
         "response_status_code": None,
         "partial_tweet_count": 0,
+        "search_window": {
+            "start_utc": "2026-06-04T00:00:00+00:00",
+            "end_exclusive_utc": "2026-07-12T00:00:00+00:00",
+            "timezone": "UTC",
+        },
     }
     assert extractor._twscrape_unavailable_reason == (
         "queue unavailable for UserTweets"
     )
     assert secret_marker not in repr(extractor._last_fetch_stats)
     assert secret_marker not in extractor._twscrape_unavailable_reason
+
+
+@pytest.mark.parametrize(("response", "outcome", "detected"), [
+    ('{"catalog_indices":[0],"absence_indices":[],"best_index":0}', "catalog_found", 1),
+    ('{"catalog_indices":[],"absence_indices":[],"best_index":null}', "no_catalog_found", 0),
+    ('{"catalog_indices":[99],"absence_indices":[]}', "ai_filter_failed", 0),
+    ('{}', "ai_filter_failed", 0),
+    ('不正な応答', "ai_filter_failed", 0),
+])
+def test_extract_counts_each_stage_and_does_not_mark_failed_ai_posts_checked(response, outcome, detected):
+    account = SimpleNamespace(id=1, username="fixture_circle")
+
+    def post(id_, day, hour=0, *, keyword=False, retweet=False):
+        return SimpleNamespace(
+            id=id_, date=datetime(2025, 7, day, hour, tzinfo=timezone.utc), user=account,
+            rawContent="合成投稿", media=None, keyword=keyword,
+            retweetedTweet=object() if retweet else None,
+        )
+
+    posts = [
+        post(10, 5), post(11, 4, 23, keyword=True), post(11, 4, 23, keyword=True),
+        post(12, 4), post(13, 4, retweet=True), post(14, 3),
+    ]
+
+    class Timeline:
+        async def user_by_login(self, _name):
+            return account
+
+        async def user_tweets(self, _id, limit):
+            assert limit == 10
+            for tweet in posts:
+                yield tweet
+
+    extractor = make_extractor([Timeline()])
+    extractor.effective_additional_prompt = ""
+    extractor._is_catalog_tweet = lambda tweet: tweet.keyword
+    extractor._is_absence_tweet = lambda _tweet: False
+    llm = object.__new__(LLMClient)
+    llm.logger = twitter_extractor_module.logger
+    calls = []
+
+    def respond(prompt, **_options):
+        calls.append(prompt)
+        return response
+
+    llm.extract_data = respond
+    extractor.llm_client = llm
+    result = asyncio.run(extractor.extract_catalog_tweets(
+        "fixture_circle", datetime(2025, 7, 4), days_before=0, days_after=0, event_name="fixture event",
+    ))
+    stats = result.fetch_stats
+    assert stats["outcome"] == outcome
+    assert {key: stats[key] for key in TWITTER_POST_COUNT_FIELDS} == {
+        "raw_timeline_post_count": 6, "in_period_post_count": 4, "original_post_count": 2,
+        "keyword_candidate_count": 1, "ai_checked_post_count": 1, "ai_filter_call_count": 1,
+        "catalog_detected_count": detected,
+    }
+    assert len(calls) == 1
+    assert result.checked_tweet_ids == ([] if outcome == "ai_filter_failed" else [11, 12])
+    assert len(result) == detected
+
+
+@pytest.mark.parametrize(("day", "outcome"), [(3, "empty_period"), (4, "no_keyword_candidates")])
+def test_extraction_with_no_ai_call_records_why(day, outcome):
+    account = SimpleNamespace(id=1)
+
+    class Timeline:
+        async def user_by_login(self, _name):
+            return account
+
+        async def user_tweets(self, _id, limit):
+            yield SimpleNamespace(
+                id=1, date=datetime(2025, 7, day, 12, tzinfo=timezone.utc), user=account,
+                rawContent="合成投稿", retweetedTweet=None,
+            )
+
+    extractor = make_extractor([Timeline()])
+    extractor._is_catalog_tweet = extractor._is_absence_tweet = lambda _tweet: False
+    result = asyncio.run(extractor.extract_catalog_tweets(
+        "fixture_circle", datetime(2025, 7, 4), days_before=0, days_after=0, event_name="fixture event",
+    ))
+    assert result.fetch_stats["outcome"] == outcome
+    assert result.fetch_stats["raw_timeline_post_count"] == 1
+    assert result.fetch_stats["ai_filter_call_count"] == 0
+
+
+def test_rate_limit_during_timeline_preserves_received_post_counts():
+    class RateLimit(Exception):
+        response = SimpleNamespace(status_code=429)
+
+    class Timeline:
+        async def user_by_login(self, _name):
+            return SimpleNamespace(id=1)
+
+        async def user_tweets(self, _id, limit):
+            yield SimpleNamespace(date=datetime(2025, 7, 4, 12, tzinfo=timezone.utc))
+            raise RateLimit("外部サービスの取得制限")
+
+    result = asyncio.run(make_extractor([Timeline()]).extract_catalog_tweets(
+        "fixture_circle", datetime(2025, 7, 4), days_before=0, days_after=0,
+    ))
+    assert result.fetch_stats["outcome"] == "rate_limited"
+    assert result.fetch_stats["failure_stage"] == "timeline_fetch"
+    assert result.fetch_stats["raw_timeline_post_count"] == 1
+    assert result.fetch_stats["in_period_post_count"] == 1
+    assert result.fetch_stats["ai_filter_call_count"] == 0
+    assert result.checked_tweet_ids == []
 
 
 def test_create_api_instance_requests_no_account_exception(monkeypatch):

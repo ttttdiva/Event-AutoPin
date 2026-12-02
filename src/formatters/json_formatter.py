@@ -75,6 +75,10 @@ class JSONFormatter(BaseOutputFormatter):
                 self._carry_circle_manual_state(existing.get('circles'), data.get('circles'))
                 existing_event = existing.get('event', {})
                 new_event = data.get('event', {})
+                stored_maps = existing_event.get('maps')
+                if not new_event.get('maps') and isinstance(stored_maps, list) and stored_maps:
+                    new_event['maps'] = deepcopy(stored_maps)
+
                 def is_empty(value):
                     return value is None or value == ''
 

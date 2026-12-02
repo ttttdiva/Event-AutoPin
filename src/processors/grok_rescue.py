@@ -216,11 +216,12 @@ async def _apply_finding(processor, circles_with_twitter, results, index, handle
         _record(processor, circle, status, handle, finding, discovery_model, now)
         entry["outcome"] = status
         if status in _RESOLVING:
-            _resolve_unresolved(processor, circle, circles_with_twitter, target_outcomes, index)
+            _resolve_unresolved(processor, circle, circles_with_twitter, target_outcomes, index, status)
         return
 
     # お品書きURLあり: 投稿の本文と全画像を画像モデルで解析する(Grokの判断は信用しない)。
     before = (circle.catalog_status, len(getattr(circle, "items", None) or []))
+    processor._last_direct_catalog_stats = {}
     try:
         processed = await processor.process_circle_from_post_url(
             circle, finding.post_url, event.name, manual=False,
@@ -232,6 +233,8 @@ async def _apply_finding(processor, circles_with_twitter, results, index, handle
         entry["outcome"] = "post_fetch_failed"
         entry["post_url"] = finding.post_url
         return
+    finally:
+        _record_direct_metrics(processor, target_outcomes, index, entry)
     entry["post_url"] = finding.post_url
     outcome = getattr(processor, "_last_direct_post_outcome", None)
     if processed and circle.catalog_status:
@@ -260,7 +263,22 @@ def _target_outcome(circles_with_twitter, target_outcomes, index):
     return target_outcomes[index] if index < len(target_outcomes) else None
 
 
-def _resolve_unresolved(processor, circle, circles_with_twitter, target_outcomes, index) -> None:
+def _record_direct_metrics(processor, target_outcomes, index, entry) -> None:
+    stats = processor._last_direct_catalog_stats
+    outcome = target_outcomes[index] if index < len(target_outcomes) else None
+    if not isinstance(stats, dict):
+        return
+    for key in ("ai_checked_post_count", "ai_filter_call_count", "catalog_detected_count"):
+        value = stats.get(key, 0)
+        if type(value) is int and value > 0:
+            entry[key] = value
+            run = processor.last_run_summary
+            run[key] = run.get(key, 0) + value
+            if outcome is not None:
+                outcome[key] = outcome.get(key, 0) + value
+
+
+def _resolve_unresolved(processor, circle, circles_with_twitter, target_outcomes, index, status) -> None:
     """凍結等でアカウント自体の状態が確定したサークルを、取得失敗(未解決)から外す。"""
     summary = processor.last_run_summary
     name = str(getattr(circle, "name", ""))[:200]
@@ -272,7 +290,7 @@ def _resolve_unresolved(processor, circle, circles_with_twitter, target_outcomes
     circles_with_twitter[index]._twitter_processing_succeeded = True
     outcome = _target_outcome(circles_with_twitter, target_outcomes, index)
     if outcome is not None:
-        outcome.update(processing_status="processed", fetch_outcome="no_catalog_found")
+        outcome.update(processing_status="processed", fetch_outcome=status)
 
 
 def _mark_rescued(processor, circle, circles_with_twitter, target_outcomes, index) -> None:

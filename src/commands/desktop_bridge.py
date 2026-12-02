@@ -404,10 +404,10 @@ def _build_extract_command(payload: Dict[str, Any]) -> list[str]:
 
     if payload.get("output_dir"):
         cmd += ["--output-dir", str(payload["output_dir"])]
-    if payload.get("days_before") is not None:
-        cmd += ["--days-before", str(payload["days_before"])]
-    if payload.get("days_after") is not None:
-        cmd += ["--days-after", str(payload["days_after"])]
+    for key, option in (("days_before", "--days-before"), ("days_after", "--days-after")):
+        value = payload.get(key)
+        if value is not None and str(value).strip():
+            cmd += [option, str(value)]
     if payload.get("backup"):
         cmd.append("--backup")
 
@@ -868,6 +868,7 @@ def _safe_diagnostic_stream(value: Any) -> str:
 
 
 _MAX_PIPELINE_DIAGNOSTIC_CHARS = 24000
+_TWITTER_PROCESSING_MARKER = "TWITTER_PROCESSING_RESULT="
 
 
 class _BoundedDiagnosticLines:
@@ -881,20 +882,35 @@ class _BoundedDiagnosticLines:
         self._tail_limit = max_chars - self._head_limit
         self.total_chars = 0
         self.truncated = False
+        self.twitter_processing: Optional[Dict[str, Any]] = None
 
-    def append(self, line: str) -> None:
+    def append(self, line: str) -> Optional[str]:
+        # 対象別の機械可読summaryは画面ログの行長・全体長制限に含めない。
+        if line.startswith(_TWITTER_PROCESSING_MARKER):
+            summary = _extract_twitter_processing_result([line])
+            if summary is not None:
+                self.twitter_processing = _safe_config_for_result(summary)
+                return None
+        line = _safe_diagnostic_text(line)
         line_chars = len(line) + 1
         self.total_chars += line_chars
         self.truncated = self.total_chars > self._max_chars
         if self._head_chars < self._head_limit:
             self._head.append(line)
             self._head_chars += line_chars
-            return
+            return line
         self._tail.append(line)
         self._tail_chars += line_chars
         while self._tail and self._tail_chars > self._tail_limit:
             removed = self._tail.pop(0)
             self._tail_chars -= len(removed) + 1
+        return line
+
+    def forward(self, line: str) -> None:
+        safe_line = self.append(line.rstrip("\r\n"))
+        if safe_line is not None:
+            sys.stderr.write(safe_line + "\n")
+            sys.stderr.flush()
 
     def lines(self) -> List[str]:
         if not self._head and not self._tail:
@@ -933,15 +949,16 @@ def _pipeline_event_identity(config: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _pipeline_failure_stage(stderr_lines: Iterable[str], returncode: Any) -> Optional[str]:
+def _pipeline_failure_stage(
+    stderr_lines: Iterable[str],
+    returncode: Any,
+    twitter_processing: Optional[Mapping[str, Any]] = None,
+) -> Optional[str]:
     lines = list(stderr_lines)
+    twitter_result = twitter_processing or _extract_twitter_processing_result(lines)
+    if twitter_result and twitter_result.get("status") in {"failed", "partial"}:
+        return "twitter_post_processing"
     if returncode in (None, 0):
-        twitter_result = _extract_twitter_processing_result(lines)
-        if isinstance(twitter_result, dict) and twitter_result.get("status") in {
-            "failed",
-            "partial",
-        }:
-            return "twitter_post_processing"
         return None
     text = "\n".join(lines)
     if "=== Twitter処理を開始します ===" in text or "Starting Twitter processing" in text:
@@ -978,6 +995,7 @@ def _pipeline_diagnostic_fields(
     *,
     stderr_total_chars: Optional[int] = None,
     stderr_was_truncated: Optional[bool] = None,
+    twitter_processing: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     safe_stdout = _redact_diagnostic_text(stdout).strip()
     safe_stderr = _redact_diagnostic_text("\n".join(stderr_lines)).strip()
@@ -985,7 +1003,7 @@ def _pipeline_diagnostic_fields(
         "run_id": _safe_diagnostic_text(payload.get("run_id"), max_chars=128) or None,
         "event": _pipeline_event_identity(config),
         "returncode": returncode,
-        "failure_stage": _pipeline_failure_stage(stderr_lines, returncode),
+        "failure_stage": _pipeline_failure_stage(stderr_lines, returncode, twitter_processing),
         "stdout_total_chars": len(safe_stdout),
         "stderr_total_chars": stderr_total_chars if stderr_total_chars is not None else len(safe_stderr),
         "stdout_truncated": len(safe_stdout) > _MAX_PIPELINE_DIAGNOSTIC_CHARS,
@@ -1010,7 +1028,7 @@ def _configured_flag(value: Any) -> bool:
 def _as_nonnegative_int(value: Any, default: int = 0) -> int:
     try:
         return max(0, int(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -1629,10 +1647,7 @@ def _run_main_process(
     try:
         if proc.stderr is not None:
             for line in proc.stderr:
-                line_stripped = _safe_diagnostic_text(line.rstrip("\n").rstrip("\r"))
-                stderr_lines.append(line_stripped)
-                sys.stderr.write(line_stripped + "\n")
-                sys.stderr.flush()
+                stderr_lines.forward(line)
 
         stdout_output = (
             proc.stdout.read()
@@ -1660,47 +1675,79 @@ def _run_main_process(
             stderr_lines.lines(),
             stderr_total_chars=stderr_lines.total_chars,
             stderr_was_truncated=stderr_lines.truncated,
+            twitter_processing=stderr_lines.twitter_processing,
         ),
     }
-    coordinate_diagnostics = (
-        _collect_coordinate_diagnostics(
-            config.get("output_dir"), minimum_mtime_ns=coordinate_started_ns
-        )
-        if payload.get("regenerate_coordinates")
-        else None
+    _attach_pipeline_processing_results(
+        result, stderr_lines.twitter_processing, config["output_dir"], coordinate_started_ns
     )
-    if payload.get("regenerate_coordinates") and coordinate_diagnostics is None:
-        coordinate_diagnostics = _missing_coordinate_diagnostic()
-    if coordinate_diagnostics is not None:
-        result["coordinate_generation"] = coordinate_diagnostics
-        if (
-            payload.get("regenerate_coordinates")
-            and coordinate_diagnostics.get("status") == "failed"
-            and proc.returncode == 0
-        ):
-            result["status"] = "error"
-            result["returncode"] = 1
-            result["stderr"] += "\n座標生成が全マップで失敗しました。"
-    twitter_processing = _extract_twitter_processing_result(stderr_lines.lines())
-    if twitter_processing:
-        result["twitter_processing"] = twitter_processing
     return result
 
 
 def _extract_twitter_processing_result(
     stderr_lines: List[str],
 ) -> Optional[Dict[str, Any]]:
-    marker = "TWITTER_PROCESSING_RESULT="
     for line in reversed(stderr_lines):
-        marker_index = line.find(marker)
-        if marker_index < 0:
+        if not line.startswith(_TWITTER_PROCESSING_MARKER):
             continue
         try:
-            result = json.loads(line[marker_index + len(marker):])
+            result = json.loads(line[len(_TWITTER_PROCESSING_MARKER):])
         except (TypeError, json.JSONDecodeError):
-            return None
-        return result if isinstance(result, dict) else None
+            continue
+        if isinstance(result, dict):
+            return result
     return None
+
+
+def _attach_pipeline_processing_results(
+    result: Dict[str, Any],
+    twitter_processing: Optional[Dict[str, Any]],
+    output_dir: str | Path,
+    coordinate_started_ns: Optional[int],
+) -> None:
+    if twitter_processing is not None:
+        result["twitter_processing"] = twitter_processing
+        if result["returncode"] == 0:
+            if twitter_processing.get("status") == "failed":
+                result["status"] = "error"
+            elif twitter_processing.get("status") == "partial":
+                result["status"] = "partial"
+
+    if coordinate_started_ns is None:
+        result["coordinate_generation"] = {"status": "not_requested", "attempted": 0}
+        return
+
+    coordinate_generation = _collect_coordinate_diagnostics(
+        output_dir, minimum_mtime_ns=coordinate_started_ns
+    )
+    result["coordinate_generation"] = coordinate_generation or _missing_coordinate_diagnostic()
+    status = result["coordinate_generation"].get("status")
+    if status == "failed" and result["returncode"] == 0:
+        result["status"] = "error"
+        result["returncode"] = 1
+        result["stderr"] += "\n座標生成に失敗しました。"
+    elif status == "partial" and result["status"] == "ok":
+        result["status"] = "partial"
+    diagnostic = result["diagnostic"]
+    twitter_status = twitter_processing.get("status") if twitter_processing else None
+    if status in {"failed", "partial"} and (
+        diagnostic.get("failure_stage") is None
+        or (coordinate_generation is not None and twitter_status not in {"failed", "partial"})
+    ):
+        diagnostic["failure_stage"] = "coordinate_generation"
+
+
+_TWITTER_COUNT_FIELDS = (
+    "target_count", "attempted_count", "processed_count", "failed_count", "invalid_url_count",
+    "user_lookup_success_count", "tweet_fetch_success_count", "catalog_found_count",
+    "no_catalog_found_count", "queue_unavailable_count", "user_lookup_unresolved_count",
+    "timeline_unresolved_count", "transport_failure_count", "saved_successful_count",
+    "raw_timeline_post_count", "in_period_post_count", "original_post_count",
+    "keyword_candidate_count", "ai_checked_post_count", "ai_filter_call_count",
+    "grok_search_call_count", "grok_search_failed_count",
+    "catalog_detected_count", "saved_catalog_count", "saved_item_count", "saved_item_image_count",
+    "rate_limited_count", "ai_filter_failed_count", "analysis_failed_count",
+)
 
 
 def _aggregate_twitter_processing_results(
@@ -1713,24 +1760,90 @@ def _aggregate_twitter_processing_results(
     ]
     if not summaries:
         return None
-    failed = [summary for summary in summaries if summary.get("status") == "failed"]
-    reasons = [str(summary.get("reason")) for summary in failed if summary.get("reason")]
-    return {
-        "status": (
-            "failed"
-            if failed
-            else "partial"
-            if any(summary.get("status") == "partial" for summary in summaries)
-            else "ok"
-        ),
-        "target_count": sum(int(s.get("target_count") or 0) for s in summaries),
-        "processed_count": sum(int(s.get("processed_count") or 0) for s in summaries),
-        "failed_count": sum(int(s.get("failed_count") or 0) for s in summaries),
-        "invalid_url_count": sum(
-            int(s.get("invalid_url_count") or 0) for s in summaries
-        ),
+    statuses = {summary.get("status") for summary in summaries}
+    if "partial" in statuses or {"ok", "failed"}.issubset(statuses):
+        status = "partial"
+    elif "failed" in statuses:
+        status = "failed"
+    elif "ok" in statuses:
+        status = "ok"
+    elif "skipped" in statuses:
+        status = "skipped"
+    else:
+        status = "no_targets" if "no_targets" in statuses else "disabled"
+    reasons = [str(s["reason"]) for s in summaries if s.get("reason")]
+    aggregate = {
+        "status": status,
         "reason": "; ".join(dict.fromkeys(reasons)) or None,
     }
+    for key in _TWITTER_COUNT_FIELDS:
+        if any(key in summary for summary in summaries):
+            aggregate[key] = sum(_as_nonnegative_int(summary.get(key)) for summary in summaries)
+    windows = []
+    for summary in summaries:
+        window = summary.get("search_window")
+        if isinstance(window, dict) and window not in windows:
+            windows.append(window)
+    if len(windows) == 1:
+        aggregate["search_window"] = windows[0]
+    elif windows:
+        aggregate["search_windows"] = windows
+
+    for key in ("target_outcomes", "unresolved_targets", "queue_failure_details"):
+        if any(isinstance(summary.get(key), list) for summary in summaries):
+            aggregate[key] = [
+                {**item, "source_result_index": index}
+                for index, result in enumerate(run_results)
+                if isinstance(result.get("twitter_processing"), dict)
+                and isinstance(result["twitter_processing"].get(key), list)
+                for item in result["twitter_processing"][key]
+                if isinstance(item, dict)
+            ]
+    return aggregate
+
+
+def _aggregate_coordinate_generation_results(run_results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    summaries = [
+        result["coordinate_generation"] for result in run_results
+        if isinstance(result.get("coordinate_generation"), dict)
+        and result["coordinate_generation"].get("status") != "not_requested"
+    ]
+    if not summaries:
+        return {"status": "not_requested", "attempted": 0}
+    statuses = {summary.get("status") for summary in summaries}
+    if "partial" in statuses or {"success", "failed"}.issubset(statuses):
+        status = "partial"
+    elif "failed" in statuses:
+        status = "failed"
+    else:
+        status = "success"
+    return {
+        "status": status,
+        **{
+            key: sum(_as_nonnegative_int(summary.get(key)) for summary in summaries)
+            for key in ("attempted", "succeeded", "partial", "failed", "total_updated", "total_unresolved")
+        },
+    }
+
+
+def _multi_source_result_can_merge(result: Mapping[str, Any], output_dir: Path) -> bool:
+    if result["status"] == "ok":
+        return True
+    if not (output_dir / "event.json").is_file():
+        return False
+    if result["status"] == "partial":
+        return True
+    stage = result.get("diagnostic", {}).get("failure_stage")
+    coordinates = result.get("coordinate_generation", {})
+    coordinate_error = (coordinates.get("error") or {}).get("code")
+    if stage == "coordinate_generation" and coordinate_error != "coordinate_diagnostic_missing":
+        return True
+    # X 処理の全失敗でも、すでに保存した名簿は他ソースの成功分と共に使える。
+    return (
+        result.get("twitter_processing", {}).get("status") == "failed"
+        and stage == "twitter_post_processing"
+        and coordinate_error != "coordinate_diagnostic_missing"
+    )
 
 
 def _clear_output_dir(output_dir: Path) -> None:
@@ -1795,7 +1908,18 @@ def _merge_multi_event_outputs(
     final_output_dir: Path,
     final_event_name: Optional[str] = None,
     execution_metadata: Optional[Mapping[str, Any]] = None,
+    processing_metadata: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
+    # 合流前に全sourceを検証し、未完了のJSONで既存の出力を置き換えない。
+    source_data = []
+    for source in sources:
+        event_json = Path(source["output_dir"]) / "event.json"
+        data = json.loads(event_json.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"event.json root must be an object: {event_json.name}")
+        if not isinstance(data.get("event") or {}, dict) or not isinstance(data.get("circles") or [], list):
+            raise ValueError(f"event.json has an invalid event or circles field: {event_json.name}")
+        source_data.append((source, data))
     _clear_output_dir(final_output_dir)
 
     source_events: List[Dict[str, Any]] = []
@@ -1805,12 +1929,8 @@ def _merge_multi_event_outputs(
     merged_circles: List[Dict[str, Any]] = []
     merged_event_image: Any = None
 
-    for source_index, source in enumerate(sources, start=1):
+    for source_index, (source, data) in enumerate(source_data, start=1):
         source_dir = Path(source["output_dir"])
-        event_json = source_dir / "event.json"
-        if not event_json.exists():
-            raise FileNotFoundError(f"event.json not found: {event_json}")
-        data = json.loads(event_json.read_text(encoding="utf-8"))
         event = data.get("event") or {}
         circles = data.get("circles") or []
         source_url = str(source["url"])
@@ -1971,6 +2091,7 @@ def _merge_multi_event_outputs(
             "source": "multi_event_pipeline",
             "source_urls": source_urls,
             "source_events": source_events,
+            **(processing_metadata or {}),
         },
     }
     output_path = final_output_dir / "event.json"
@@ -1987,6 +2108,25 @@ def _job_run_multi_main_pipeline(
     source_outputs: List[Dict[str, Any]] = []
     source_settings = _payload_event_source_settings(payload)
     has_event_sources = isinstance(payload.get("event_sources"), list)
+
+    def failure_result() -> Dict[str, Any]:
+        result = {
+            "status": "error",
+            "job": "run_main_pipeline",
+            "timestamp": _utc_now_iso(),
+            "mode": "multi_event",
+            "returncode": run_results[-1]["returncode"] or 1,
+            "project_root": str(project_root),
+            "config_used": _safe_config_for_result(base_config),
+            "source_results": run_results,
+            "stdout": "\n".join(str(item.get("stdout", "")) for item in run_results),
+            "stderr": "\n".join(str(item.get("stderr", "")) for item in run_results),
+            "coordinate_generation": _aggregate_coordinate_generation_results(run_results),
+        }
+        twitter_processing = _aggregate_twitter_processing_results(run_results)
+        if twitter_processing is not None:
+            result["twitter_processing"] = twitter_processing
+        return result
 
     with tempfile.TemporaryDirectory(prefix="eventtrail-studio-multi-") as temp_dir:
         temp_dir_path = Path(temp_dir)
@@ -2029,19 +2169,8 @@ def _job_run_multi_main_pipeline(
                 reprocess_run_dir,
             )
             run_results.append(reprocess_result)
-            if reprocess_result["status"] != "ok":
-                return {
-                    "status": "error",
-                    "job": "run_main_pipeline",
-                    "timestamp": _utc_now_iso(),
-                    "mode": "multi_event",
-                    "returncode": reprocess_result["returncode"],
-                    "project_root": str(project_root),
-                    "config_used": _safe_config_for_result(base_config),
-                    "source_results": run_results,
-                    "stdout": str(reprocess_result.get("stdout", "")),
-                    "stderr": str(reprocess_result.get("stderr", "")),
-                }
+            if not _multi_source_result_can_merge(reprocess_result, final_output_dir):
+                return failure_result()
 
             existing_output = temp_dir_path / "existing_reprocessed" / "output"
             shutil.copytree(final_output_dir, existing_output)
@@ -2079,19 +2208,13 @@ def _job_run_multi_main_pipeline(
             )
             run_results.append(result)
             source_outputs.append({"url": url, "output_dir": str(source_output)})
-            if result["status"] != "ok":
-                return {
-                    "status": "error",
-                    "job": "run_main_pipeline",
-                    "timestamp": _utc_now_iso(),
-                    "mode": "multi_event",
-                    "returncode": result["returncode"],
-                    "project_root": str(project_root),
-                    "config_used": _safe_config_for_result(base_config),
-                    "source_results": run_results,
-                    "stdout": "\n".join(str(r.get("stdout", "")) for r in run_results),
-                    "stderr": "\n".join(str(r.get("stderr", "")) for r in run_results),
-                }
+            if not _multi_source_result_can_merge(result, source_output):
+                return failure_result()
+
+        twitter_processing = _aggregate_twitter_processing_results(run_results)
+        coordinate_generation = _aggregate_coordinate_generation_results(run_results)
+        if twitter_processing and twitter_processing.get("status") == "failed":
+            return failure_result()
 
         merged = _merge_multi_event_outputs(
             source_outputs,
@@ -2108,19 +2231,19 @@ def _job_run_multi_main_pipeline(
                 )
                 if payload.get(key) not in (None, "", [], {})
             },
+            processing_metadata={
+                "coordinate_generation": coordinate_generation,
+                **({"twitter_processing": twitter_processing} if twitter_processing else {}),
+            },
         )
-
-        twitter_processing = _aggregate_twitter_processing_results(run_results)
-        if twitter_processing:
-            merged.setdefault("metadata", {})["twitter_processing"] = twitter_processing
-            atomic_write_json(final_output_dir / "event.json", merged)
 
     result = {
         "status": (
             "partial"
-            if twitter_processing and twitter_processing.get("status") == "partial"
+            if (twitter_processing and twitter_processing.get("status") == "partial")
+            or coordinate_generation.get("status") == "partial"
             else "error"
-            if twitter_processing and twitter_processing.get("status") == "failed"
+            if coordinate_generation.get("status") == "failed"
             else "ok"
         ),
         "job": "run_main_pipeline",
@@ -2130,6 +2253,7 @@ def _job_run_multi_main_pipeline(
         "project_root": str(project_root),
         "config_used": _safe_config_for_result(base_config),
         "source_results": run_results,
+        "coordinate_generation": coordinate_generation,
         "merged_circle_count": len(merged.get("circles") or []),
         "merged_source_count": len(merged.get("event", {}).get("source_events") or []),
         "stdout": "\n".join(str(r.get("stdout", "")) for r in run_results),
@@ -2308,10 +2432,7 @@ def _job_run_main_pipeline_impl(
         stdout_output = ""
         try:
             for line in proc.stderr:
-                line_stripped = _safe_diagnostic_text(line.rstrip("\n").rstrip("\r"))
-                stderr_lines.append(line_stripped)
-                sys.stderr.write(line_stripped + "\n")
-                sys.stderr.flush()
+                stderr_lines.forward(line)
 
             stdout_output = proc.stdout.read()
             proc.wait()
@@ -2335,31 +2456,12 @@ def _job_run_main_pipeline_impl(
                 stderr_lines.lines(),
                 stderr_total_chars=stderr_lines.total_chars,
                 stderr_was_truncated=stderr_lines.truncated,
+                twitter_processing=stderr_lines.twitter_processing,
             ),
         }
-        coordinate_diagnostics = (
-            _collect_coordinate_diagnostics(
-                config.get("output_dir"), minimum_mtime_ns=coordinate_started_ns
-            )
-            if execution_payload.get("regenerate_coordinates")
-            else None
+        _attach_pipeline_processing_results(
+            result, stderr_lines.twitter_processing, config["output_dir"], coordinate_started_ns
         )
-        if execution_payload.get("regenerate_coordinates") and coordinate_diagnostics is None:
-            coordinate_diagnostics = _missing_coordinate_diagnostic()
-        if coordinate_diagnostics is not None:
-            result["coordinate_generation"] = coordinate_diagnostics
-            if (
-                execution_payload.get("regenerate_coordinates")
-                and coordinate_diagnostics.get("status") == "failed"
-                and proc.returncode == 0
-            ):
-                # 古い main.py が座標失敗を0で返してもGUIでは成功扱いにしない。
-                result["status"] = "error"
-                result["returncode"] = 1
-                result["stderr"] += "\n座標生成が全マップで失敗しました。"
-        twitter_processing = _extract_twitter_processing_result(stderr_lines.lines())
-        if twitter_processing:
-            result["twitter_processing"] = twitter_processing
         result["execution_plan"] = execution_payload.get("execution_plan")
         result["validation_warnings"] = execution_payload.get("validation_warnings") or []
         if backup_path is not None:
@@ -3953,6 +4055,8 @@ def _job_auto_place_map_pins(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "generated_count": len(coord_map.get("complete_grid", [])),
                 "updated_count": 0,
                 "skipped_count": update_result.get("skipped_count", 0),
+                "unresolved_count": update_result.get("unresolved_count", 0),
+                "unresolved_spaces": update_result.get("unresolved_spaces", []),
                 "circle_patches": [],
                 "calibration": coord_map.get("calibration", {}),
             }
@@ -3996,6 +4100,8 @@ def _job_auto_place_map_pins(payload: Dict[str, Any]) -> Dict[str, Any]:
             ocr_config=ocr_config,
         )
 
+    unresolved_count = _as_nonnegative_int(update_result.get("unresolved_count"))
+    unresolved_spaces = update_result.get("unresolved_spaces", [])
     return {
         "status": "ok",
         "job": "auto_place_map_pins",
@@ -4007,6 +4113,15 @@ def _job_auto_place_map_pins(payload: Dict[str, Any]) -> Dict[str, Any]:
         "generated_count": len(coord_map.get("complete_grid", [])),
         "updated_count": update_result.get("updated_count", 0),
         "skipped_count": update_result.get("skipped_count", 0),
+        "unresolved_count": unresolved_count,
+        "unresolved_spaces": unresolved_spaces,
+        "coordinate_generation": {
+            "status": "partial" if unresolved_count else "success",
+            "map_number": map_number,
+            "updated_count": update_result.get("updated_count", 0),
+            "unresolved_count": unresolved_count,
+            "unresolved_spaces": unresolved_spaces,
+        },
         "base_fingerprint": base_fingerprint,
         "circle_patches": update_result.get("circle_patches", []),
         "calibration": coord_map.get("calibration", {}),

@@ -63,4 +63,7 @@ assertEqualStrings(
   "既知のGPT-5.6一般モデルでないIDへmax/mediumを推測してはいけません",
 );
 
+assertEqualStrings(openAiEffortsForModel("gpt-6.1-sol"), ["low", "medium", "high", "xhigh", "max"], "GPT-6.1 Sol effort contract");
+assertEqualStrings(openAiEffortsForModel("gpt-6.1-sol-healthcare"), ["none"], "Specialized model must not inherit general model efforts");
+
 console.log("OpenAI model capability tests passed");

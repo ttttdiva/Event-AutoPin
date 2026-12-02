@@ -24,7 +24,7 @@ import pytest
 
 
 try:
-    from playwright.sync_api import Page, expect, sync_playwright
+    from playwright.sync_api import Error as PlaywrightError, Page, expect, sync_playwright
 except ImportError:  # pragma: no cover - 開発端末のブラウザQA環境で実行する
     Page = Any  # type: ignore[misc,assignment]
     expect = None
@@ -94,6 +94,17 @@ def _cached_chromium_executable() -> str | None:
     root = Path(local_app_data) / "ms-playwright"
     candidates = sorted(root.glob("chromium-*/chrome-win64/chrome.exe"), reverse=True)
     return str(candidates[0]) if candidates else None
+
+
+def _launch_fixture_browser(playwright):
+    options = {"headless": True, "args": ["--no-proxy-server"]}
+    try:
+        return playwright.chromium.launch(**options)
+    except PlaywrightError:
+        executable = _cached_chromium_executable()
+        if not executable:
+            raise
+        return playwright.chromium.launch(executable_path=executable, **options)
 
 
 def _write_fixture(
@@ -528,7 +539,7 @@ def _start_fixture(
 
     assert process is not None
     url = f"http://127.0.0.1:{port}/"
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f"Vite fixture exited: {log_path}")
@@ -703,11 +714,7 @@ def test_live_api_model_catalog_supports_unknown_future_openai_models():
             },
         )
         with sync_playwright() as playwright:
-            browser_args: dict[str, Any] = {"headless": True}
-            executable = _cached_chromium_executable()
-            if executable:
-                browser_args["executable_path"] = executable
-            browser = playwright.chromium.launch(**browser_args)
+            browser = _launch_fixture_browser(playwright)
             try:
                 page = browser.new_page(viewport={"width": 1440, "height": 960})
                 page.goto(url, wait_until="commit")
@@ -845,11 +852,7 @@ def test_post_model_settings_and_reprocess_runtime_evidence():
     try:
         process, url = _start_fixture(run_dir, _free_port())
         with sync_playwright() as playwright:
-            browser_args: dict[str, Any] = {"headless": True}
-            executable = _cached_chromium_executable()
-            if executable:
-                browser_args["executable_path"] = executable
-            browser = playwright.chromium.launch(**browser_args)
+            browser = _launch_fixture_browser(playwright)
             try:
                 page = browser.new_page(viewport={"width": 1440, "height": 960})
                 page.goto(url, wait_until="commit")
@@ -1097,13 +1100,13 @@ def test_post_model_settings_and_reprocess_runtime_evidence():
 
 
 @pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")
-def test_saved_luna_changed_to_sol_survives_async_catalog_and_reprocess():
+@pytest.mark.parametrize("sol", ["gpt-5.6-sol", "gpt-6.1-sol"])
+def test_saved_luna_changed_to_sol_survives_async_catalog_and_reprocess(sol):
     """保存済みLunaからUIでSolを選び、更新後のURL再処理payloadを確認する。"""
-    luna, sol = "gpt-5.6-luna", "gpt-5.6-sol"
+    luna = "gpt-5.6-luna"
     models = [{
         "id": model, "label": model, "provider": "openai", "source": "fixture",
         "availability": "available", "capabilities": {"text": "verified", "image": "verified"},
-        "reasoning_efforts": ["none", "low", "medium", "high", "max"],
     } for model in (luna, sol)]
     yaml = INITIAL_PROJECT_YAML.replace('model: "post-primary-model"\n  effort: "high"\n  fallback_enabled',
                                         f'model: "{luna}"\n  effort: "high"\n  fallback_enabled')
@@ -1114,16 +1117,17 @@ def test_saved_luna_changed_to_sol_survives_async_catalog_and_reprocess():
         process, url = _start_fixture(run_dir, _free_port(), initial_project_yaml=yaml,
                                       dynamic_api_models=models, grok_authenticated=True)
         with sync_playwright() as playwright:
-            args: dict[str, Any] = {"headless": True}
-            executable = _cached_chromium_executable()
-            if executable:
-                args["executable_path"] = executable
-            browser = playwright.chromium.launch(**args)
+            browser = _launch_fixture_browser(playwright)
             try:
                 page = browser.new_page(viewport={"width": 1440, "height": 960})
                 page.goto(url, wait_until="commit")
                 page.locator("#tab-crawl").wait_for(state="attached", timeout=30_000)
-                page.wait_for_function("model => document.querySelector('#catalogPostModel')?.value === model && document.querySelector('#catalogPostModel option[value=\"gpt-5.6-sol\"]') && !document.querySelector('#refreshModelCatalogBtn').disabled", arg=luna)
+                page.wait_for_function(
+                    """([luna, sol]) => document.querySelector('#catalogPostModel')?.value === luna &&
+                    [...document.querySelectorAll('#catalogPostModel option')].some(option => option.value === sol) &&
+                    !document.querySelector('#refreshModelCatalogBtn').disabled""",
+                    arg=[luna, sol],
+                )
                 page.locator('.event-card[data-slug="ui07-post"]').click()
                 page.locator('.event-card[data-slug="ui07-post"].active').wait_for()
                 _open_model_settings_dialog(page)

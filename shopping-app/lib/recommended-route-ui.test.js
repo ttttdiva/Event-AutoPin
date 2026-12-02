@@ -50,6 +50,10 @@ async function runRecommendedRouteUiTests() {
     let tree = h.render(Component, props);
     const byId = id => find(tree, n => n.props.testID === id)[0];
     const loadImage = () => { find(tree, n => n.type === 'Image')[0].props.onLoad({ source: { width: 1000, height: 500 } }); tree = h.render(Component, props); };
+    const tapMap = (number) => {
+      find(tree, n => n.type === 'Pressable' && text(n).trim() === `マップ ${number}`)[0].props.onPress();
+      tree = h.render(Component, props);
+    };
     assert.equal(byId('route-toggle'), undefined);
     assert.equal(byId('route-info'), undefined);
     const offTree = JSON.stringify(tree);
@@ -65,6 +69,13 @@ async function runRecommendedRouteUiTests() {
     };
     assert.equal(byId('route-overlay'), undefined);
     assert.deepEqual(pinLayers(), [1, 1]);
+    tapMap(2);
+    loadImage();
+    assert.deepEqual(pinLayers(), [1]);
+    tapMap(2);
+    assert.deepEqual(pinLayers(), [1], '表示中の地図タブを再タップしてもピンは消えない');
+    tapMap(1);
+    loadImage();
     props = { ...props, routeEnabled: true }; tree = h.render(Component, props);
     assert.equal(byId('route-overlay').props.pointerEvents, 'none');
     assert.ok(byId('route-overlay').props.style[1].zIndex > 100);

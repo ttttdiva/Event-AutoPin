@@ -51,6 +51,22 @@ def test_nested_settings_and_event_sources_are_normalized() -> None:
     assert payload["execution_plan"]["effective_stages"] == ["site_catalog", "circle_images"]
 
 
+@pytest.mark.parametrize("missing", [None, "", " \t "])
+def test_crawl_period_defaults_keep_an_explicit_zero(missing) -> None:
+    common = {"url": "https://example.test/event", "event_date": "2026-11-03"}
+    before_default = normalize_crawl_payload({**common, "days_before": missing, "days_after": 0})
+    after_default = normalize_crawl_payload({**common, "days_before": "0", "days_after": missing})
+
+    assert (before_default["days_before"], before_default["days_after"]) == (30, 0)
+    assert (after_default["days_before"], after_default["days_after"]) == (0, 7)
+
+
+@pytest.mark.parametrize("value", [False, -1, 3651, 1.5, float("inf")])
+def test_crawl_period_rejects_invalid_days(value) -> None:
+    with pytest.raises(CrawlValidationError, match="days_before"):
+        normalize_crawl_payload({"url": "https://example.test/event", "days_before": value})
+
+
 def test_single_source_config_uses_effective_source_prompt_without_duplicate_common(
     tmp_path: Path,
 ) -> None:

@@ -151,6 +151,21 @@ class TestSave:
         assert saved["event"]["completed"] is False
         assert saved["event"]["event_url"] == "https://example.com/old"
 
+    def test_saved_map_numbers_are_retained_until_a_new_source_supplies_maps(
+        self, formatter, sample_event, tmp_path
+    ):
+        output = tmp_path / "event.json"
+        saved_maps = [{"filename": "maps/venue.png", "map_number": 7}]
+        output.write_text(json.dumps({"event": {"maps": saved_maps}}), encoding="utf-8")
+        data = formatter.format_data([], sample_event)
+        formatter.save(data, "event.json")
+        assert json.loads(output.read_text(encoding="utf-8"))["event"]["maps"] == saved_maps
+
+        replacement = [{"filename": "map_01.jpg", "map_number": 1}]
+        data["event"]["maps"] = replacement
+        formatter.save(data, "event.json")
+        assert json.loads(output.read_text(encoding="utf-8"))["event"]["maps"] == replacement
+
     def test_dictでない値はTypeError(self, formatter):
         with pytest.raises(TypeError):
             formatter.save("not a dict", "event.json")

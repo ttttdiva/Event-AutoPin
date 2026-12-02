@@ -144,14 +144,15 @@ def _bool(value: Any, *, name: str, default: bool) -> bool:
     raise CrawlValidationError([f"{name} は真偽値で指定してください"])
 
 
-def _non_negative_int(value: Any, *, name: str, default: int, maximum: int = 3650) -> int:
-    if value is None or value == "":
+def normalize_crawl_days(value: Any, *, name: str, default: int) -> int:
+    maximum = 3650
+    if value is None or (isinstance(value, str) and not value.strip()):
         return default
     if isinstance(value, bool):
         raise CrawlValidationError([f"{name} は0以上の整数で指定してください"])
     try:
         number = int(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise CrawlValidationError([f"{name} は0以上の整数で指定してください"]) from exc
     is_integer_value = (
         isinstance(value, float) and value.is_integer()
@@ -312,10 +313,10 @@ def normalize_crawl_payload(
     if grok_mode not in GROK_SEARCH_MODES:
         raise CrawlValidationError(["grok_search_mode は api/build/bot のいずれかで指定してください"])
 
-    days_before = _non_negative_int(
+    days_before = normalize_crawl_days(
         settings.get("days_before"), name="days_before", default=DEFAULT_DAYS_BEFORE
     )
-    days_after = _non_negative_int(
+    days_after = normalize_crawl_days(
         settings.get("days_after"), name="days_after", default=DEFAULT_DAYS_AFTER
     )
     event_date = _event_date(settings.get("event_date"))

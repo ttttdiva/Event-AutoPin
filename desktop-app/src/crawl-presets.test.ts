@@ -28,10 +28,13 @@ const modelPreset = filterCrawlModelPresetForm({
   regen: "true",
   backup: "true",
   collectCatalogs: "false",
+  daysBefore: "0",
+  daysAfter: "",
 });
 assert(modelPreset.model === "gpt-5.6-luna", "AIモデルpresetの主モデルを保持できません");
 assert(!("reprocess" in modelPreset), "AIモデルpresetが再処理オプションを変更してはいけません");
 assert(!("regen" in modelPreset), "AIモデルpresetが座標再生成を変更してはいけません");
 assert(!("backup" in modelPreset), "AIモデルpresetがバックアップを変更してはいけません");
 assert(!("collectCatalogs" in modelPreset), "AIモデルpresetが収集オプションを変更してはいけません");
+assert(!("daysBefore" in modelPreset) && !("daysAfter" in modelPreset), "旧プリセットの日数がイベントの検索期間を変更しました");
 console.log("crawl-presets tests passed");

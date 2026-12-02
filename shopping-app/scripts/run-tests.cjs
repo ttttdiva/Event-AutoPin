@@ -22,6 +22,7 @@ const testCases = [
   ["lib/database-lifetime.test.ts"],
   ["lib/database-shared-settings.test.ts"],
   ["lib/event-load-epoch.test.ts", "runEventLoadEpochTests"],
+  ["lib/event-detail-reload.test.js", "runEventDetailReloadTests"],
   ["lib/follower-metadata.test.ts"],
   ["lib/filter-header.test.ts", "runFilterHeaderTests"],
   ["lib/high-priority-progress.test.ts", "runHighPriorityProgressTests"],

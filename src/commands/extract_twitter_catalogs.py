@@ -42,9 +42,21 @@ except ImportError:
 from src.utils.twitter_extractor import TwitterExtractor
 from src.utils.catalog_updater import CatalogUpdater, is_unresolved_catalog_result
 from src.utils.logger import setup_logger
+from src.utils.twitter_search_window import MAX_TWITTER_SEARCH_DAYS, build_twitter_search_window
 
 
 logger = setup_logger(__name__)
+
+
+def _search_days(value: str) -> int:
+    error = f"0以上{MAX_TWITTER_SEARCH_DAYS}以下の整数で指定してください"
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(error) from exc
+    if not value.strip().removeprefix("+").isdecimal() or not 0 <= days <= MAX_TWITTER_SEARCH_DAYS:
+        raise argparse.ArgumentTypeError(error)
+    return days
 
 
 async def main():
@@ -68,13 +80,13 @@ async def main():
     )
     parser.add_argument(
         '--days-before',
-        type=int,
+        type=_search_days,
         default=30,
         help='イベント前何日分のツイートを取得するか (デフォルト: 30)'
     )
     parser.add_argument(
         '--days-after',
-        type=int,
+        type=_search_days,
         default=7,
         help='イベント後何日分のツイートを取得するか (デフォルト: 7)'
     )
@@ -97,9 +109,13 @@ async def main():
     if not Path(args.event_file).exists():
         logger.error(f"ファイルが見つかりません: {args.event_file}")
         return 1
-    
-    
+
     try:
+        window = build_twitter_search_window(event_date, args.days_before, args.days_after)
+        if window.is_future():
+            logger.warning("X検索期間がすべて未来のため取得を省略: %s", window.as_metadata())
+            return 2
+
         # Twitter抽出器を初期化
         logger.info("Twitter お品書き抽出を開始します...")
         extractor = TwitterExtractor()
@@ -108,7 +124,9 @@ async def main():
         results = await extractor.extract_catalogs(
             event_file=args.event_file,
             event_date=event_date,
-            output_dir=args.output_dir
+            output_dir=args.output_dir,
+            days_before=args.days_before,
+            days_after=args.days_after,
         )
         
         # 更新器を初期化

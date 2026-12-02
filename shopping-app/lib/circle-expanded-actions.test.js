@@ -81,6 +81,8 @@ async function runCircleExpandedActionsTests() {
   const item = { id: 11, circleId: 1, name: "頒布物テスト", price: 1000, purchaseStatus: 0 };
   const image = { id: 12, circleId: 1, filename: "file:///catalog.png" };
   const statusWrites = [];
+  const addedItems = [];
+  const editedItems = [];
   const alerts = [];
   const openedImages = [];
   const openedUrls = [];
@@ -111,6 +113,11 @@ async function runCircleExpandedActionsTests() {
       getItemsByCircle: async () => [item], getItemImagesByCircle: async () => [image],
       getBoughtItemNameKeysForCircle: async () => new Set(), normalizePurchaseLookupKey: (value) => value,
       updateItemPurchaseStatus: async (...args) => { statusWrites.push(args); },
+      addItem: async (circleId, name, price) => {
+        addedItems.push({ id: 20 + addedItems.length, circleId, name, price, purchaseStatus: 0 });
+        return addedItems.at(-1);
+      },
+      updateItem: async (id, name, price) => { editedItems.push({ id, name, price }); },
     },
     "@/lib/performance": {
       beginSqlMetricsScope: () => () => ({ count: 0, elapsedMs: 0 }), recordUiMetric() {},
@@ -207,6 +214,24 @@ async function runCircleExpandedActionsTests() {
     await purchaseRow.props.onStatusChange(1);
     assert.deepEqual(statusWrites, [[11, 1]], "購入状態の更新を残すこと");
     assert.equal(refreshes, 1, "購入状態の統計を更新すること");
+
+    const button = (label) => find(tree, (node) => node.type === "Pressable" && textOf(node).trim() === label)[0];
+    const enter = (placeholder, value) => {
+      find(tree, (node) => node.type === "TextInput" && node.props.placeholder === placeholder)[0].props.onChangeText(value);
+      tree = render();
+    };
+    purchaseRow.props.onEdit("price");
+    tree = render();
+    enter("価格", "0");
+    await button("保存").props.onPress();
+    assert.deepEqual(editedItems, [{ id: 11, name: item.name, price: 0 }]);
+    tree = render();
+    button("＋").props.onPress();
+    tree = render();
+    enter("アイテム名 *", "無料の案内");
+    enter("価格", "0");
+    await button("追加").props.onPress();
+    assert.equal(addedItems[0].price, 0);
 
     // 長押しメニューからの要求を受け、閉じた後も新しい要求で再表示できる。
     for (const token of [1, 2]) {

@@ -4,6 +4,8 @@ Twitter Post Processor
 """
 
 import asyncio
+from contextvars import ContextVar
+from copy import deepcopy
 import hashlib
 import re
 import unicodedata
@@ -16,7 +18,11 @@ from concurrent.futures import ThreadPoolExecutor
 import time
 
 from ..models import Circle, Event, ItemImage
-from ..utils.twitter_extractor import TwitterExtractor
+from ..utils.crawl_execution import normalize_crawl_days
+from ..utils.twitter_extractor import (
+    COMPLETED_FETCH_OUTCOMES, TWITTER_POST_COUNT_FIELDS, TwitterExtractor,
+)
+from ..utils.twitter_search_window import build_twitter_search_window
 from ..utils.logger import setup_logger
 from ..utils.progress_logger import ProgressLogger
 from ..utils.catalog_image_analyzer import CatalogImageAnalyzer
@@ -50,9 +56,13 @@ from ..utils.llm_attempts import (
 from ..utils.grok_search_modes import resolve_grok_search_settings
 
 
-_SAFE_FETCH_OUTCOMES = {
-    "catalog_found",
-    "no_catalog_found",
+_SAFE_FETCH_OUTCOMES = COMPLETED_FETCH_OUTCOMES | {
+    "account_suspended",
+    "account_not_found",
+    "future_period",
+    "rate_limited",
+    "ai_filter_failed",
+    "analysis_failed",
     "queue_unavailable",
     "timeline_unresolved",
     "user_lookup_unresolved",
@@ -60,6 +70,17 @@ _SAFE_FETCH_OUTCOMES = {
     "processing_error",
     "outcome_unavailable",
 }
+
+_UNRESOLVED_FETCH_COUNTERS = {
+    "rate_limited": "rate_limited_count",
+    "ai_filter_failed": "ai_filter_failed_count",
+    "analysis_failed": "analysis_failed_count",
+    "user_lookup_unresolved": "user_lookup_unresolved_count",
+    "timeline_unresolved": "timeline_unresolved_count",
+}
+
+_DIRECT_CATALOG_MEASUREMENT = ContextVar("direct_catalog_measurement", default=None)
+_GROK_SEARCH_COUNT_FIELDS = ("grok_search_call_count", "grok_search_failed_count")
 
 
 def _safe_fetch_outcome(value: Any) -> str:
@@ -190,8 +211,12 @@ class TwitterConfig:
     def __init__(self, config_dict: Dict[str, Any]):
         self.continue_on_error = bool(config_dict.get('continue_on_error', False))
         self.enabled = config_dict.get('enabled', False)
-        self.days_before_event = config_dict.get('days_before_event', 30)
-        self.days_after_event = config_dict.get('days_after_event', 7)
+        self.days_before_event = normalize_crawl_days(
+            config_dict.get('days_before_event'), name='days_before_event', default=30,
+        )
+        self.days_after_event = normalize_crawl_days(
+            config_dict.get('days_after_event'), name='days_after_event', default=7,
+        )
         self.max_workers = 1
         self.rate_limit_seconds = config_dict.get('rate_limit_seconds', 2)
         raw_model = config_dict.get('model') or DEFAULT_TEXT_PRIMARY_MODEL
@@ -476,6 +501,9 @@ class TwitterPostProcessor:
         # サークル名 -> Xアカウントの状態(凍結/存在なし/未公開など)。event.json metadata.x_account_status へ出力する。
         self.x_account_status: Dict[str, Dict[str, Any]] = {}
         self.last_run_summary: Dict[str, Any] = {
+            **dict.fromkeys(TWITTER_POST_COUNT_FIELDS, 0),
+            **dict.fromkeys(_GROK_SEARCH_COUNT_FIELDS, 0),
+            **dict.fromkeys(_UNRESOLVED_FETCH_COUNTERS.values(), 0),
             "status": "not_started",
             "grok_search_mode": getattr(config, "grok_search_mode", None),
             "grok_search_mode_explicit": bool(
@@ -493,8 +521,6 @@ class TwitterPostProcessor:
             "queue_unavailable_count": 0,
             "queue_failure_details": [],
             "transport_failure_count": 0,
-            "timeline_unresolved_count": 0,
-            "user_lookup_unresolved_count": 0,
             "unresolved_targets": [],
             "target_outcomes": [],
             "reason": None,
@@ -848,6 +874,9 @@ class TwitterPostProcessor:
             更新されたサークルリスト
         """
         self.last_run_summary = {
+            **dict.fromkeys(TWITTER_POST_COUNT_FIELDS, 0),
+            **dict.fromkeys(_GROK_SEARCH_COUNT_FIELDS, 0),
+            **dict.fromkeys(_UNRESOLVED_FETCH_COUNTERS.values(), 0),
             "status": "running",
             "grok_search_mode": getattr(self.config, "grok_search_mode", None),
             "grok_search_mode_explicit": bool(
@@ -865,8 +894,6 @@ class TwitterPostProcessor:
             "queue_unavailable_count": 0,
             "queue_failure_details": [],
             "transport_failure_count": 0,
-            "timeline_unresolved_count": 0,
-            "user_lookup_unresolved_count": 0,
             "unresolved_targets": [],
             "reason": None,
         }
@@ -932,10 +959,13 @@ class TwitterPostProcessor:
                            "rejected_reasons": {}, "elapsed_seconds": 0.0}
         self.last_run_summary["event_monitor"] = monitor_summary
         target_outcomes = []
+        source_circle_indices = {id(circle): index for index, circle in enumerate(circles)}
         for ordinal, circle in enumerate(circles_with_twitter, start=1):
-            circle_index = getattr(circle, "_circle_index", None)
+            circle_index = getattr(circle, "_circle_index", source_circle_indices[id(circle)])
             target_outcomes.append(
                 {
+                    **dict.fromkeys(TWITTER_POST_COUNT_FIELDS, 0),
+                    **dict.fromkeys(_GROK_SEARCH_COUNT_FIELDS, 0),
                     "target_ordinal": ordinal,
                     "circle_index": (
                         circle_index
@@ -960,9 +990,6 @@ class TwitterPostProcessor:
             logger.warning("No circles with Twitter URLs found")
             self.last_run_summary["status"] = "no_targets"
             return circles
-
-        # プログレスバーの初期化
-        self.progress.start_task("Twitter processing", len(circles_with_twitter))
 
         # イベント日時を取得（優先順位: config.event_date → event.date → additional_prompt）
         logger.info(f"Event info: name={event.name}, date={event.date}, venue={event.venue}")
@@ -993,17 +1020,36 @@ class TwitterPostProcessor:
                 )
             return circles
         logger.info(f"Parsed event date: {event_date}")
+        window = build_twitter_search_window(
+            event_date,
+            getattr(self.config, "days_before_event", 30),
+            getattr(self.config, "days_after_event", 7),
+        )
+        self.last_run_summary["search_window"] = window.as_metadata()
+        logger.info("X投稿の対象期間 UTC %s 以上、%s 未満", window.start.isoformat(), window.end_exclusive.isoformat())
+        for circle in circles:
+            circle._twitter_processing_succeeded = False
+        if window.is_future():
+            reason = "検索対象の日付はすべて未来です"
+            self.last_run_summary.update(status="skipped", reason=reason)
+            for target_outcome in target_outcomes:
+                target_outcome.update(fetch_outcome="future_period", persistence_status="not_attempted")
+            logger.warning("X投稿の取得をスキップしました: %s", reason)
+            return circles
+
+        self.progress.start_task("X投稿の取得・判定の試行", len(circles_with_twitter))
 
         # X/Twitter scraping uses account rotation and checked-tweet bookkeeping.
         # Keep this sequential so per-circle state cannot be mixed.
         results = []
         uncertain_grok_delivery = None
         continue_on_error = getattr(self.config, "continue_on_error", False)
-        for circle in circles:
-            circle._twitter_processing_succeeded = False
         for i, circle in enumerate(circles_with_twitter):
             target_outcome = target_outcomes[i]
             self.last_run_summary["attempted_count"] += 1
+            # EventMonitorやGrokが取得を省略しても前のサークルの値を持ち越さない。
+            self.twitter_extractor._last_fetch_stats = {}
+            self._grok_search_counts = dict.fromkeys(_GROK_SEARCH_COUNT_FIELDS, 0)
             processing_error = None
             try:
                 monitor_accepted = False
@@ -1016,23 +1062,37 @@ class TwitterPostProcessor:
                     target_outcome.update(fetch_outcome="catalog_found", processing_status="processed",
                                           catalog_status="confirmed", item_count=len(circle.items),
                                           item_image_count=len(circle.item_images),
+                                          catalog_detected_count=1,
                                           persistence_status="saved", persisted_update=True)
-                    self.last_run_summary["catalog_found_count"] += 1
+                    self.last_run_summary["catalog_detected_count"] += 1
                     continue
                 monitor_summary["legacy_search_count"] += 1
                 if on_event_monitor_commit is not None:
                     monitor_summary["fallback_count"] += 1
-                results.append(
-                    await self._process_single_circle(
-                        circle,
-                        event_date,
-                        event.name,
-                        i,
-                    )
+                # 後段の解析が失敗しても途中まで変更したメモ・商品・既読IDを残さない。
+                processed_circle = await self._process_single_circle(
+                    deepcopy(circle), event_date, event.name, i,
                 )
+                circle.__dict__.update(processed_circle.__dict__)
+                results.append(circle)
             except Exception as e:
                 results.append(e)
                 processing_error = e
+
+            fetch_stats = self.twitter_extractor._last_fetch_stats
+            if not isinstance(fetch_stats, dict):
+                fetch_stats = {}
+            for key in ("user_lookup_success_count", "tweet_fetch_success_count"):
+                self.last_run_summary[key] += int(bool(fetch_stats.get(key)))
+            for key in TWITTER_POST_COUNT_FIELDS:
+                value = fetch_stats.get(key, 0)
+                if type(value) is int and value >= 0:
+                    target_outcome[key] = value
+                    self.last_run_summary[key] += value
+            for key, value in self._grok_search_counts.items():
+                target_outcome[key] = value
+                self.last_run_summary[key] += value
+            outcome = fetch_stats.get("outcome")
 
             if processing_error is not None:
                 from ..utils.grok_build import GrokBuildError
@@ -1040,29 +1100,34 @@ class TwitterPostProcessor:
                     "unknown_delivery", "cancelled"
                 }:
                     uncertain_grok_delivery = processing_error.code
+                failure_outcome = "processing_error"
+                if outcome in COMPLETED_FETCH_OUTCOMES:
+                    failure_outcome = "analysis_failed"
+                elif outcome and outcome != "not_started":
+                    failure_outcome = _safe_fetch_outcome(outcome)
+                counter = _UNRESOLVED_FETCH_COUNTERS.get(failure_outcome)
+                if counter:
+                    self.last_run_summary[counter] += 1
+                elif failure_outcome == "transport_failure":
+                    self.last_run_summary["transport_failure_count"] += 1
                 target_outcome.update(
-                    fetch_outcome="processing_error",
+                    fetch_outcome=failure_outcome,
                     processing_status="failed",
                     catalog_status=_safe_catalog_status(circle),
                     item_count=len(getattr(circle, "items", []) or []),
                     item_image_count=len(getattr(circle, "item_images", []) or []),
                 )
+                reason = f"{type(processing_error).__name__}: {processing_error}"
+                self._record_unresolved_target(circle, failure_outcome, reason)
                 if continue_on_error and not uncertain_grok_delivery and not getattr(
                     self.twitter_extractor, "_twscrape_unavailable_reason", None
                 ):
-                    reason = f"{type(processing_error).__name__}: {processing_error}"
-                    self._record_unresolved_target(circle, "processing_error", reason)
                     logger.error(
                         f"サークルの再処理に失敗しました: {circle.name}: {reason}。"
                         "既存データを保持し、次のサークルへ進みます"
                     )
                     continue
-                self.last_run_summary.update(
-                    status="failed",
-                    processed_count=i,
-                    failed_count=len(circles_with_twitter) - i,
-                    reason=f"{type(processing_error).__name__}: {processing_error}",
-                )
+                self.last_run_summary["reason"] = reason
                 logger.error(
                     "X/Twitterクロールを中断しました: "
                     f"処理済み {i}/{len(circles_with_twitter)}件, "
@@ -1071,30 +1136,16 @@ class TwitterPostProcessor:
                 )
                 break
 
-            fetch_stats = getattr(
-                getattr(self, "twitter_extractor", None), "_last_fetch_stats", {}
-            )
-            if isinstance(fetch_stats, dict):
-                self.last_run_summary["user_lookup_success_count"] += int(
-                    bool(fetch_stats.get("user_lookup_success_count"))
-                )
-                self.last_run_summary["tweet_fetch_success_count"] += int(
-                    bool(fetch_stats.get("tweet_fetch_success_count"))
-                )
-            outcome = fetch_stats.get("outcome") if isinstance(fetch_stats, dict) else None
             safe_outcome = _safe_fetch_outcome(outcome)
+            is_processed = outcome is None or outcome in COMPLETED_FETCH_OUTCOMES
             target_outcome.update(
                 fetch_outcome=safe_outcome,
-                processing_status=(
-                    "processed"
-                    if outcome in {None, "catalog_found", "no_catalog_found"}
-                    else "unresolved"
-                ),
+                processing_status="processed" if is_processed else "unresolved",
                 catalog_status=_safe_catalog_status(circle),
                 item_count=len(getattr(circle, "items", []) or []),
                 item_image_count=len(getattr(circle, "item_images", []) or []),
             )
-            if outcome not in {None, "catalog_found", "no_catalog_found"}:
+            if not is_processed:
                 self._record_unresolved_target(circle, outcome, fetch_stats.get("reason"))
                 if fetch_stats.get("failure_code") == "NO_ACCOUNT_AVAILABLE":
                     self.last_run_summary["queue_unavailable_count"] += 1
@@ -1116,27 +1167,18 @@ class TwitterPostProcessor:
                             ),
                         }
                     )
-                elif outcome.startswith("user_lookup"):
-                    self.last_run_summary["user_lookup_unresolved_count"] += 1
-                elif outcome.startswith("timeline"):
-                    self.last_run_summary["timeline_unresolved_count"] += 1
+                elif safe_outcome in _UNRESOLVED_FETCH_COUNTERS:
+                    self.last_run_summary[_UNRESOLVED_FETCH_COUNTERS[safe_outcome]] += 1
                 else:
                     self.last_run_summary["transport_failure_count"] += 1
-            elif outcome == "catalog_found":
-                self.last_run_summary["catalog_found_count"] += 1
-            elif outcome == "no_catalog_found":
-                self.last_run_summary["no_catalog_found_count"] += 1
 
             unavailable_reason = getattr(
                 self.twitter_extractor, "_twscrape_unavailable_reason", None
             )
             if unavailable_reason:
-                self.last_run_summary.update(
-                    status="failed",
-                    processed_count=i,
-                    failed_count=len(circles_with_twitter) - i,
-                    reason=f"twscrape: {unavailable_reason}",
-                )
+                if is_processed:
+                    target_outcome.update(processing_status="unresolved", fetch_outcome="transport_failure")
+                self.last_run_summary["reason"] = f"twscrape: {unavailable_reason}"
                 logger.error(
                     "X/Twitterクロールを中断しました: "
                     f"処理済み {i}/{len(circles_with_twitter)}件, "
@@ -1145,9 +1187,7 @@ class TwitterPostProcessor:
                 )
                 break
 
-            circle._twitter_processing_succeeded = outcome in {
-                None, "catalog_found", "no_catalog_found"
-            }
+            circle._twitter_processing_succeeded = is_processed
             if on_circle_complete is not None and circle._twitter_processing_succeeded:
                 callback_result = on_circle_complete(circle)
                 if asyncio.iscoroutine(callback_result):
@@ -1169,6 +1209,9 @@ class TwitterPostProcessor:
                     self, circles_with_twitter, results, event, event_date,
                     target_outcomes, on_circle_complete=on_circle_complete,
                 )
+                rescue_summary = self.last_run_summary["grok_rescue"]
+                self.last_run_summary["grok_search_call_count"] += rescue_summary.get("batches", 0)
+                self.last_run_summary["grok_search_failed_count"] += len(rescue_summary.get("failed_batches", []))
             except Exception as rescue_error:  # noqa: BLE001 - 救済段は本処理を止めない
                 logger.warning("Grok再探索を実行できませんでした(続行): %s", type(rescue_error).__name__)
 
@@ -1180,20 +1223,22 @@ class TwitterPostProcessor:
         # 処理結果をサマリー
         self._print_summary(updated_circles)
 
-        if self.last_run_summary["status"] == "running":
-            unresolved_count = len(self.last_run_summary.get("unresolved_targets", []))
-            self.last_run_summary.update(
-                status=("failed" if unresolved_count >= len(circles_with_twitter) else "partial")
-                if unresolved_count
-                else "ok",
-                processed_count=(
-                    sum(bool(c._twitter_processing_succeeded) for c in circles_with_twitter)
-                    if continue_on_error else len(circles_with_twitter)
-                ),
-                failed_count=unresolved_count,
-                reason=("一部のサークルの再処理に失敗しました" if continue_on_error
-                        else "twscrape: unresolved targets") if unresolved_count else None,
-            )
+        processed_count = sum(target["processing_status"] == "processed" for target in target_outcomes)
+        failed_count = len(target_outcomes) - processed_count
+        status = ("partial" if processed_count else "failed") if failed_count else "ok"
+        self.last_run_summary.update(
+            status=status,
+            processed_count=processed_count,
+            failed_count=failed_count,
+            catalog_found_count=sum(target["fetch_outcome"] == "catalog_found" for target in target_outcomes),
+            no_catalog_found_count=sum(target["fetch_outcome"] == "no_catalog_found" for target in target_outcomes),
+            reason=(self.last_run_summary["reason"] or "X投稿を取得・判定できなかった対象があります") if failed_count else None,
+        )
+        logger.info(
+            "X投稿の実行結果: %s、処理済み%d件、未解決・未処理%d件、AI判定へ渡した投稿%d件、呼び出し%d回、検出%d件",
+            status, processed_count, failed_count, self.last_run_summary["ai_checked_post_count"],
+            self.last_run_summary["ai_filter_call_count"], self.last_run_summary["catalog_detected_count"],
+        )
 
         return updated_circles
 
@@ -1329,7 +1374,7 @@ class TwitterPostProcessor:
             if getattr(self, "grok_bot_client", None):
                 try:
                     return await self._process_with_grok_bot(
-                        circle, username, event_date, event_name
+                        deepcopy(circle), username, event_date, event_name
                     )
                 except Exception as e:
                     logger.warning(
@@ -1342,7 +1387,7 @@ class TwitterPostProcessor:
                     )
             if self.grok_client:
                 try:
-                    return await self._process_with_grok(circle, username, event_date, event_name)
+                    return await self._process_with_grok(deepcopy(circle), username, event_date, event_name)
                 except Exception as e:
                     logger.warning(f"Grok検索に失敗（twscrapeにフォールバック）: {circle.name}: {e}")
                     return await self._process_with_twscrape(circle, username, event_date, event_name)
@@ -1361,74 +1406,10 @@ class TwitterPostProcessor:
         event_name: str,
     ) -> Circle:
         """Grok x_search を使ったサークル処理"""
-        result = await self.grok_client.search_catalog_tweet(
-            username=username,
-            event_name=event_name,
-            event_date=event_date,
-            days_before=self.config.days_before_event,
-            days_after=self.config.days_after_event,
-            additional_prompt=self.effective_additional_prompt,
+        result = await self._run_grok_search(
+            self.grok_client, "Grok API", username, event_date, event_name,
         )
-
-        if result.get("error"):
-            # APIエラー/接続失敗を「お品書きなし」として握りつぶさず、twscrapeへ落とす。
-            raise RuntimeError(f"Grok API error: {str(result['error'])[:200]}")
-
-        if not result.get("found"):
-            logger.info(f"Grok: お品書きツイートなし - {circle.name} (@{username})")
-            return circle
-
-        # 欠席判定
-        if result.get("is_absence"):
-            circle.absence_status = "欠席"
-            logger.info(f"Grok: 欠席 - {circle.name} (reason: {result.get('reason', '')})")
-            return circle
-
-        # 既刊のみ判定
-        if result.get("is_existing_only"):
-            circle.existing_only_status = "既刊のみ"
-            logger.info(f"Grok: 既刊のみ - {circle.name} (reason: {result.get('reason', '')})")
-
-        # 予告判定
-        if result.get("is_preview"):
-            circle.catalog_status = "preview"
-            logger.info(f"Grok: おしながき予告 - {circle.name} (reason: {result.get('reason', '')})")
-        else:
-            circle.catalog_status = "confirmed"
-
-        tweet_url = result.get("tweet_url")
-        tweet_id = result.get("tweet_id")
-
-        # チェック済みツイートIDを記録
-        if tweet_id:
-            circle._checked_tweet_ids = [int(tweet_id)]
-
-        # ジャンル判定結果を反映
-        detected_genre = result.get("genre", "")
-        if detected_genre:
-            circle._detected_genre = detected_genre
-        product_types = result.get("product_types", []) or []
-        circle._product_types = list(product_types) if isinstance(product_types, list) else []
-
-        # ツイートURLをメモに追加
-        if tweet_url:
-            memo_prefix = circle.memo + "\n" if circle.memo else ""
-            circle.memo = memo_prefix + tweet_url
-            logger.info(f"Grok: お品書き発見 - {circle.name} -> {tweet_url}")
-
-        # 予告の場合は画像DLをスキップ（確定版でないため）
-        if circle.catalog_status == "preview":
-            return circle
-
-        # ツイートから画像を取得してダウンロード
-        if tweet_id:
-            media_urls = await self._fetch_tweet_media(tweet_id)
-            if media_urls:
-                await self._download_and_process_images(circle, media_urls)
-            else:
-                logger.info(f"Grok: 画像なし - {circle.name}")
-
-        return circle
+        return await self._apply_grok_search_result(circle, username, result, event_name)
 
     async def _process_with_grok_bot(
         self,
@@ -1439,21 +1420,41 @@ class TwitterPostProcessor:
     ) -> Circle:
         """AoiTalkのChat専用Grok Bot方式で検索する。"""
 
-        result = await self.grok_bot_client.search_catalog_tweet(
-            username=username,
-            event_name=event_name,
-            event_date=event_date,
-            days_before=self.config.days_before_event,
-            days_after=self.config.days_after_event,
-            additional_prompt=self.effective_additional_prompt,
+        result = await self._run_grok_search(
+            self.grok_bot_client, "Grok Bot", username, event_date, event_name,
         )
-        if result.get("error"):
-            raise RuntimeError(f"Grok Bot error: {str(result['error'])[:120]}")
+        return await self._apply_grok_search_result(circle, username, result, event_name)
 
-        # API方式と同じJSON契約へ正規化し、画像取得・分類は既存処理へ委譲する。
-        return await self._apply_grok_search_result(
-            circle, username, result, event_name,
-        )
+    async def _run_grok_search(self, client, label, username, event_date, event_name):
+        counts = getattr(self, "_grok_search_counts", None)
+        if counts is None:
+            counts = self._grok_search_counts = dict.fromkeys(_GROK_SEARCH_COUNT_FIELDS, 0)
+        counts["grok_search_call_count"] += 1
+        try:
+            result = await client.search_catalog_tweet(
+                username=username, event_name=event_name, event_date=event_date,
+                days_before=self.config.days_before_event, days_after=self.config.days_after_event,
+                additional_prompt=self.effective_additional_prompt,
+            )
+            if result.get("error"):
+                raise RuntimeError(f"{label} 検索に失敗しました")
+        except Exception:
+            counts["grok_search_failed_count"] += 1
+            raise
+
+        if not result.get("found"):
+            outcome = "no_catalog_found"
+        elif result.get("is_absence"):
+            outcome = "absence_found"
+        else:
+            outcome = "catalog_found"
+        extractor = getattr(self, "twitter_extractor", None)
+        if extractor is not None:
+            extractor._last_fetch_stats = {
+                "outcome": outcome,
+                "catalog_detected_count": int(outcome == "catalog_found"),
+            }
+        return result
 
     async def _apply_grok_search_result(
         self,
@@ -1536,6 +1537,8 @@ class TwitterPostProcessor:
 
         # タイムラインが未解決でも、成功したユーザー取得の観測値は保持する。
         stats = getattr(catalog_tweets, "fetch_stats", {})
+        if stats:
+            self.twitter_extractor._last_fetch_stats = stats
         count = stats.get("follower_count") if isinstance(stats, dict) else None
         if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
             circle.follower_count = stats["follower_count"]
@@ -1648,6 +1651,22 @@ class TwitterPostProcessor:
 
         return circle
 
+    def _record_direct_catalog_analysis(
+        self, post_url: Optional[str] = None, *, detected: bool = False,
+    ) -> None:
+        measurement = _DIRECT_CATALOG_MEASUREMENT.get()
+        if measurement is None:
+            return
+        metrics, checked, detected_posts, requested_url = measurement
+        key = self._extract_tweet_id_from_url(post_url or requested_url) or post_url or requested_url
+        if detected:
+            detected_posts.add(key)
+            metrics["catalog_detected_count"] = len(detected_posts)
+        else:
+            checked.add(key)
+            metrics["ai_checked_post_count"] = len(checked)
+            metrics["ai_filter_call_count"] += 1
+
     async def process_circle_from_post_url(
         self,
         circle: Circle,
@@ -1659,7 +1678,46 @@ class TwitterPostProcessor:
         deadline: Optional[ReprocessDeadline] = None,
         manual: bool = True,
     ) -> bool:
-        """memoなどに残っているX投稿URLを直接再処理する"""
+        """memoなどに残っているX投稿URLを直接再処理する。"""
+        metrics = dict.fromkeys(TWITTER_POST_COUNT_FIELDS, 0)
+        self._last_direct_catalog_stats = metrics
+        self._last_direct_post_outcome = None
+        token = _DIRECT_CATALOG_MEASUREMENT.set((metrics, set(), set(), post_url))
+        try:
+            staged = deepcopy(circle)
+            processed = await self._process_direct_catalog_post(
+                staged, post_url, event_name, use_text_detail, run_id, trace, deadline, manual,
+            )
+            if processed:
+                circle.__dict__.update(staged.__dict__)
+            reported_outcome = {
+                "fetch_failed": "transport_failure",
+                "not_catalog": "no_catalog_found",
+                "analysis_failed": "analysis_failed",
+            }.get(self._last_direct_post_outcome)
+            if reported_outcome is None:
+                reported_outcome = (
+                    "catalog_found" if metrics["catalog_detected_count"] and processed else "outcome_unavailable"
+                )
+            metrics["outcome"] = reported_outcome
+            return processed
+        except Exception:
+            metrics["outcome"] = "analysis_failed" if metrics["ai_filter_call_count"] else "processing_error"
+            raise
+        finally:
+            _DIRECT_CATALOG_MEASUREMENT.reset(token)
+
+    async def _process_direct_catalog_post(
+        self,
+        circle: Circle,
+        post_url: str,
+        event_name: str = "",
+        use_text_detail: bool = False,
+        run_id: Optional[str] = None,
+        trace: Any = None,
+        deadline: Optional[ReprocessDeadline] = None,
+        manual: bool = True,
+    ) -> bool:
         if deadline is not None:
             deadline.require_time(stage="processor.direct_post")
         tweet_id = self._extract_tweet_id_from_url(post_url)
@@ -1691,6 +1749,7 @@ class TwitterPostProcessor:
         if deadline is not None:
             deadline.require_time(stage="twitter.tweet_details")
         if not (tweet_detail.get("text") or tweet_detail.get("media_urls")):
+            self._last_direct_post_outcome = "fetch_failed"
             return False
         updated = False
 
@@ -1768,6 +1827,7 @@ class TwitterPostProcessor:
                     detail_kwargs["timeout"] = deadline.require_time(stage="text.detail")
                 if deadline is not None and supports_keyword(detail_method, "deadline"):
                     detail_kwargs["deadline"] = deadline
+                self._record_direct_catalog_analysis()
                 detail = await _run_in_executor_with_optional_deadline(
                     loop,
                     detail_method,
@@ -1781,6 +1841,8 @@ class TwitterPostProcessor:
                     deadline.require_time(stage="text.detail")
             detail_error = bool(detail.get("error"))
             if not detail_error:
+                if detail.get("classification") in {"confirmed", "preview"}:
+                    self._record_direct_catalog_analysis(detected=True)
                 previous_status = circle.catalog_status
                 previous_existing_only = circle.existing_only_status
                 previous_product_types = list(getattr(circle, "_product_types", []) or [])
@@ -1814,6 +1876,7 @@ class TwitterPostProcessor:
                     items_kwargs["timeout"] = deadline.require_time(stage="text.items")
                 if deadline is not None and supports_keyword(items_method, "deadline"):
                     items_kwargs["deadline"] = deadline
+                self._record_direct_catalog_analysis()
                 text_items = await _run_in_executor_with_optional_deadline(
                     loop,
                     items_method,
@@ -1825,6 +1888,8 @@ class TwitterPostProcessor:
                 )
                 if deadline is not None:
                     deadline.require_time(stage="text.items")
+            if text_items:
+                self._record_direct_catalog_analysis(detected=True)
             if await _call_with_optional_deadline(
                 self._merge_text_items_into_circle,
                 circle,
@@ -1847,6 +1912,7 @@ class TwitterPostProcessor:
         if detail_error and not image_processed_any:
             if deadline is not None:
                 deadline.require_time(stage="text.detail")
+            self._last_direct_post_outcome = "analysis_failed"
             return False
 
         if circle.items and (circle.item_images or updated):
@@ -2057,6 +2123,7 @@ class TwitterPostProcessor:
                     analysis_kwargs["verification_mode"] = getattr(
                         self.config, "catalog_verification_mode", "full",
                     )
+                self._record_direct_catalog_analysis()
                 analysis = await _run_in_executor_with_optional_deadline(
                     loop,
                     lambda: _call_with_optional_deadline(
@@ -2081,6 +2148,7 @@ class TwitterPostProcessor:
                 return False
             if classification is not True:
                 raise RuntimeError("catalog image classification unresolved")
+            self._record_direct_catalog_analysis(detected=True)
             detected_items = list(analysis.get("items") or [])
             if detected_items and getattr(self.config, "direct_post_text_fallback_only", False):
                 self._direct_post_text_processed = True

@@ -26,3 +26,19 @@ def test_event_image_named_file_is_protected_without_metadata(tmp_path):
     protected = protected_output_entry_names(event_dir)
 
     assert "event_image.jpg" in protected
+
+
+def test_saved_map_assets_are_protected_only_when_maps_are_not_replaced(tmp_path):
+    (tmp_path / "event.json").write_text(
+        json.dumps({"event": {"maps": [
+            {"filename": "custom/venue.png", "map_number": 7},
+            {"filename": "unrelated.txt", "map_number": 8},
+        ]}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "maps").mkdir()
+    (tmp_path / "map_02.jpg").write_bytes(b"legacy")
+
+    assert {"custom", "maps", "map_02.jpg"} <= protected_output_entry_names(tmp_path, keep_maps=True)
+    assert "unrelated.txt" not in protected_output_entry_names(tmp_path, keep_maps=True)
+    assert {"custom", "maps", "map_02.jpg"}.isdisjoint(protected_output_entry_names(tmp_path))

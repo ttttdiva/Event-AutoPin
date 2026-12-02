@@ -10,6 +10,7 @@ export type CrawlValidationInput = {
   settings: Partial<CrawlSettings>;
   sources?: readonly CrawlSource[];
   eventDate?: unknown;
+  now?: Date;
   activeEventSelected?: boolean;
   modelErrors?: readonly string[];
   authErrors?: readonly string[];
@@ -23,11 +24,36 @@ export type CrawlValidationResult = {
 };
 
 export const MAX_CRAWL_DAYS = 3650;
+export const CRAWL_FUTURE_DATE_WARNING = "Twitter/Xの検索対象期間がまだ始まっていないため、現在は対象投稿を取得できません";
+
+function isValidDayCount(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= MAX_CRAWL_DAYS;
+}
+
+/** 表示用の両端の日付と、UTCの開始時刻にまだ達していないかを返す。 */
+export function crawlDateRange(
+  eventDate: unknown,
+  settings: Pick<CrawlSettings, "days_before" | "days_after">,
+  now = new Date(),
+): { from: string; to: string; futureOnly: boolean } | null {
+  if (!isValidIsoDate(eventDate) || !isValidDayCount(settings.days_before) || !isValidDayCount(settings.days_after)) {
+    return null;
+  }
+  const from = new Date(`${eventDate}T00:00:00Z`);
+  const to = new Date(from);
+  from.setUTCDate(from.getUTCDate() - settings.days_before);
+  to.setUTCDate(to.getUTCDate() + settings.days_after);
+  return {
+    from: from.toISOString().slice(0, 10),
+    to: to.toISOString().slice(0, 10),
+    futureOnly: from.getTime() > now.getTime(),
+  };
+}
 
 function rawDayValue(value: unknown, fallback: number): number {
   if (value === undefined || value === null) return fallback;
-  if (typeof value === "string" && value.trim() === "") return Number.NaN;
-  return Number(value);
+  if (typeof value === "number") return value;
+  return typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
 }
 
 /**
@@ -61,10 +87,10 @@ export function validateCrawlRequest(input: CrawlValidationInput): CrawlValidati
   }
   const daysBefore = rawDayValue(raw.days_before, settings.days_before);
   const daysAfter = rawDayValue(raw.days_after, settings.days_after);
-  if (!Number.isInteger(daysBefore) || daysBefore < 0 || daysBefore > MAX_CRAWL_DAYS) {
+  if (!isValidDayCount(daysBefore)) {
     errors.push("開催日前の日数は0以上3650以下の整数で指定してください");
   }
-  if (!Number.isInteger(daysAfter) || daysAfter < 0 || daysAfter > MAX_CRAWL_DAYS) {
+  if (!isValidDayCount(daysAfter)) {
     errors.push("開催日後の日数は0以上3650以下の整数で指定してください");
   }
   if (
@@ -85,6 +111,11 @@ export function validateCrawlRequest(input: CrawlValidationInput): CrawlValidati
   }
   if (!settings.enable_twitter_catalog && settings.use_grok_search) {
     warnings.push("Twitter/X収集が無効のため、Grok検索は今回使用されません");
+  }
+  if (settings.collect_catalogs && settings.enable_twitter_catalog && crawlDateRange(
+    input.eventDate, { days_before: daysBefore, days_after: daysAfter }, input.now,
+  )?.futureOnly) {
+    warnings.push(CRAWL_FUTURE_DATE_WARNING);
   }
   return { ok: errors.length === 0, errors, warnings, settings };
 }

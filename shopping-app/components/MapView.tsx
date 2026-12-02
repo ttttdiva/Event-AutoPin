@@ -871,7 +871,9 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
                   { backgroundColor: colors.border },
                   currentMap?.id === m.id && { backgroundColor: colors.tint },
                 ]}
-                onPress={() => selectMap(m)}
+                onPress={() => {
+                  if (currentMap?.id !== m.id) selectMap(m);
+                }}
               >
                 <Text
                   style={[

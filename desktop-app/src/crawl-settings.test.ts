@@ -24,6 +24,15 @@ assert(settings.grok_search_mode === "build", "Grok modeを復元できません
 assert(settings.days_before === 15, "日数を整数へ補完できません");
 assert(settings.days_after === DEFAULT_CRAWL_SETTINGS.days_after, "不正日数のfallbackが必要です");
 
+for (const missing of [undefined, null, "", "  ", false, true, [], [0], {}]) {
+  const restored = normalizeCrawlSettings({ days_before: missing, days_after: missing });
+  assert(restored.days_before === 30 && restored.days_after === 7, "保存日数の欠損値が既定値を上書きしました");
+}
+const eventSettings = normalizeCrawlSettings({ days_before: "", days_after: "0" }, { days_before: 12 });
+assert(eventSettings.days_before === 12 && eventSettings.days_after === 0, "イベント別設定が保存値と既定値を混同しました");
+const zeroDays = normalizeCrawlSettings({ days_before: 0, days_after: " 0 " });
+assert(zeroDays.days_before === 0 && zeroDays.days_after === 0, "明示した0日が失われました");
+
 const sources = normalizeCrawlSources([
   { name: "公式", url: "https://example.test/circles", map_url: "https://example.test/map" },
   { url: "https://example.test/catalog", map_urls: ["https://example.test/map2"] },

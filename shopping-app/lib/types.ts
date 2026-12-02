@@ -86,6 +86,7 @@ export interface ImportItem {
   description?: string;
   genre?: string;
   checked?: number; // 0=未購入, 1=買えた, 2=買えなかった, 3=見送り
+  purchase_status_source?: "circle" | "manual";
   [key: string]: unknown;
 }
 

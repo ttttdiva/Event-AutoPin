@@ -103,6 +103,35 @@ def test_llm_client_passes_explicit_api_retry_limit_to_openai(monkeypatch):
     assert client.clients[0]["api_type"] == "openai"
 
 
+def test_gpt61_sol_high_is_forwarded_to_responses_for_text_and_image(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeOpenAI:
+        def __init__(self, **_kwargs):
+            self.responses = self
+
+        def with_options(self, **_kwargs):
+            return self
+
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text='{"ok":true}', usage=None)
+
+    monkeypatch.setattr(llm_client, "OpenAI", FakeOpenAI)
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-only")
+    client = llm_client.LLMClient(model="gpt-6.1-sol", reasoning_effort="high")
+    assert client.extract_data("fixture prompt") == '{"ok":true}'
+    image = tmp_path / "test.png"
+    image.write_bytes(b"test image")
+    assert client.analyze_image(str(image), "fixture prompt") == '{"ok":true}'
+    assert len(calls) == 2
+    assert all(call["model"] == "gpt-6.1-sol" and call["reasoning"] == {"effort": "high"} for call in calls)
+    assert client._api_reasoning_effort_for("gpt-6.1-sol", "none") is None
+    assert client._api_reasoning_effort_for("gpt-6.1-sol-healthcare", "high") is None
+
+
 def test_anthropic_api_role_initializes_without_openai_fallback(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-value")
 

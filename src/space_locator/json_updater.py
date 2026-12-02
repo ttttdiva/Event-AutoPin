@@ -5,6 +5,7 @@ event.json座標更新機能
 座標マップを使ってevent.json内のサークルpin_x/pin_yを更新
 """
 
+import hashlib
 import json
 import re
 from copy import deepcopy
@@ -12,7 +13,7 @@ from typing import Dict, List, Any, Optional, Tuple
 from pathlib import Path
 import logging
 
-from src.space_locator.auto_coordinate_generator import expand_circle_space_ids, expand_space_ids
+from src.space_locator.auto_coordinate_generator import expand_circle_space_ids, parse_map_number
 from src.utils.atomic_json import atomic_write_json
 
 
@@ -27,6 +28,8 @@ class JSONUpdater:
         event_json_path: str,
         coordinate_map: List[Dict[str, Any]],
         map_number: Optional[int] = None,
+        *,
+        require_map_assignment: bool = False,
     ) -> Dict[str, Any]:
         """
         event.jsonのサークル座標を更新
@@ -39,10 +42,12 @@ class JSONUpdater:
             更新結果 {"updated_count", "skipped_count", ...}
         """
         path = Path(event_json_path)
-        with open(path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
+        original = path.read_bytes()
+        data = json.loads(original.decode("utf-8-sig"))
 
-        patches = self.build_coordinate_patches(data, coordinate_map, map_number)
+        patches = self.build_coordinate_patches(
+            data, coordinate_map, map_number, require_map_assignment=require_map_assignment
+        )
         self.logger.info(f"座標マップ: {len(self._build_coordinate_dict(coordinate_map))}件")
 
         circles = data.get('circles', [])
@@ -59,7 +64,10 @@ class JSONUpdater:
                     continue
 
         # 書き戻し
-        atomic_write_json(path, data, indent=2)
+        if patches["circle_patches"]:
+            atomic_write_json(
+                path, data, indent=2, expected_sha256=hashlib.sha256(original).hexdigest()
+            )
 
         result = {
             key: value
@@ -77,6 +85,8 @@ class JSONUpdater:
         event_data: Dict[str, Any],
         coordinate_map: List[Dict[str, Any]],
         map_number: Optional[int] = None,
+        *,
+        require_map_assignment: bool = False,
     ) -> Dict[str, Any]:
         """Build pure, auditable event pin patches without mutating ``event_data``.
 
@@ -91,9 +101,12 @@ class JSONUpdater:
             circles = []
         event = event_data.get("event", {}) if isinstance(event_data, dict) else {}
         maps = event.get("maps", []) if isinstance(event, dict) else []
-        multi_map = isinstance(maps, list) and len(maps) > 1
+        multi_map = require_map_assignment or (isinstance(maps, list) and len(maps) > 1)
+        requested_map = parse_map_number(map_number)
         updated_count = 0
         skipped_count = 0
+        unresolved_count = 0
+        unresolved_spaces: List[str] = []
         updated_space_ids: List[Optional[str]] = []
         circle_patches: List[Dict[str, Any]] = []
 
@@ -101,30 +114,19 @@ class JSONUpdater:
             if not isinstance(circle, dict):
                 skipped_count += 1
                 continue
-            space_id = (circle.get("space") or "").strip()
-            hall = circle.get("hall")
-            if not space_id:
-                skipped_count += 1
-                continue
             if map_number is not None:
-                existing_map_number = circle.get("map_number")
-                if existing_map_number is None and multi_map:
+                raw_map_number = circle.get("map_number")
+                if requested_map is None or (
+                    (raw_map_number is not None or multi_map)
+                    and parse_map_number(raw_map_number) != requested_map
+                ):
                     skipped_count += 1
                     continue
-                if existing_map_number is not None:
-                    try:
-                        if int(existing_map_number) != int(map_number):
-                            skipped_count += 1
-                            continue
-                    except (TypeError, ValueError):
-                        skipped_count += 1
-                        continue
 
+            space_id = str(circle.get("space") or "").strip()
+            hall = circle.get("hall")
             resolved_id, coord = self._find_coordinate(space_id, coord_dict, hall=hall)
-            if not coord:
-                skipped_count += 1
-                continue
-
+            coord = coord or {}
             if coord.get("normalized_x") is not None and coord.get("normalized_y") is not None:
                 pin_x = coord["normalized_x"]
                 pin_y = coord["normalized_y"]
@@ -133,6 +135,9 @@ class JSONUpdater:
                 pin_y = coord.get("y")
             if pin_x is None or pin_y is None:
                 skipped_count += 1
+                unresolved_count += 1
+                if space_id and len(unresolved_spaces) < 40:
+                    unresolved_spaces.append(space_id)
                 continue
 
             updated_count += 1
@@ -153,6 +158,8 @@ class JSONUpdater:
             "total_circles": len(circles),
             "updated_count": updated_count,
             "skipped_count": skipped_count,
+            "unresolved_count": unresolved_count,
+            "unresolved_spaces": unresolved_spaces,
             "updated_space_ids": updated_space_ids,
             "circle_patches": circle_patches,
         }

@@ -33,7 +33,7 @@ def is_unresolved_catalog_result(catalog_info: Any) -> bool:
         return True
     if outcome is None:
         return True
-    return outcome not in {"catalog_found", "no_catalog_found"}
+    return outcome not in {"catalog_found", "no_catalog_found", "absence_found"}
 
 
 class CatalogUpdater:
