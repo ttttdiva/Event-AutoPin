@@ -4117,7 +4117,7 @@ async function runJob(
       if (twitterProcessing && !["disabled", "no_targets"].includes(String(twitterProcessing.status))) {
         const xLabels: Record<string, string> = {
           failed: "X投稿の収集・解析に失敗しました",
-          partial: "X投稿の収集・解析に一部失敗しました",
+          partial: "X投稿の収集・解析に一部未解決の結果があります",
           skipped: "X投稿の収集・解析を実行しませんでした",
         };
         const label = xLabels[String(twitterProcessing.status)] ?? "X投稿の収集・解析結果";
@@ -4145,12 +4145,16 @@ async function runJob(
           processing_error: "処理失敗",
         };
         const counts: Record<string, number> = {};
+        let needsRecheckCount = 0;
         if (Array.isArray(twitterProcessing.target_outcomes)) {
           for (const target of twitterProcessing.target_outcomes) {
             const outcome = String(target?.fetch_outcome);
             if (Object.prototype.hasOwnProperty.call(outcomes, outcome)) counts[outcome] = (counts[outcome] ?? 0) + 1;
+            if (target?.catalog_status === "needs_recheck") needsRecheckCount += 1;
           }
         }
+        needsRecheckCount = Number(twitterProcessing.needs_recheck_count ?? needsRecheckCount);
+        if (needsRecheckCount) resultEl.textContent += `おしながき要再確認: ${needsRecheckCount}件\n`;
         const details = Object.entries(counts).map(([outcome, count]) => `${outcomes[outcome]} ${count}件`);
         if (details.length) resultEl.textContent += `${details.join(" / ")}\n`;
         if (twitterProcessing.reason) resultEl.textContent += `理由: ${twitterProcessing.reason}\n`;
@@ -5966,6 +5970,7 @@ function renderCircleEditor() {
       const catalogStatus = String(circle?.catalog_status || "").trim();
       if (catalogFilter === "confirmed" && catalogStatus !== "confirmed") return;
       if (catalogFilter === "preview" && catalogStatus !== "preview") return;
+      if (catalogFilter === "needs_recheck" && catalogStatus !== "needs_recheck") return;
     }
     if (
       globalSearchQuery &&
@@ -6069,9 +6074,11 @@ function renderCircleEditor() {
               itemCount > 0
                 ? ` <span class="item-count-badge">${itemCount}</span>`
                 : "";
-            const previewBadge =
-              eventJsonData.circles[realIdx]?.catalog_status === "preview"
-                ? ' <span class="circle-preview-badge" title="お品書きの予告のみ（品目は未確定）">予告</span>'
+            const catalogStatus = eventJsonData.circles[realIdx]?.catalog_status;
+            const catalogBadge = catalogStatus === "preview"
+              ? ' <span class="circle-preview-badge" title="お品書きの予告のみ（品目は未確定）">予告</span>'
+              : catalogStatus === "needs_recheck"
+                ? ' <span class="circle-preview-badge" title="お品書きに未確認の内容があります">要再確認</span>'
                 : "";
             const circleItems = eventJsonData.circles[realIdx]?.items || [];
             const hiddenItemNames = circleItems
@@ -6081,7 +6088,7 @@ function renderCircleEditor() {
             const srOnly = hiddenItemNames
               ? `<span class="sr-only">${escapeHtml(hiddenItemNames)}</span>`
               : "";
-            return `<td class="relative"><input data-row="${realIdx}" data-col="${escapeHtml(h)}" value="${escapeHtml(val)}" />${badge}${previewBadge}${absenceBadge}${srOnly}</td>`;
+            return `<td class="relative"><input data-row="${realIdx}" data-col="${escapeHtml(h)}" value="${escapeHtml(val)}" />${badge}${catalogBadge}${absenceBadge}${srOnly}</td>`;
           }
           // URL値: リンク＋編集欄（複数URL改行区切りの場合は最初のURLを「開く」対象に）
           const firstUrl = val

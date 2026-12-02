@@ -172,6 +172,36 @@ def test_update_catalog_links_does_not_duplicate_memo_url(tmp_path: Path):
     assert circle["item_images"] == [{"path": "catalog_a.jpg", "source": "twitter"}]
 
 
+def test_recheck_resolution_preserves_existing_items_and_images(tmp_path: Path):
+    reprocessor = JSONReprocessor(tmp_path / "event.json")
+    manual_item = {"name": "既存", "type": "グッズ", "price": 750, "checked": 1}
+    old_image = {"path": "existing.jpg", "source": "manual"}
+    new_item = {"name": "追加", "type": "グッズ", "price": 500, "checked": 3}
+    new_images = [{"path": f"evidence{i}.jpg", "source": "twitter"} for i in (1, 2)]
+    circle = {
+        "name": "fixture",
+        "twitter_url": "https://x.com/fixture",
+        "catalog_status": "needs_recheck",
+        "tags": ["おしながき予告"],
+        "items": [manual_item],
+        "item_images": [old_image],
+    }
+    data = {"circles": [circle]}
+
+    reprocessor.update_catalog_links(data, [{"circle_index": 0, "catalog_status": "preview"}])
+    assert circle["catalog_status"] == "needs_recheck"
+    assert len(reprocessor.extract_circles_without_catalog(data)) == 1
+
+    reprocessor.update_catalog_links(data, [{
+        "circle_index": 0, "catalog_status": "confirmed", "catalog_images": new_images,
+        "items": [dict(manual_item, price=1, checked=3), new_item],
+    }])
+    assert circle["catalog_status"] == "confirmed"
+    assert circle["items"] == [manual_item, new_item]
+    assert circle["item_images"] == [old_image, *new_images]
+    assert reprocessor.extract_circles_without_catalog(data) == []
+
+
 def test_load_existing_json_returns_data(tmp_path: Path):
     path = tmp_path / "event.json"
     path.write_text(json.dumps({"circles": [{"name": "A"}]}), encoding="utf-8")

@@ -1741,7 +1741,7 @@ _TWITTER_COUNT_FIELDS = (
     "target_count", "attempted_count", "processed_count", "failed_count", "invalid_url_count",
     "user_lookup_success_count", "tweet_fetch_success_count", "catalog_found_count",
     "no_catalog_found_count", "queue_unavailable_count", "user_lookup_unresolved_count",
-    "timeline_unresolved_count", "transport_failure_count", "saved_successful_count",
+    "timeline_unresolved_count", "transport_failure_count", "saved_successful_count", "needs_recheck_count",
     "raw_timeline_post_count", "in_period_post_count", "original_post_count",
     "keyword_candidate_count", "ai_checked_post_count", "ai_filter_call_count",
     "grok_search_call_count", "grok_search_failed_count",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections import Counter
 from numbers import Integral
 from typing import Any, Iterable, Mapping
@@ -43,6 +45,12 @@ def has_http_line(value: Any) -> bool:
     if not text:
         return False
     return any(starts_with_http(line) for line in text.splitlines())
+
+
+def catalog_item_identity(item: Mapping[str, Any]) -> tuple:
+    """部分抽出で同じ品目の手編集を維持し、単品とセットを区別する。"""
+    name = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text_value(item.get("name")))).lower()
+    return name, text_value(item.get("type")), text_value(item.get("sale_kind")) or "single"
 
 
 def append_unique_line(existing: Any, line: Any) -> str:

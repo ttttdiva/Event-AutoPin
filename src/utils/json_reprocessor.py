@@ -18,6 +18,7 @@ from .reprocess_helpers import (
     REASON_NO_CATALOG,
     REASON_PREVIEW_ONLY,
     append_unique_line,
+    catalog_item_identity,
     reason_counts,
     text_value,
     valid_index,
@@ -79,9 +80,11 @@ class JSONReprocessor:
             is_needs_recheck = catalog_status == 'needs_recheck'
             is_terminal_no_item = catalog_status in TERMINAL_NO_ITEM_CATALOG_STATUSES
 
-            is_preview = catalog_status == 'preview' or any(
-                'おしながき予告' in text_value(tag)
-                for tag in circle.get('tags', [])
+            is_preview = catalog_status == 'preview' or (
+                not catalog_status and any(
+                    'おしながき予告' in text_value(tag)
+                    for tag in circle.get('tags', [])
+                )
             )
 
             needs_reprocess = False
@@ -125,6 +128,8 @@ class JSONReprocessor:
             idx = update.get('circle_index')
             if valid_index(idx, len(circles)):
                 circle = circles[idx]
+                previous_status = circle.get('catalog_status')
+                new_status = update.get('catalog_status')
 
                 count = update.get('follower_count')
                 account = normalize_twitter_profile_url(circle.get('twitter_url'))
@@ -141,26 +146,39 @@ class JSONReprocessor:
                         update['catalog_url'],
                     )
 
-                if update.get('catalog_image'):
-                    img_entry = {'path': update['catalog_image'], 'source': 'twitter'}
-                    if 'item_images' not in circle:
-                        circle['item_images'] = []
+                for line in update.get('catalog_memo_lines', []):
+                    circle['memo'] = append_unique_line(circle.get('memo', ''), line)
+
+                images = update.get('catalog_images')
+                if images is None:
+                    images = [{'path': update['catalog_image'], 'source': 'twitter'}] if update.get('catalog_image') else []
+                for img_entry in images:
+                    existing_images = circle.setdefault('item_images', [])
                     if not any(
                         image.get('path') == img_entry['path']
                         and image.get('source') == img_entry['source']
-                        for image in circle['item_images']
+                        for image in existing_images
                         if isinstance(image, dict)
                     ):
-                        circle['item_images'].append(img_entry)
+                        existing_images.append(img_entry)
 
                 if update.get('items'):
-                    circle['items'] = update['items']
+                    if 'needs_recheck' in (new_status, previous_status):
+                        items = circle.setdefault('items', [])
+                        known = {catalog_item_identity(item) for item in items}
+                        for item in update['items']:
+                            key = catalog_item_identity(item)
+                            if key not in known:
+                                items.append(item)
+                                known.add(key)
+                    else:
+                        circle['items'] = update['items']
 
                 if update.get('event_monitor_provenance'):
                     circle['event_monitor_provenance'] = update['event_monitor_provenance']
 
-                if update.get('catalog_status'):
-                    circle['catalog_status'] = update['catalog_status']
+                if new_status and (previous_status != 'needs_recheck' or new_status == 'confirmed'):
+                    circle['catalog_status'] = new_status
 
                 if update.get('existing_only_status'):
                     circle['existing_only_status'] = update['existing_only_status']

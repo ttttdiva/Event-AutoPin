@@ -72,7 +72,8 @@ def _saved_catalog_updates(
         old = before[index] if index < len(before) else {}
         new = after[index]
         items = new.get("items") or []
-        saved_items = len(items) if items != (old.get("items") or []) else 0
+        old_items = old.get("items") or []
+        saved_items = sum(item not in old_items for item in items)
         def image_paths(circle: Dict[str, Any]) -> set[str]:
             return {
                 path for image in (circle.get("item_images") or [])
@@ -83,15 +84,20 @@ def _saved_catalog_updates(
         catalog_status = new.get("catalog_status")
         saved_catalog = bool(
             saved_items or saved_images
-            or catalog_status in {"confirmed", "preview", "no_extractable_items"}
+            or catalog_status in {"confirmed", "preview", "no_extractable_items", "needs_recheck"}
             and (catalog_status != old.get("catalog_status") or new.get("memo") != old.get("memo"))
         )
         saved[index] = dict(zip(_TWITTER_SAVED_COUNTS, (int(saved_catalog), saved_items, saved_images)))
     return saved
 
 
-def _record_saved_catalog_counts(summary: Dict[str, Any], saved: Dict[int, Dict[str, int]]) -> None:
+def _record_saved_catalog_counts(
+    summary: Dict[str, Any], saved: Dict[int, Dict[str, int]], circles: List[Dict[str, Any]],
+) -> None:
     summary.update({key: sum(counts[key] for counts in saved.values()) for key in _TWITTER_SAVED_COUNTS})
+    summary["needs_recheck_count"] = sum(circle.get("catalog_status") == "needs_recheck" for circle in circles)
+    if summary["needs_recheck_count"] and summary.get("status") == "ok":
+        summary["status"] = "partial"
     for target in summary.get("target_outcomes") or []:
         index = target.get("circle_index")
         target.update({key: saved.get(index, {}).get(key, 0) for key in _TWITTER_SAVED_COUNTS})
@@ -175,6 +181,7 @@ def _merge_reprocess_target_outcomes(
         "confirmed",
         "preview",
         "no_extractable_items",
+        "needs_recheck",
         "absence",
     }
     allowed_persistence_statuses = {
@@ -674,7 +681,7 @@ class CircleListGenerator:
             )
             if len(settled_catalog):
                 self.logger.info(
-                    f"確定済みのおしながき {len(settled_catalog)} 件を保持し、"
+                    f"保存済みのおしながき {len(settled_catalog)} 件を保持し、"
                     "未取得・予告のみ・要再確認のサークルだけ再処理します"
                 )
             if output_dir.exists():
@@ -795,13 +802,16 @@ class CircleListGenerator:
             )
             if preserved_count:
                 self.logger.info(
-                    f"確定済みのおしながき {preserved_count} 件を引き継ぎました（X処理の対象外）"
+                    f"保存済みのおしながき {preserved_count} 件を引き継ぎました"
                 )
                 if result.get("event_obj"):
                     extras = dict(getattr(formatter, "metadata_extras", None) or {})
                     extras["incremental_rerun"] = {
                         "preserved_circles": preserved_count,
-                        "reprocessed_circles": len(result["circles"]) - preserved_count,
+                        "reprocessed_circles": sum(
+                            not getattr(circle, "_catalog_settled", False)
+                            for circle in result["circles"]
+                        ),
                     }
                     formatter.metadata_extras = extras
                     kept = formatter.format_data(result["circles"], result["event_obj"])
@@ -1094,7 +1104,8 @@ class CircleListGenerator:
                         if isinstance(index, int) and 0 <= index < len(before_twitter) and index < len(data["circles"]):
                             data["circles"][index] = before_twitter[index]
                     _record_saved_catalog_counts(
-                        twitter_summary, _saved_catalog_updates(before_twitter, data["circles"], successful_indices)
+                        twitter_summary, _saved_catalog_updates(before_twitter, data["circles"], successful_indices),
+                        data["circles"],
                     )
                     data.setdefault("metadata", {})["twitter_processing"] = twitter_summary
                     output_path = formatter.save(data, "event.json")
@@ -1108,6 +1119,8 @@ class CircleListGenerator:
                         self.logger.warning(
                             "⚠️ Twitter処理は一部失敗しましたが、成功分を保存しました"
                         )
+                    elif twitter_summary.get("needs_recheck_count"):
+                        self.logger.info(f"おしながき要再確認: {twitter_summary['needs_recheck_count']}件")
                     elif twitter_summary.get("status") == "ok":
                         self.logger.info("✅ Twitter処理が完了しました！")
                 else:
@@ -1229,9 +1242,7 @@ class CircleListGenerator:
 
             checked_tweets = self._load_checked_tweets(output_dir)
 
-            self.logger.info(
-                "再処理モード: twscrape + LLM（Gemini）で処理します（Grok無効）"
-            )
+            self.logger.info("再処理モード: 保存済み投稿URLと設定されたX検索・解析モデルを使用します")
             twitter_config = TwitterConfig(
                 {
                     "enabled": twitter_enabled,
@@ -1375,6 +1386,13 @@ class CircleListGenerator:
                 skip_ids = self._normalize_checked_tweet_ids(
                     circle_checked.get("checked_tweet_ids"), c["name"]
                 )
+                if source_circle.get("catalog_status") == "needs_recheck" and memo_catalog_urls:
+                    circle._retry_saved_catalog = True
+                    retry_ids = {
+                        int(tweet_id) for url in memo_catalog_urls
+                        if (tweet_id := twitter_processor._extract_tweet_id_from_url(url))
+                    }
+                    skip_ids = [tweet_id for tweet_id in skip_ids if tweet_id not in retry_ids]
                 if skip_ids:
                     circle._skip_tweet_ids = skip_ids
                 circles_to_process.append(circle)
@@ -1505,7 +1523,7 @@ class CircleListGenerator:
             saved_catalog_updates = _saved_catalog_updates(
                 before_twitter, event_data.get("circles") or [], persisted_update_indices
             )
-            _record_saved_catalog_counts(twitter_summary, saved_catalog_updates)
+            _record_saved_catalog_counts(twitter_summary, saved_catalog_updates, event_data.get("circles") or [])
             if has_failures and (updated_circles or checkpointed_indices):
                 twitter_summary["status"] = "partial"
             remaining_target_indices = {
@@ -1565,6 +1583,8 @@ class CircleListGenerator:
         ``allow_search=False`` は enable_twitter_catalog=false の契約で、
         event.jsonに残る明示ポストURLだけを直接処理する。
         """
+        import asyncio
+
         search_targets_by_prompt: Dict[str, List[Any]] = {}
         direct_outcomes: Dict[int, Dict[str, Any]] = {}
         source_prompts = source_prompts or {}
@@ -1618,6 +1638,7 @@ class CircleListGenerator:
             apply_prompt(prompt_for_circle(circle))
             direct_urls = getattr(circle, "_memo_catalog_urls", []) or []
             run_skip_ids = set(getattr(circle, "_skip_tweet_ids", []) or [])
+            saved_partial = False
 
             for post_url in direct_urls:
                 raw_tweet_id = twitter_processor._extract_tweet_id_from_url(post_url)
@@ -1667,8 +1688,9 @@ class CircleListGenerator:
                     run_skip_ids.add(tweet_id)
                     circle._run_skip_tweet_ids = sorted(run_skip_ids)
 
-                # 正常に処理できたdirect postだけ永続checked stateへ追加する。
-                if processed is True and tweet_id is not None:
+                saved_partial = processed is True and circle.catalog_status == "needs_recheck"
+                # 未解決の投稿は次回も再処理する。
+                if processed is True and tweet_id is not None and not saved_partial:
                     checked_ids = set(
                         getattr(circle, "_checked_tweet_ids", []) or []
                     )
@@ -1681,12 +1703,12 @@ class CircleListGenerator:
                         callback_result = on_circle_complete(circle)
                         if asyncio.iscoroutine(callback_result):
                             await callback_result
-                if circle.items:
+                if circle.items or saved_partial:
                     break
 
             # 保存URLがない場合だけでなく、保存URLで品目を得られなかった
             # 場合もtimeline検索へ進め、新しい投稿を拾えるようにする。
-            if allow_search and not circle.items:
+            if allow_search and not circle.items and not saved_partial:
                 prompt = prompt_for_circle(circle)
                 search_targets_by_prompt.setdefault(prompt or "", []).append(circle)
 
@@ -1901,6 +1923,11 @@ class CircleListGenerator:
             "follower_source": getattr(circle, "follower_source", None),
             "catalog_url": catalog_url,
             "catalog_image": catalog_image,
+            "catalog_memo_lines": circle.memo.splitlines() if catalog_status == "needs_recheck" else [],
+            "catalog_images": [
+                {"path": image.path, "source": getattr(image, "source", "twitter")}
+                for image in circle.item_images
+            ],
             "catalog_type": catalog_type,
             "items": list(circle.items),
             "catalog_status": catalog_status,
@@ -1960,7 +1987,8 @@ class CircleListGenerator:
         updated_count = 0
         for circle in circles:
             checked_ids = getattr(circle, "_checked_tweet_ids", [])
-            if not checked_ids:
+            retry_ids = set(getattr(circle, "_catalog_recheck_tweet_ids", ()))
+            if not checked_ids and not retry_ids:
                 continue
 
             # 既存のIDとマージ
@@ -1972,7 +2000,7 @@ class CircleListGenerator:
 
             existing[circle.name] = {
                 "twitter_url": circle.twitter_url or circle_data.get("twitter_url", ""),
-                "checked_tweet_ids": new_ids,
+                "checked_tweet_ids": [tweet_id for tweet_id in new_ids if tweet_id not in retry_ids],
                 "last_checked": datetime.now().isoformat(),
             }
             updated_count += 1

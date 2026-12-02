@@ -594,7 +594,12 @@ not_shownの場合だけprice_text=""かつprice_image_index=null。本文由来
         normalized = []
         by_key = {}
         review_by_key = {}
+        unresolved_keys = set()
         review_notes = []
+
+        def item_key(name, item):
+            return (re.sub(r"\s+", "", unicodedata.normalize("NFKC", name)).lower(), item["type"], item["sale_kind"])
+
         for item_index, item in enumerate(items):
             item_path = f"$.items[{item_index}]"
             if not isinstance(item, dict):
@@ -611,6 +616,14 @@ not_shownの場合だけprice_text=""かつprice_image_index=null。本文由来
             unrepresentable = (not isinstance(name, str) or not name.strip()
                                or not isinstance(item.get("type"), str) or item.get("type") not in cls.ITEM_TAGS
                                or not isinstance(item.get("sale_kind"), str) or item.get("sale_kind") not in {"single", "set"})
+            if review and not manual and not strict_circle:
+                if not isinstance(reason, str):
+                    raise _validation_error('要確認理由が不正です', f'{item_path}.review_reason', 'INVALID_REVIEW_REASON', '要確認理由が不正です')
+                # 未確認の内容や価格は品目・メモに転記しない。
+                review_notes.append(f"要確認: 投稿の品目 {item_index + 1} の内容または価格が未確定")
+                if not unrepresentable:
+                    unresolved_keys.add(item_key(name, item))
+                continue
             if not (review and manual) and (not isinstance(name, str) or not name.strip()):
                 raise _validation_error('商品名が未確定です', f'{item_path}.name', 'INVALID_NAME', '商品名が不正です')
             if not (review and manual) and (not isinstance(item.get("type"), str) or item["type"] not in cls.ITEM_TAGS
@@ -679,7 +692,7 @@ not_shownの場合だけprice_text=""かつprice_image_index=null。本文由来
                                "description": description, "sale_kind": item["sale_kind"],
                                "catalog_evidence": {"image_indices": refs, "text": evidence,
                                    "price_basis": basis, "price_text": quote, "price_image_index": price_index}}
-            key = (re.sub(r"\s+", "", unicodedata.normalize("NFKC", name)).lower(), item["type"], item["sale_kind"])
+            key = item_key(name, item)
             if key in by_key:
                 previous = by_key[key]
                 if manual and (review or review_by_key[key]):
@@ -700,9 +713,12 @@ not_shownの場合だけprice_text=""かつprice_image_index=null。本文由来
                 by_key[key] = normalized_item
                 review_by_key[key] = review
                 normalized.append(normalized_item)
+        # 確定行と要確認行が同一品目を指す応答でも、その品目を確定しない。
+        if unresolved_keys:
+            normalized = [item for item in normalized if item_key(item["name"], item) not in unresolved_keys]
         result = {"classification": classification, "is_existing_only": raw["is_existing_only"], "catalog_image_indices": catalog_indices,
                   "items": normalized}
-        if manual and review_notes:
+        if review_notes:
             result["review_notes"] = review_notes
         if not manual:
             result.update(classification=classification, event_match=raw["event_match"])

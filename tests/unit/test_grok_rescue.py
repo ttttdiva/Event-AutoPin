@@ -144,6 +144,22 @@ def test_found_post_is_analyzed_and_models_are_recorded():
     assert "circle_alice" not in processor.x_account_status
 
 
+def test_rescue_partial_keeps_post_retryable_and_reports_status():
+    url = "https://x.com/alice/status/111"
+    processor = make_processor(fake_searcher([REPLY]))
+
+    async def from_post(circle, post_url, event_name, *, manual):
+        assert post_url == url and manual is False
+        circle.catalog_status = "needs_recheck"
+        return True
+
+    processor.process_circle_from_post_url = from_post
+    circle = run(processor, circles_for("alice"))[0]
+    assert circle._twitter_processing_succeeded
+    assert not getattr(circle, "_checked_tweet_ids", [])
+    assert processor.last_run_summary["target_outcomes"][0]["catalog_status"] == "needs_recheck"
+
+
 def test_suspended_missing_and_unpublished_accounts_are_recorded_automatically():
     searcher = fake_searcher([REPLY])
     processor = make_processor(searcher, {"https://x.com/alice/status/111": "adopted"})

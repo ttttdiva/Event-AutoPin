@@ -1,8 +1,8 @@
-"""フル実行のやり直しで、取り込み済み（確定済み）のおしながきを保持する。
+"""フル実行のやり直しで、保存済みのおしながきを保持する。
 
 event.json が既にあるイベントをもう一度フル実行しても、おしながきが確定済みの
 サークルは X の再取得・画像解析・上書きをしない。未取得・予告のみ・要再確認の
-サークルだけが再処理の対象になる（判定は再処理モードと同じ JSONReprocessor）。
+サークルだけが再処理の対象になる。要再確認では保存済みの部分結果を復元してから検索する。
 """
 
 import json
@@ -75,13 +75,13 @@ class SettledCatalog:
         return names
 
     def apply(self, circles: List[Any]) -> int:
-        """新しく作ったサークルへ、確定済みのおしながきを戻して X 処理の対象外にする。"""
+        """保存済みのおしながきを復元し、確定済みだけを X 処理の対象外にする。"""
         applied = 0
         for circle in circles:
             old = self.match(circle)
             if old is None:
                 continue
-            circle.items = list(old.get("items") or [])
+            circle.items = deepcopy(old.get("items") or [])
             circle.item_images = [
                 ItemImage(path=img["path"], source=img.get("source", "unknown"))
                 for img in old.get("item_images") or []
@@ -98,7 +98,7 @@ class SettledCatalog:
             for tag in old.get("tags") or []:
                 if tag not in circle.tags:
                     circle.tags.append(tag)
-            circle._catalog_settled = True
+            circle._catalog_settled = _is_settled(old)
             applied += 1
         return applied
 
@@ -111,5 +111,9 @@ def load_settled_catalog(output_dir: Path) -> SettledCatalog:
         existing = json.loads(event_json.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return SettledCatalog()
-    circles = [c for c in (existing.get("circles") or []) if _is_settled(c)]
+    circles = [
+        circle for circle in (existing.get("circles") or [])
+        if isinstance(circle, dict) and circle.get("name")
+        and (_is_settled(circle) or circle.get("catalog_status") == "needs_recheck")
+    ]
     return SettledCatalog(circles)

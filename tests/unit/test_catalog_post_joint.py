@@ -248,7 +248,7 @@ def test_price_digits_and_shared_prices(quote, price):
     {"source_image_indices": [True]}, {"source_image_indices": [3]},
     {"source_image_indices": []}, {"name": ""}, {"type": "invalid"},
     {"sale_kind": "component"}, {"text_evidence": "存在しない引用"},
-    {"needs_review": True, "review_reason": "500か5000か不明"},
+    {"needs_review": "true"},
 ])
 def test_unverified_item_is_not_accepted(change):
     with pytest.raises(ValueError):
@@ -573,6 +573,101 @@ def test_normal_failure_restores_checked_tweets(tmp_path, monkeypatch):
     assert circle._checked_tweet_ids == [7] and circle.items == [{"name": "old"}]
 
 
+@pytest.mark.parametrize("confirmed_count", [0, 7])
+def test_normal_partial_catalog_saves_evidence_and_leaves_recheck_ids(tmp_path, monkeypatch, confirmed_count):
+    confirmed = [product(name=f"fixture-{i}", source_image_indices=[2], price_image_index=2)
+                 for i in range(confirmed_count)]
+    review = product(name="fixture-review", needs_review=True, review_reason="fixture-unsafe-reason",
+                     price_text="500円/5000円")
+    processor, requests, _, _ = prepare_processor(tmp_path, monkeypatch, [result(*confirmed, review)])
+
+    class Candidates(list):
+        checked_tweet_ids = [7, 123, 124]
+
+    async def extract(**kwargs):
+        return Candidates([{"text": POST, "media": MEDIA, "url": URL},
+                           {"id": 124, "text": POST, "media": MEDIA, "url": URL[:-1] + "4"}])
+
+    processor.twitter_extractor.extract_catalog_tweets = extract
+    existing = {"name": "fixture-existing", "price": 100, "checked": 1}
+    circle = Circle(name="circle", items=[existing], item_images=[ItemImage(path="old.png")])
+    asyncio.run(processor._process_with_twscrape(circle, "user", datetime(2026, 9, 13), "event"))
+
+    assert len(requests) == 1
+    assert circle.catalog_status == "needs_recheck"
+    assert circle.items[0] == existing
+    assert len(circle.items) == confirmed_count + 1
+    assert all(item["price"] == 500 for item in circle.items[1:])
+    assert all(item["catalog_evidence"]["source_url"] == URL for item in circle.items[1:])
+    assert all(item["catalog_evidence"]["image_paths"] == [circle.item_images[2].path]
+               for item in circle.items[1:])
+    assert len(circle.item_images) == 3 and circle.item_images[0].path == "old.png"
+    assert all((tmp_path / image.path).is_file() for image in circle.item_images[1:])
+    assert f"品目 {confirmed_count + 1}" in circle.memo and URL in circle.memo
+    assert "fixture-unsafe-reason" not in circle.memo
+    assert circle._checked_tweet_ids == [7]
+    assert circle._catalog_recheck_tweet_ids == {123, 124}
+
+
+@pytest.mark.parametrize("change", [{"price": 42}, {"text_evidence": "fixture-unsupported"}, {"price_image_index": 2}])
+def test_auto_review_keeps_full_validation_for_other_items(change):
+    review = product(needs_review=True)
+    with pytest.raises(ValueError):
+        parse(result(review, product(name="fixture-other", **change)))
+
+
+def test_auto_review_keeps_event_validation_and_holds_duplicate():
+    uncertain = product(needs_review=True, price_text="500円/5000円")
+    raw = result(product(), uncertain, product(name="fixture-other"))
+    parsed = parse(raw)
+    assert [item["name"] for item in parsed["items"]] == ["fixture-other"]
+    assert len(parsed["review_notes"]) == 1
+    with pytest.raises(ValueError, match="別イベント"):
+        parse(dict(raw, event_match="mismatch"))
+
+
+def test_monitor_rejects_review_rows_before_publishing(tmp_path, monkeypatch):
+    raw = result(product(), product(name="fixture-review", needs_review=True), circle_match="match")
+    processor, _, _, _ = prepare_processor(tmp_path, monkeypatch, [raw] * 4)
+    circle = Circle(name="circle")
+    before = copy.deepcopy(circle.__dict__)
+    with pytest.raises(RuntimeError, match="確定できません"):
+        asyncio.run(catalog_post.process_event_monitor_post(
+            processor, circle, POST, MEDIA, "event", "2026-09-13", URL,
+            circle_name="circle", space="A1", account="example",
+        ))
+    assert circle.__dict__ == before and not list(tmp_path.iterdir())
+
+
+def test_saved_partial_auto_retry_uses_public_lookup_without_adopting_preview(tmp_path, monkeypatch):
+    preview = result(items=[], classification="preview", catalog_image_indices=[])
+    review = result(product(needs_review=True, review_reason="fixture-ambiguous"))
+    processor, requests, _, _ = prepare_processor(tmp_path, monkeypatch, [preview, review, result()])
+    calls = []
+
+    async def fetch(tweet_id, *, use_public, include_replies):
+        calls.append((use_public, include_replies))
+        return {"text": POST, "media_urls": MEDIA}
+
+    processor._fetch_tweet_detail = fetch
+    circle = Circle(name="circle", catalog_status="needs_recheck")
+    circle._retry_saved_catalog = True
+    assert not asyncio.run(processor.process_circle_from_post_url(circle, URL))
+    assert circle.catalog_status == "needs_recheck" and not circle.items
+    assert asyncio.run(processor.process_circle_from_post_url(circle, URL))
+    assert circle.catalog_status == "needs_recheck" and not circle.items
+    assert circle._catalog_recheck_tweet_ids == {123}
+    manual_item = {"name": "fixture-existing", "price": 750, "checked": 1}
+    circle.items.append(manual_item)
+    circle.item_images.append(ItemImage(path="manual.png", source="manual"))
+    assert asyncio.run(processor.process_circle_from_post_url(circle, URL))
+    assert circle.catalog_status == "confirmed" and len(circle.items) == 2
+    assert circle.items[0] == manual_item
+    assert any(image.path == "manual.png" for image in circle.item_images)
+    assert not circle._catalog_recheck_tweet_ids
+    assert len(requests) == 3 and calls == [(True, False)] * 3
+
+
 def test_text_only_post_uses_same_joint_route(tmp_path, monkeypatch):
     raw = result(product(source_image_indices=[], price_image_index=0, text_evidence=POST), catalog_image_indices=[])
     processor, requests, _, _ = prepare_processor(tmp_path, monkeypatch, [raw])
@@ -837,7 +932,7 @@ def test_manual_review_price_evidence_and_schema():
 
 @pytest.mark.parametrize("response, expected", [
     ('{"secret":"sk-SECRET",', 'stage=json_decode path=$ code=INVALID_JSON'),
-    (json.dumps(result(product(name='sk-SECRET', needs_review=True, review_reason='sk-SECRET'))),
+    (json.dumps(result(product(needs_review='sk-SECRET'))),
      'path=$.items[0].needs_review code=NEEDS_REVIEW'),
     (json.dumps(result(product(price_text='sk-SECRET'))),
      'path=$.items[0].price_text code=PRICE_AMOUNT_MISMATCH'),

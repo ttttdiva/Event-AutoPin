@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from ..models import ItemImage
 from ..utils.reprocess_deadline import ReprocessDeadlineExceeded
+from ..utils.reprocess_helpers import catalog_item_identity
 from ..utils.reprocess_trace import supports_keyword, trace_stage
 from ..utils.x_public_post import catalog_self_replies
 
@@ -35,22 +36,28 @@ def _snapshot(circle: Any) -> Dict[str, Any]:
 
 
 def _apply(processor: Any, circle: Any, state: Dict[str, Any], post_url: str) -> None:
-    if state.get("_partial_review"):
+    if state.get("_partial_review") or circle.catalog_status == "needs_recheck":
         # キャッシュには解析結果のみを入れ、各サークルの手編集値を適用時に守る。
-        known = {processor._catalog_item_key(item) for item in circle.items}
-        for item in copy.deepcopy(state["items"]):
-            key = processor._catalog_item_key(item)
+        known = {catalog_item_identity(item) for item in circle.items}
+        for item in copy.deepcopy(state.get("items") or []):
+            key = catalog_item_identity(item)
             if key not in known:
                 item["checked"] = 3
                 circle.items.append(item)
                 known.add(key)
         existing_paths = {image.path for image in circle.item_images}
-        for image in state["item_images"]:
+        for image in state.get("item_images") or []:
             if image.path not in existing_paths:
                 circle.item_images.append(copy.deepcopy(image))
                 existing_paths.add(image.path)
-        circle.catalog_status = "needs_recheck"
-        for note in state["review_notes"]:
+        if state.get("catalog_status") == "confirmed":
+            for field in ("catalog_status", "existing_only_status", "_detected_genre", "_product_types"):
+                setattr(circle, field, copy.deepcopy(state[field]))
+        elif state.get("absence_status"):
+            circle.absence_status = state["absence_status"]
+        else:
+            circle.catalog_status = "needs_recheck"
+        for note in state.get("review_notes", []):
             if note not in (circle.memo or ""):
                 circle.memo = (circle.memo + "\n" if circle.memo else "") + note
         if post_url and post_url not in (circle.memo or ""):
@@ -77,7 +84,7 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
                        image_loader: Any = None) -> Any:
     """全画像の取得・検証が成功するまでCircleを書き換えない。
 
-    戻り値はconfirmed/preview/absence。明示的な対象外はNone、取得・解析失敗は例外。
+    戻り値はconfirmed/needs_recheck/preview/absence。明示的な対象外はNone、取得・解析失敗は例外。
     途中の1枚だけで成功にしない。解析executorはCircleや永続ファイルに触れない。
     """
     from .twitter_post_processor import (
@@ -178,7 +185,7 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
                  "existing_only_status": "既刊のみ" if analysis["is_existing_only"] else None,
                  "_detected_genre": processor._infer_genre_from_items(items),
                  "_product_types": list(dict.fromkeys(item["type"] for item in items if item["type"]))}
-        if preserve_existing or (manual and analysis.get("review_notes")):
+        if preserve_existing or analysis.get("review_notes"):
             state = {"_partial_review": True, "items": items, "item_images": state["item_images"],
                      "review_notes": analysis.get("review_notes") or []}
         # 全応答を検証した後で画像を公開する。非採用画像と一時ファイルは自動破棄される。
@@ -209,7 +216,7 @@ async def process_post(processor: Any, circle: Any, post_text: str, media_urls: 
         if monitor_context is not None:
             return {"status": "accepted", "reason": "confirmed_match", "circle": circle,
                     "analysis": analysis, "created_images": created_images}
-        return status
+        return "needs_recheck" if state.get("_partial_review") else status
 
 
 async def process_event_monitor_post(processor: Any, circle: Any, post_text: str, media_urls: List[str],
@@ -231,16 +238,34 @@ async def process_event_monitor_post(processor: Any, circle: Any, post_text: str
                               image_loader=image_loader)
 
 
+def _hold_for_recheck(circle: Any, tweet_ids: set[int]) -> None:
+    if tweet_ids:
+        circle._catalog_recheck_tweet_ids = set(getattr(circle, "_catalog_recheck_tweet_ids", ())) | tweet_ids
+        circle._checked_tweet_ids = [
+            tweet_id for tweet_id in getattr(circle, "_checked_tweet_ids", ()) if tweet_id not in tweet_ids
+        ]
+
+
 async def process_candidates(processor: Any, circle: Any, candidates: List[Dict[str, Any]],
                              best: Dict[str, Any], event_name: str, event_date: Any) -> Any:
-    """投稿の本文と画像の対応を崩さず、予告より確定版を優先する。"""
+    """候補順に調べ、検証できた確定版や部分結果を優先する。"""
     fallback = None
     last_error = None
-    for tweet in [best] + [tweet for tweet in candidates if tweet is not best]:
-        staged = copy.copy(circle)
+    failed_ids = set()
+    ordered = [best] + [tweet for tweet in candidates if tweet is not best]
+
+    def candidate_id(tweet):
+        value = str(tweet.get("id") or processor._extract_tweet_id_from_url(tweet.get("url", "")) or "")
+        return int(value) if value.isdecimal() else None
+
+    for index, tweet in enumerate(ordered):
+        staged = copy.deepcopy(circle)
+        if staged.catalog_status == "needs_recheck":
+            staged.catalog_status = None
+        url = tweet.get("url", "")
         try:
             status = await process_post(processor, staged, tweet.get("text", ""), tweet.get("media", []) or [],
-                                        event_name, str(event_date or ""), tweet.get("url", ""))
+                                        event_name, str(event_date or ""), url)
         except ReprocessDeadlineExceeded:
             raise
         except Exception as exc:
@@ -253,13 +278,23 @@ async def process_candidates(processor: Any, circle: Any, candidates: List[Dict[
             }:
                 raise
             last_error = exc
+            tweet_id = candidate_id(tweet)
+            if tweet_id is not None:
+                failed_ids.add(tweet_id)
             logger.warning("候補投稿の同時解析に失敗しました。別候補を確認します: %s", type(exc).__name__)
             continue
+        if status == "needs_recheck":
+            _apply(processor, circle, staged._joint_partial_state, url)
+            # タイムラインの検索段が既読にした候補のうち、同時解析が残るものを再試行できるようにする。
+            pending_ids = {tweet_id for candidate in ordered[index:] if (tweet_id := candidate_id(candidate)) is not None}
+            _hold_for_recheck(circle, failed_ids | pending_ids)
+            return circle
         if status == "confirmed" and staged.items:
-            _apply(processor, circle, _snapshot(staged), tweet.get("url", ""))
+            _apply(processor, circle, _snapshot(staged), url)
+            _hold_for_recheck(circle, failed_ids)
             return circle
         if status and (fallback is None or status == "confirmed"):
-            fallback = (status, _snapshot(staged), tweet.get("url", ""))
+            fallback = (status, _snapshot(staged), url)
     # 取得・解析エラーを「商品なし」や「予告」の成功で隠さない。
     if last_error is not None:
         raise last_error
@@ -278,6 +313,9 @@ async def process_direct_post(processor: Any, circle: Any, tweet_id: str, post_u
 
     _check(deadline)
     processor._last_direct_post_outcome = None
+    # 自動再処理は保存済みURLでも、要確認品目を確定データへ入れない。
+    retry_saved_catalog = getattr(circle, "_retry_saved_catalog", False)
+    manual = manual and not retry_saved_catalog
     key = (tweet_id, event_name, str(getattr(processor.config, "event_date", "")),
            getattr(processor, "effective_additional_prompt", ""), manual)
     cache = getattr(processor, "_joint_post_cache", None)
@@ -285,12 +323,16 @@ async def process_direct_post(processor: Any, circle: Any, tweet_id: str, post_u
         cache = processor._joint_post_cache = {}
     if key in cache:
         _check(deadline)
-        _apply(processor, circle, cache[key], post_url)
+        state = cache[key]
+        _apply(processor, circle, state, post_url)
+        if state.get("_partial_review"):
+            _hold_for_recheck(circle, {int(tweet_id)})
         return True
     fetch = processor._fetch_tweet_detail
+    use_public = manual or retry_saved_catalog
     tweet = await _call_with_optional_deadline(
         fetch, tweet_id, deadline=deadline, run_id=run_id, trace=trace,
-        **({"use_public": manual, "include_replies": manual}
+        **({"use_public": use_public, "include_replies": manual}
            if supports_keyword(fetch, "include_replies") else {}),
     )
     _check(deadline)
@@ -300,12 +342,14 @@ async def process_direct_post(processor: Any, circle: Any, tweet_id: str, post_u
     staged = copy.copy(circle)
     staged.items = copy.deepcopy(circle.items)
     staged.item_images = copy.deepcopy(circle.item_images)
+    if staged.catalog_status == "needs_recheck":
+        staged.catalog_status = None
     partial_thread = tweet.get("replies_partial", False)
     status = await process_post(processor, staged, tweet.get("text", ""), tweet.get("media_urls", []) or [],
                                 event_name, post_url=post_url, deadline=deadline, run_id=run_id,
                                 trace=trace, manual=manual, preserve_existing=partial_thread)
     _check(deadline)
-    if status in {"confirmed", "preview"} and partial_thread:
+    if status in {"confirmed", "needs_recheck", "preview"} and partial_thread:
         partial_state = getattr(staged, "_joint_partial_state", None) or {
             "_partial_review": True, "items": [], "item_images": [], "review_notes": [],
         }
@@ -324,20 +368,25 @@ async def process_direct_post(processor: Any, circle: Any, tweet_id: str, post_u
             except Exception as exc:
                 logger.info("自己返信 %s の解析に失敗しました (%s)", reply["id"], type(exc).__name__)
                 continue
-            if reply_status == "confirmed":
+            if reply_status == "needs_recheck":
                 evidence = candidate._joint_partial_state
                 for field in ("items", "item_images", "review_notes"):
                     partial_state[field].extend(evidence[field])
         staged._joint_partial_state = partial_state
-        status = "confirmed"
-    if status is None:
+        status = "needs_recheck"
+    if status is None or (retry_saved_catalog and status == "preview"):
         processor._last_direct_post_outcome = "not_catalog"
         return False
     processor._last_direct_post_outcome = "adopted"
-    state = (getattr(staged, "_joint_partial_state", None) or _snapshot(staged) if status == "confirmed" else
+    state = (staged._joint_partial_state if status == "needs_recheck" else
+             _snapshot(staged) if status == "confirmed" else
              {"absence_status": "欠席"} if status == "absence" else {"catalog_status": "preview"})
     _check(deadline)
-    if not partial_thread:
+    if not partial_thread and (manual or status != "needs_recheck"):
         cache[key] = copy.deepcopy(state)
     _apply(processor, circle, state, post_url)
+    if status == "needs_recheck":
+        _hold_for_recheck(circle, {int(tweet_id)})
+    elif status == "confirmed" and hasattr(circle, "_catalog_recheck_tweet_ids"):
+        circle._catalog_recheck_tweet_ids.discard(int(tweet_id))
     return True

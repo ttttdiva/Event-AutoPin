@@ -108,7 +108,7 @@ def _twitter_target_identity_sha256(circle: Circle) -> str:
 
 def _safe_catalog_status(circle: Circle) -> str:
     status = str(getattr(circle, "catalog_status", "") or "").strip().lower()
-    if status in {"confirmed", "preview", "no_extractable_items"}:
+    if status in {"confirmed", "preview", "no_extractable_items", "needs_recheck"}:
         return status
     if getattr(circle, "absence_status", None):
         return "absence"

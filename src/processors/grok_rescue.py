@@ -240,7 +240,7 @@ async def _apply_finding(processor, circles_with_twitter, results, index, handle
     if processed and circle.catalog_status:
         entry["outcome"] = "adopted"
         entry["analysis_model"] = _analysis_model(processor, circle)
-        if finding.post_id:
+        if finding.post_id and circle.catalog_status != "needs_recheck":
             ids = set(getattr(circle, "_checked_tweet_ids", None) or [])
             ids.add(int(finding.post_id))
             circle._checked_tweet_ids = sorted(ids)
@@ -308,7 +308,7 @@ def _mark_rescued(processor, circle, circles_with_twitter, target_outcomes, inde
         status = str(getattr(circle, "catalog_status", "") or "none")
         outcome.update(
             processing_status="processed", fetch_outcome="catalog_found",
-            catalog_status=status if status in {"confirmed", "preview", "no_extractable_items"} else "none",
+            catalog_status=status if status in {"confirmed", "preview", "no_extractable_items", "needs_recheck"} else "none",
             item_count=len(getattr(circle, "items", None) or []),
             item_image_count=len(getattr(circle, "item_images", None) or []),
         )
