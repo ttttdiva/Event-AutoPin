@@ -90,7 +90,7 @@ export const DEFAULT_PRIMARY_MODEL = "gpt-5.6-sol";
 export const DEFAULT_FALLBACK_MODEL = "gpt-5-mini";
 export const DEFAULT_VISION_MODEL = "gemini-3-flash-preview";
 export const DEFAULT_SITE_PARSING_MODEL = "gpt-5.6-sol";
-export const DEFAULT_GROK_SEARCH_MODEL = "grok-2-latest";
+export const DEFAULT_GROK_SEARCH_MODEL = "grok-4.3";
 export const DEFAULT_REASONING_EFFORT = "medium";
 
 export type ReasoningEffort =
@@ -313,7 +313,7 @@ export function getSiteParsingModelSelection(): Promise<SavedModelSelection> {
   return getSavedModelSelection(SITE_PARSING_MODEL_DEFINITION);
 }
 
-/** Grok検索は xAI 固定。旧バージョンの暗黙 grok-2-latest も保存値として扱う。 */
+/** Grok検索は xAI 固定。未設定時は検索対応モデル、明示設定は維持する。 */
 export async function getGrokSearchModelSelection(): Promise<SavedModelSelection> {
   const stored = await getSetting(GROK_SEARCH_MODEL_KEY);
   return {

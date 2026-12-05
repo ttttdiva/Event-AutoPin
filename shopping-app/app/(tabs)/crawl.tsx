@@ -82,7 +82,7 @@ export default function CrawlScreen() {
       const twitterLines = twitter
         ? [
             "",
-            `Xクロール: 成功 ${twitter.successCount}件 / 未検出 ${twitter.notFoundCount}件 / 失敗 ${twitter.errorCount}件 / スキップ ${twitter.skippedCount}件`,
+            `Xクロール: 成功 ${twitter.successCount}件 / 欠席 ${twitter.absenceCount}件 / 予告 ${twitter.previewCount}件 / 未検出 ${twitter.notFoundCount}件 / 失敗 ${twitter.errorCount}件 / スキップ ${twitter.skippedCount}件`,
             twitter.invalidUrlCount ? `不正なX URLを除外: ${twitter.invalidUrlCount}件` : "",
             ...twitter.details
               .filter((detail) => detail.status === "error" || detail.status === "skipped")

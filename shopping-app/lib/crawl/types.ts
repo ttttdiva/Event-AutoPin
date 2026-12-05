@@ -66,13 +66,15 @@ export interface CrawlProgress {
 
 export interface TwitterProcessingDetail {
   circleName: string;
-  status: "success" | "not_found" | "skipped" | "error";
+  status: "success" | "absence" | "preview" | "not_found" | "skipped" | "error";
   reason?: string;
 }
 
 export interface TwitterProcessingSummary {
   targetCount: number;
   successCount: number;
+  absenceCount: number;
+  previewCount: number;
   notFoundCount: number;
   skippedCount: number;
   errorCount: number;

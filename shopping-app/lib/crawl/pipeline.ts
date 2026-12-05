@@ -217,6 +217,8 @@ export async function crawlCommit(
       ? {
           targetCount: total,
           successCount: 0,
+          absenceCount: 0,
+          previewCount: 0,
           notFoundCount: 0,
           skippedCount: 0,
           errorCount: 0,
@@ -320,8 +322,9 @@ export async function crawlCommit(
           c.name,
           normalizedTwitterUrl,
           c.source_event_name ?? preview.event.name,
+          preview.event.date,
         );
-        let finalStatus: "success" | "not_found" | "skipped" | "error" =
+        let finalStatus: "success" | "absence" | "preview" | "not_found" | "skipped" | "error" =
           outcome.status;
         let finalReason =
           outcome.status === "error" || outcome.status === "skipped"
@@ -330,76 +333,90 @@ export async function crawlCommit(
         if (outcome.status === "success") {
           const osh = outcome.data;
           try {
-          const catalogStatus =
-            osh.items?.length || osh.imageUrls?.length
-              ? "confirmed"
-              : osh.tweetUrl
-                ? "no_extractable_items"
-                : null;
-          const memoLines = [osh.tweetUrl].filter(Boolean).join("\n");
-          if (catalogStatus || memoLines) {
-            await db.runAsync(
-              "UPDATE circles SET catalog_status = COALESCE(?, catalog_status), memo = CASE WHEN ? != '' THEN ? ELSE memo END WHERE id = ?",
-              catalogStatus,
-              memoLines,
-              memoLines,
-              circleId,
-            );
-          }
-          for (const item of osh.items ?? []) {
-            if (!item?.name) continue;
-            await db.runAsync(
-              "INSERT INTO items (circle_id, name, price, type, description, purchase_status, name_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
-              circleId,
-              String(item.name),
-              typeof item.price === "number" ? item.price : null,
-              item.type ?? null,
-              null,
-              3,
-              normalizePurchaseLookupKey(item.name),
-            );
-          }
-          // おしながき画像
-          if (osh.imageUrls?.length) {
-            const itemsDir = `${imgDir}items/`;
-            const itemsDirInfo = await FileSystem.getInfoAsync(itemsDir);
-            if (!itemsDirInfo.exists) {
-              await FileSystem.makeDirectoryAsync(itemsDir, {
-                intermediates: true,
-              });
-            }
-            let firstCatalogImageFilename: string | null = null;
-            for (let j = 0; j < osh.imageUrls.length; j++) {
-              const u = osh.imageUrls[j];
-              const ext = guessExt(u);
-              const fn = `item_${circleId}_${j + 1}.${ext === "jpg" ? "jpg" : ext}`;
-              const dl = await downloadImage(u, itemsDir, fn, {
-                maxWidth: 1200,
-              });
-              if (dl) {
-                firstCatalogImageFilename ??= dl.localPath;
+            if (osh.classification === "absence") {
+              await db.runAsync(
+                "UPDATE circles SET absence_status = ?, memo = CASE WHEN memo IS NULL OR memo = '' THEN ? WHEN instr(memo, ?) > 0 THEN memo ELSE memo || char(10) || ? END WHERE id = ?",
+                "欠席", osh.tweetUrl, osh.tweetUrl, osh.tweetUrl, circleId,
+              );
+              finalStatus = "absence";
+            } else if (osh.classification === "preview") {
+              await db.runAsync(
+                "UPDATE circles SET catalog_status = ?, memo = CASE WHEN memo IS NULL OR memo = '' THEN ? WHEN instr(memo, ?) > 0 THEN memo ELSE memo || char(10) || ? END WHERE id = ?",
+                "preview", osh.tweetUrl, osh.tweetUrl, osh.tweetUrl, circleId,
+              );
+              finalStatus = "preview";
+            } else {
+              const catalogStatus =
+                osh.items?.length || osh.imageUrls?.length
+                  ? "confirmed"
+                  : osh.tweetUrl
+                    ? "no_extractable_items"
+                    : null;
+              const memoLines = [osh.tweetUrl].filter(Boolean).join("\n");
+              if (catalogStatus || memoLines) {
                 await db.runAsync(
-                  "INSERT INTO item_images (circle_id, filename, source) VALUES (?, ?, ?)",
+                  "UPDATE circles SET catalog_status = COALESCE(?, catalog_status), memo = CASE WHEN ? != '' THEN ? ELSE memo END WHERE id = ?",
+                  catalogStatus,
+                  memoLines,
+                  memoLines,
                   circleId,
-                  dl.localPath,
-                  "x_grok",
                 );
               }
+              for (const item of osh.items ?? []) {
+                if (!item?.name) continue;
+                await db.runAsync(
+                  "INSERT INTO items (circle_id, name, price, type, description, purchase_status, name_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                  circleId,
+                  String(item.name),
+                  typeof item.price === "number" ? item.price : null,
+                  item.type ?? null,
+                  null,
+                  3,
+                  normalizePurchaseLookupKey(item.name),
+                );
+              }
+              // おしながき画像
+              if (osh.imageUrls?.length) {
+                const itemsDir = `${imgDir}items/`;
+                const itemsDirInfo = await FileSystem.getInfoAsync(itemsDir);
+                if (!itemsDirInfo.exists) {
+                  await FileSystem.makeDirectoryAsync(itemsDir, {
+                    intermediates: true,
+                  });
+                }
+                let firstCatalogImageFilename: string | null = null;
+                for (let j = 0; j < osh.imageUrls.length; j++) {
+                  const u = osh.imageUrls[j];
+                  const ext = guessExt(u);
+                  const fn = `item_${circleId}_${j + 1}.${ext === "jpg" ? "jpg" : ext}`;
+                  const dl = await downloadImage(u, itemsDir, fn, {
+                    maxWidth: 1200,
+                  });
+                  if (dl) {
+                    firstCatalogImageFilename ??= dl.localPath;
+                    await db.runAsync(
+                      "INSERT INTO item_images (circle_id, filename, source) VALUES (?, ?, ?)",
+                      circleId,
+                      dl.localPath,
+                      "x_grok",
+                    );
+                  }
+                }
+                if (!cutFilename && firstCatalogImageFilename) {
+                  cutFilename = firstCatalogImageFilename;
+                  await db.runAsync(
+                    "UPDATE circles SET circle_cut_filename = ? WHERE id = ?",
+                    cutFilename,
+                    circleId,
+                  );
+                  await registerDefaultCutFromImage(
+                    c.name,
+                    c.penname ?? "",
+                    firstCatalogImageFilename,
+                  );
+                }
+              }
             }
-            if (!cutFilename && firstCatalogImageFilename) {
-              cutFilename = firstCatalogImageFilename;
-              await db.runAsync(
-                "UPDATE circles SET circle_cut_filename = ? WHERE id = ?",
-                cutFilename,
-                circleId,
-              );
-              await registerDefaultCutFromImage(
-                c.name,
-                c.penname ?? "",
-                firstCatalogImageFilename,
-              );
-            }
-          }
           } catch (error) {
             finalStatus = "error";
             const reason = error instanceof Error ? error.message : String(error);
@@ -409,6 +426,8 @@ export async function crawlCommit(
         }
         if (twitterSummary) {
           if (finalStatus === "success") twitterSummary.successCount++;
+          else if (finalStatus === "absence") twitterSummary.absenceCount++;
+          else if (finalStatus === "preview") twitterSummary.previewCount++;
           else if (finalStatus === "not_found") twitterSummary.notFoundCount++;
           else if (finalStatus === "skipped") twitterSummary.skippedCount++;
           else twitterSummary.errorCount++;
@@ -435,7 +454,7 @@ export async function crawlCommit(
       );
     }
     const doneMessage = twitterSummary
-      ? `完了（X: 成功${twitterSummary.successCount}・未検出${twitterSummary.notFoundCount}・失敗${twitterSummary.errorCount}・スキップ${twitterSummary.skippedCount}）`
+      ? `完了（X: 成功${twitterSummary.successCount}・欠席${twitterSummary.absenceCount}・予告${twitterSummary.previewCount}・未検出${twitterSummary.notFoundCount}・失敗${twitterSummary.errorCount}・スキップ${twitterSummary.skippedCount}）`
       : "完了";
     try {
       await saveApprovedTableSchemas(preview);
