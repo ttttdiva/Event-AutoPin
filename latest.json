@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.50",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.50/EventAutoPin.exe",
-    "notes": "クロール実行タブの対象イベント名と会場名のラベルを省略",
+    "version": "0.1.51",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.51/EventAutoPin.exe",
+    "notes": "Cookieフォルダの自動確認、イベント保存先の配置、AIモデル詳細設定とプルダウンの表示を改善",
     "date": "2026-12-05"
   },
   "mobile": {
