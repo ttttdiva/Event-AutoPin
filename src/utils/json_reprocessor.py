@@ -58,7 +58,7 @@ class JSONReprocessor:
 
         for idx, circle in enumerate(circles):
             name = circle.get('name', '')
-            if not name:
+            if not name or circle.get('absence_status'):
                 continue
 
             # memo URLだけでは完了扱いにしない。アイテム本体が必要。
@@ -182,6 +182,9 @@ class JSONReprocessor:
 
                 if update.get('existing_only_status'):
                     circle['existing_only_status'] = update['existing_only_status']
+
+                if update.get('absence_status'):
+                    circle['absence_status'] = update['absence_status']
 
                 if update.get('catalog_type'):
                     # tagsに追加

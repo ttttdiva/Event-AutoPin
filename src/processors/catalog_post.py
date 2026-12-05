@@ -302,6 +302,8 @@ async def process_candidates(processor: Any, circle: Any, candidates: List[Dict[
         status, state, url = fallback
         if status == "preview":
             state = {"catalog_status": "preview"}
+        elif status == "absence":
+            state = {"absence_status": "欠席"}
         _apply(processor, circle, state, url)
     return circle
 

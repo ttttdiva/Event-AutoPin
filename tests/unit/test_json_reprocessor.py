@@ -231,3 +231,23 @@ def test_metric_update_requires_same_known_account(tmp_path):
         assert "follower_count" not in data["circles"][0]
         assert data["circles"][0]["items"][0]["purchase_status"] == 1
         assert data["circles"][0]["catalog_status"] == "complete"
+
+
+def test_absence_reprocess_persists_and_excludes_absent_circle(tmp_path: Path):
+    reprocessor = JSONReprocessor(tmp_path / "event.json")
+    circle = {"name": "fixture", "twitter_url": "https://x.com/fixture",
+              "absence_status": None, "catalog_status": "preview", "items": [],
+              "memo": "existing note"}
+    data = {"circles": [circle]}
+    assert len(reprocessor.extract_circles_without_catalog(data)) == 1
+    reprocessor.update_catalog_links(data, [{
+        "circle_index": 0, "absence_status": "欠席",
+        "catalog_memo_lines": ["https://x.com/fixture/status/123"],
+    }])
+    reprocessor.save_updated_json(data)
+    saved = reprocessor.load_existing_json()
+    assert saved["circles"][0]["absence_status"] == "欠席"
+    assert saved["circles"][0]["memo"] == "existing note\nhttps://x.com/fixture/status/123"
+    assert reprocessor.extract_circles_without_catalog(saved) == []
+    reprocessor.update_catalog_links(saved, [{"circle_index": 0, "absence_status": None}])
+    assert saved["circles"][0]["absence_status"] == "欠席"

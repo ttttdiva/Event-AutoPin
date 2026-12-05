@@ -1471,6 +1471,9 @@ class TwitterPostProcessor:
 
         if result.get("is_absence"):
             circle.absence_status = "欠席"
+            url = result.get("tweet_url")
+            if url and url not in (circle.memo or ""):
+                circle.memo = (circle.memo + "\n" if circle.memo else "") + url
             logger.info(f"Grok: 欠席 - {circle.name} (reason: {result.get('reason', '')})")
             return circle
 
@@ -1565,6 +1568,10 @@ class TwitterPostProcessor:
 
             if event_related_absence:
                 circle.absence_status = '欠席'
+                for tweet in absence_tweets:
+                    url = tweet.get("url")
+                    if event_name.lower() in tweet["text"].lower() and url and url not in (circle.memo or ""):
+                        circle.memo = (circle.memo + "\n" if circle.memo else "") + url
                 logger.info(f"Circle {circle.name} marked as absent (event-related)")
                 return circle
 

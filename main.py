@@ -1697,7 +1697,7 @@ class CircleListGenerator:
                     checked_ids.add(tweet_id)
                     circle._checked_tweet_ids = sorted(checked_ids)
 
-                if processed is True and (circle.items or circle.item_images or circle.catalog_status or circle.existing_only_status):
+                if processed is True and (circle.items or circle.item_images or circle.catalog_status or circle.existing_only_status or circle.absence_status):
                     circle._twitter_processing_succeeded = True
                     if on_circle_complete is not None:
                         callback_result = on_circle_complete(circle)
@@ -1902,7 +1902,7 @@ class CircleListGenerator:
             )
             if item_types:
                 catalog_type = "、".join(item_types)
-        if not catalog_type and (catalog_url or catalog_image):
+        if not catalog_type and (catalog_url or catalog_image) and not circle.absence_status:
             catalog_type = "おしながき"
 
         if not (
@@ -1911,6 +1911,7 @@ class CircleListGenerator:
             or circle.items
             or catalog_status
             or circle.existing_only_status
+            or circle.absence_status
             or getattr(circle, "follower_count", None) is not None
         ):
             return None
@@ -1923,7 +1924,7 @@ class CircleListGenerator:
             "follower_source": getattr(circle, "follower_source", None),
             "catalog_url": catalog_url,
             "catalog_image": catalog_image,
-            "catalog_memo_lines": circle.memo.splitlines() if catalog_status == "needs_recheck" else [],
+            "catalog_memo_lines": circle.memo.splitlines() if catalog_status == "needs_recheck" or circle.absence_status else [],
             "catalog_images": [
                 {"path": image.path, "source": getattr(image, "source", "twitter")}
                 for image in circle.item_images
@@ -1932,6 +1933,7 @@ class CircleListGenerator:
             "items": list(circle.items),
             "catalog_status": catalog_status,
             "existing_only_status": circle.existing_only_status,
+            "absence_status": circle.absence_status,
         }
 
     def _normalize_checked_tweet_ids(self, raw_ids, circle_name: str) -> List[int]:
