@@ -2033,9 +2033,10 @@ html.dark {
 #tab-crawl td, #tab-crawl tbody th { padding: 9px 7px; border-top: 1px solid color-mix(in srgb, var(--crawl-border) 55%, transparent); text-align: left; font-weight: 400; }
 .crawl-source-table { table-layout: fixed; }
 .crawl-source-table th:first-child { width: 30px; }
-.crawl-source-table th:nth-child(2) { width: 22%; }
-.crawl-source-table th:nth-child(3) { width: 29%; }
-.crawl-source-table th:last-child { width: 76px; }
+.crawl-source-table th:nth-child(2) { width: 16%; }
+.crawl-source-table th:nth-child(3) { width: 34%; }
+.crawl-source-table th:nth-child(4) { width: 29%; }
+.crawl-source-table th:last-child { width: 38px; }
 .crawl-source-table td { overflow-wrap: anywhere; }
 .crawl-source-table td a { color: inherit; text-decoration: none; }
 .crawl-source-table td:last-child { white-space: nowrap; }
@@ -2247,7 +2248,6 @@ html.dark {
   box-shadow: inset 0 1px 0 #ffffff08;
 }
 #tab-crawl .crawl-source-table td:last-child { padding: 5px; }
-#tab-crawl .crawl-source-table [data-crawl-source-edit],
 #tab-crawl .crawl-source-table [data-crawl-source-delete] {
   width: 28px;
   min-width: 28px;
@@ -2255,7 +2255,6 @@ html.dark {
   padding: 4px;
   margin: 0 2px;
 }
-#tab-crawl .crawl-source-table [data-crawl-source-edit] svg,
 #tab-crawl .crawl-source-table [data-crawl-source-delete] svg {
   width: 18px;
   height: 18px;
@@ -2457,10 +2456,33 @@ html.dark {
   }
 }
 
-/* 一覧は1行で概要を示し、全文はソース編集で確認する。 */
+/* ソースの項目は一覧上で直接編集する。 */
 #tab-crawl .crawl-source-table td:nth-child(n + 2):nth-child(-n + 5) {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  overflow-wrap: normal;
+  padding: 5px 4px;
+  vertical-align: top;
 }
+#tab-crawl .crawl-source-table .crawl-source-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+}
+#tab-crawl .crawl-source-table textarea.crawl-source-input {
+  resize: vertical;
+  min-height: 30px;
+  line-height: 18px;
+  overflow: auto;
+}
+#tab-crawl .crawl-source-table .crawl-source-input[aria-invalid="true"] {
+  border-color: #d56c70;
+  outline-color: #d56c70;
+}
+#tab-crawl .crawl-source-input-error {
+  margin: 6px 2px 0;
+  color: #b9363e;
+  font-size: 12px;
+}
+.dark #tab-crawl .crawl-source-input-error { color: #ffa3a8; }
+#tab-crawl .crawl-source-input-error[hidden] { display: none; }

@@ -132,7 +132,6 @@ import {
   DEFAULT_CRAWL_SETTINGS,
   normalizeCrawlSettings,
   normalizeCrawlSources,
-  normalizedSource,
   parseUrlList,
   promptForSource,
   serializePromptSections,
@@ -5923,6 +5922,8 @@ function tableWindowForScroll(
 }
 
 function renderCircleEditor() {
+  const totalCount = document.getElementById("circleEditTotalCount");
+  if (totalCount) totalCount.textContent = "(" + (eventJsonData?.circles?.length ?? 0) + ")";
   if (!tableState.headers.length) {
     circleEditorEl.innerHTML = "<p class='small'>データ未読込です。</p>";
     return;
@@ -8312,7 +8313,8 @@ type EventSourcePayload = {
 
 let crawlSources: CrawlSource[] = [];
 let crawlCommonPrompt = "";
-let crawlSourceEditingIndex: number | null = null;
+type CrawlSourceDraft = { name: string; url: string; maps: string; prompt: string };
+const crawlSourceDrafts = new Map<CrawlSource, CrawlSourceDraft>();
 let crawlSourcesHydratedForOwner = "";
 let projectCrawlSettings: CrawlSettings = { ...DEFAULT_CRAWL_SETTINGS };
 let eventDialogDraft: { name: string; date: string; venue: string } | null = null;
@@ -8517,6 +8519,92 @@ function applyCrawlSettingsToControls(value: unknown): CrawlSettings {
   return settings;
 }
 
+function crawlSourceDraft(source: CrawlSource): CrawlSourceDraft {
+  return crawlSourceDrafts.get(source) ?? {
+    name: source.name,
+    url: source.url,
+    maps: source.map_urls.join("\n"),
+    prompt: source.catalog_additional_prompt,
+  };
+}
+
+function isCrawlSourceHttpUrl(value: string): boolean {
+  if (!/^https?:\/\//i.test(value) || /[\s,]/.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+function crawlSourceMapEntries(raw: string): string[] {
+  return Array.from(new Set(raw.trim().split(/[\s,]+/).filter(Boolean)));
+}
+
+function crawlSourceRowErrors(index: number, draft: CrawlSourceDraft, urls: readonly string[]): Partial<Record<keyof CrawlSourceDraft, string>> {
+  const errors: Partial<Record<keyof CrawlSourceDraft, string>> = {};
+  const url = draft.url.trim();
+  if (!isCrawlSourceHttpUrl(url)) errors.url = "URLはhttp(s)形式で指定してください";
+  else if (urls.some((entry, otherIndex) => otherIndex !== index && entry === url)) errors.url = "同じURLのソースは重複登録できません";
+  if (crawlSourceMapEntries(draft.maps).some((entry) => !isCrawlSourceHttpUrl(entry))) {
+    errors.maps = "マップURLはhttp(s)形式で指定してください";
+  }
+  return errors;
+}
+
+function crawlSourceInputErrors(): string[] {
+  const drafts = crawlSources.map(crawlSourceDraft);
+  const urls = drafts.map((draft) => draft.url.trim());
+  const messages: string[] = [];
+  const rows = document.getElementById("crawlSourceRows");
+  drafts.forEach((draft, index) => {
+    const errors = crawlSourceRowErrors(index, draft, urls);
+    for (const field of ["name", "url", "maps", "prompt"] as const) {
+      const input = rows?.querySelector<HTMLElement>('[data-source-index="' + index + '"] [data-crawl-source-field="' + field + '"]');
+      const message = errors[field];
+      if (message) {
+        input?.setAttribute("aria-invalid", "true");
+        if (input) input.title = message;
+        messages.push("ソース" + (index + 1) + ": " + message);
+      } else if (input) {
+        input.removeAttribute("aria-invalid");
+        input.title = draft[field];
+      }
+    }
+  });
+  const error = document.getElementById("crawlSourceInputError");
+  if (error) {
+    error.hidden = messages.length === 0;
+    error.textContent = messages.length ? "未保存の入力があります：" + messages.join(" / ") : "";
+  }
+  return messages;
+}
+
+/** 入力中の不正値は画面に残すが、保存済み設定や実行payloadには混ぜない。 */
+function commitCrawlSourceDrafts(): boolean {
+  if (crawlSourceInputErrors().length) return false;
+  let changed = false;
+  crawlSources.forEach((source, index) => {
+    const draft = crawlSourceDraft(source);
+    const next: CrawlSource = {
+      name: draft.name.trim() || "ソース" + (index + 1),
+      url: draft.url.trim(),
+      map_urls: crawlSourceMapEntries(draft.maps),
+      catalog_additional_prompt: draft.prompt.trim(),
+    };
+    if (JSON.stringify(source) !== JSON.stringify(next)) {
+      Object.assign(source, next);
+      changed = true;
+    }
+  });
+  if (changed) {
+    syncCrawlSourceFields();
+    scheduleCrawlMetaSave();
+  }
+  return true;
+}
+
 function renderCrawlSourceRows(): void {
   const rows = document.getElementById("crawlSourceRows");
   if (!rows) return;
@@ -8524,34 +8612,51 @@ function renderCrawlSourceRows(): void {
   crawlSources.forEach((source, index) => {
     const row = document.createElement("tr");
     row.dataset.sourceIndex = String(index);
-    const prompt = source.catalog_additional_prompt.trim();
-    const mapText = source.map_urls.join("\n") || "—";
-    const editIcon = '<svg class="crawl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 9.5-9.5 4 4L8 20H4v-4Z"/><path d="m14 6 2-2 4 4-2 2"/></svg>';
+    const draft = crawlSourceDraft(source);
     const deleteIcon = '<svg class="crawl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5"/></svg>';
-    row.innerHTML = `
-      <td>${index + 1}</td>
-      <td>${escapeHtml(source.name)}</td>
-      <td title="${escapeHtml(source.url)}">${escapeHtml(source.url)}</td>
-      <td title="${escapeHtml(mapText)}">${escapeHtml(mapText)}</td>
-      <td title="${escapeHtml(prompt || "—")}">${escapeHtml(prompt || "—")}</td>
-      <td><button type="button" class="crawl-icon-button" data-crawl-source-edit="${index}" aria-label="編集" title="編集">${editIcon}</button>
-        <button type="button" class="crawl-icon-button" data-crawl-source-delete="${index}" aria-label="削除" title="削除">${deleteIcon}</button></td>`;
-    rows.appendChild(row);
-  });
-  rows.querySelectorAll<HTMLButtonElement>("[data-crawl-source-edit]").forEach((button) => {
-    button.addEventListener("click", () => openCrawlSourceDialog(Number(button.dataset.crawlSourceEdit)));
-  });
-  rows.querySelectorAll<HTMLButtonElement>("[data-crawl-source-delete]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const index = Number(button.dataset.crawlSourceDelete);
-      if (!Number.isInteger(index) || !crawlSources[index]) return;
-      crawlSources = crawlSources.filter((_, sourceIndex) => sourceIndex !== index);
+    row.insertCell().textContent = String(index + 1);
+    for (const [field, label, multiline] of [
+      ["name", "ソース名", false],
+      ["url", "URL", false],
+      ["maps", "マップURL", true],
+      ["prompt", "追加プロンプト", true],
+    ] as const) {
+      const cell = row.insertCell();
+      const input = document.createElement(multiline ? "textarea" : "input");
+      input.className = "crawl-source-input";
+      input.dataset.crawlSourceField = field;
+      input.setAttribute("aria-label", "ソース" + (index + 1) + " " + label);
+      input.setAttribute("spellcheck", "false");
+      if (input instanceof HTMLTextAreaElement) input.rows = 1;
+      else input.type = field === "url" ? "url" : "text";
+      input.placeholder = field === "url" ? "https://…" :
+        field === "maps" ? "https://…（複数行可）" : field === "prompt" ? "追加プロンプト" : "ソース" + (index + 1);
+      input.value = draft[field];
+      const onEdit = () => {
+        if (isOperationBusy(operationState) || !crawlSources.includes(source)) return;
+        crawlSourceDrafts.set(source, { ...crawlSourceDraft(source), [field]: input.value });
+        commitCrawlSourceDrafts();
+        updateCrawlSettingsStatus();
+      };
+      input.addEventListener("input", onEdit);
+      input.addEventListener("change", onEdit);
+      cell.appendChild(input);
+    }
+    const actions = row.insertCell();
+    actions.innerHTML = '<button type="button" class="crawl-icon-button" data-crawl-source-delete="' + index + '" aria-label="削除" title="削除">' + deleteIcon + '</button>';
+    actions.querySelector("button")?.addEventListener("click", () => {
+      if (isOperationBusy(operationState) || !crawlSources.includes(source)) return;
+      crawlSourceDrafts.delete(source);
+      crawlSources = crawlSources.filter((entry) => entry !== source);
       syncCrawlSourceFields();
       renderCrawlSourceRows();
+      commitCrawlSourceDrafts();
       scheduleCrawlMetaSave();
       updateCrawlSettingsStatus();
     });
+    rows.appendChild(row);
   });
+  crawlSourceInputErrors();
 }
 
 function syncCrawlSourceFields(): void {
@@ -8617,6 +8722,7 @@ function hydrateCrawlEditor(meta: EventMeta, loadedEvent: Record<string, unknown
       })(),
     }));
   }
+  crawlSourceDrafts.clear();
   crawlSources = nextSources;
   crawlCommonPrompt = parsedPrompts.common;
   crawlSourcesHydratedForOwner = owner;
@@ -8632,6 +8738,7 @@ function ensureCrawlSourcesFromForm(): CrawlSource[] {
     const mapRaw = controlValue("mapUrl");
     const mapConfig = parseEventMapConfig(mapRaw, urls);
     const prompt = splitPromptSections(controlValue("additionalPrompt"), urls);
+    crawlSourceDrafts.clear();
     crawlSources = urls.map((url, index) => ({
       name: `ソース${index + 1}`,
       url,
@@ -8782,6 +8889,7 @@ function updateCrawlSettingsStatus(message?: string): void {
   const result = validateCrawlRequest({
     settings,
     sources: ensureCrawlSourcesFromForm(),
+    modelErrors: crawlSourceInputErrors(),
     eventDate: controlValue("eventDate"),
     activeEventSelected: Boolean(activeEventSlug),
     authErrors: [
@@ -8853,17 +8961,15 @@ function clearCrawlDialogError(dialogId: string): void {
   document.getElementById(dialogId)?.querySelector<HTMLElement>("[data-crawl-dialog-error]")?.remove();
 }
 
-function openCrawlSourceDialog(index: number | null = null): void {
-  const source = index !== null && crawlSources[index] ? crawlSources[index] : null;
-  crawlSourceEditingIndex = source ? index : null;
-  const set = (id: string, value: string) => {
+function openCrawlSourceDialog(): void {
+  if (crawlSourceInputErrors().length) {
+    updateCrawlSettingsStatus("ソースの未保存の入力を修正してください");
+    return;
+  }
+  for (const id of ["crawlSourceName", "crawlSourceUrl", "crawlSourceMaps", "crawlSourcePrompt"]) {
     const element = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null;
-    if (element) element.value = value;
-  };
-  set("crawlSourceName", source?.name || "");
-  set("crawlSourceUrl", source?.url || "");
-  set("crawlSourceMaps", source?.map_urls.join("\n") || "");
-  set("crawlSourcePrompt", source?.catalog_additional_prompt || "");
+    if (element) element.value = "";
+  }
   clearCrawlDialogError("crawlSourceDialog");
   openNativeDialog("crawlSourceDialog");
 }
@@ -8923,27 +9029,27 @@ function initCrawlEditorUi(): void {
   });
   document.getElementById("crawlAddSourceBtn")?.addEventListener("click", () => openCrawlSourceDialog());
   document.getElementById("crawlSourceSaveBtn")?.addEventListener("click", () => {
-    const url = controlValue("crawlSourceUrl");
-    const source = normalizedSource({
+    const draft = {
       name: controlValue("crawlSourceName"),
-      url,
-      map_urls: parseUrlList(controlValue("crawlSourceMaps")),
-      catalog_additional_prompt: controlValue("crawlSourcePrompt"),
-    }, (crawlSourceEditingIndex ?? crawlSources.length));
-    if (!source.url || !/^https?:\/\//i.test(source.url)) {
-      setCrawlDialogError("crawlSourceDialog", "ソースURLはhttp(s)形式で指定してください", "crawlSourceUrl");
-      resultEl.textContent = "ソースURLはhttp(s)形式で指定してください";
+      url: controlValue("crawlSourceUrl"),
+      maps: controlValue("crawlSourceMaps"),
+      prompt: controlValue("crawlSourcePrompt"),
+    };
+    const errors = crawlSourceRowErrors(crawlSources.length, draft, crawlSources.map((source) => source.url));
+    const message = errors.url || errors.maps;
+    if (message) {
+      setCrawlDialogError("crawlSourceDialog", message, errors.url ? "crawlSourceUrl" : "crawlSourceMaps");
+      resultEl.textContent = message;
       return;
     }
-    if (crawlSources.some((entry, index) => entry.url === source.url && index !== crawlSourceEditingIndex)) {
-      setCrawlDialogError("crawlSourceDialog", "同じURLのソースは重複登録できません", "crawlSourceUrl");
-      resultEl.textContent = "同じURLのソースは重複登録できません";
-      return;
-    }
+    const source: CrawlSource = {
+      name: draft.name || "ソース" + (crawlSources.length + 1),
+      url: draft.url,
+      map_urls: crawlSourceMapEntries(draft.maps),
+      catalog_additional_prompt: draft.prompt,
+    };
     clearCrawlDialogError("crawlSourceDialog");
-    if (crawlSourceEditingIndex === null) crawlSources = [...crawlSources, source];
-    else crawlSources = crawlSources.map((entry, index) => index === crawlSourceEditingIndex ? source : entry);
-    crawlSourceEditingIndex = null;
+    crawlSources = [...crawlSources, source];
     syncCrawlSourceFields();
     renderCrawlSourceRows();
     closeNativeDialog("crawlSourceDialog");
@@ -9361,6 +9467,7 @@ function isValidEventDate(value: unknown): value is string {
   const validation = validateCrawlRequest({
     settings: crawlSettings,
     sources: formSources,
+    modelErrors: crawlSourceInputErrors(),
     eventDate: controlValue("eventDate"),
     activeEventSelected: Boolean(activeEventSlug && eventJsonData),
     authErrors: grokActive && (
@@ -11832,6 +11939,8 @@ function buildConfigYaml(): string {
 }
 
 async function saveProjectConfig() {
+  const errors = crawlSourceInputErrors();
+  if (errors.length) throw new Error(errors.join(" / "));
   const response = await invokeBridgeJob<Record<string, unknown>>(
     "save_crawl_project_config",
     {

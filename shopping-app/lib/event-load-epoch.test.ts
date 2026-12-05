@@ -21,6 +21,7 @@ export async function runEventLoadEpochTests(): Promise<void> {
     "delete commit must prevent old list response resurrection",
   );
   await runEventListLoadUiTests();
+  runEventCardTotalCountUiTests();
 }
 
 // 実画面のhooks/JSX契約を検証する。native描画やSQLite自体の検証ではない。
@@ -175,5 +176,50 @@ async function runEventListLoadUiTests(): Promise<void> {
     console.error = previousError;
     delete require.cache[componentPath];
     if (previousModule) require.cache[componentPath] = previousModule;
+  }
+}
+
+
+// 実際のイベント一覧カードで合計数を既存の進捗行に表示する。
+function runEventCardTotalCountUiTests(): void {
+  const Module = require("node:module");
+  const originalLoad = Module._load;
+  const componentPath = require.resolve("../components/EventCard");
+  const previous = require.cache[componentPath];
+  const jsx = (type: any, props: any) => ({ type, props });
+  let compare: ((a: any, b: any) => boolean) | undefined;
+  const mocks: Record<string, any> = {
+    react: { memo: (component: any, comparator: any) => { compare = comparator; return component; } },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "react-native": { StyleSheet: { create: (styles: any) => styles }, View: "View", Text: "Text", Pressable: "Pressable" },
+    "expo-image": { Image: "Image" },
+    "@expo/vector-icons/FontAwesome": "FontAwesome",
+    "@/constants/Colors": { getColors: () => ({ card: "white", border: "gray", tint: "blue", text: "black", textSecondary: "gray" }) },
+    "@/lib/types": require("./types"),
+  };
+  Module._load = function (request: string, parent: any, isMain: boolean) {
+    if (Object.prototype.hasOwnProperty.call(mocks, request)) return mocks[request];
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  function findCount(node: any): any {
+    if (Array.isArray(node)) return node.map(findCount).find(Boolean);
+    if (!node?.props) return undefined;
+    return node.props.accessibilityLabel?.startsWith("購入済み ") ? node : findCount(node.props.children);
+  }
+  try {
+    delete require.cache[componentPath];
+    const Card = require("../components/EventCard").default;
+    const props = { event: { id: 1, name: "test", memo: "", boughtCircles: 3, totalCircles: 25, couldntBuyCircles: 0, skippedCircles: 0 }, onPress: () => {}, onLongPress: () => {} };
+    const count = findCount(Card(props));
+    assert(count?.props.accessibilityLabel === "購入済み 3、全 25 サークル", "全サークル数が明示されること");
+    assert(count.props.children.join("") === "3/全25サークル", "既存の進捗欄で合計がわかること");
+    assert(count.props.numberOfLines === 1, "カウント表示でカードの高さを増やさないこと");
+    const updated = { ...props, event: { ...props.event, totalCircles: 26 } };
+    assert(compare && !compare(props, updated), "合計数が変われば再描画すること");
+    assert(findCount(Card(updated)).props.children.join("") === "3/全26サークル", "変更後の合計が表示されること");
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[componentPath];
+    if (previous) require.cache[componentPath] = previous;
   }
 }

@@ -245,8 +245,11 @@ def _wait_bridge_call(page: Any, job: str, previous_count: int = 0) -> dict[str,
 def test_crawl_source_event_dialog_and_owner_switch_preserve_values():
     """source別map/prompt、イベント情報、イベント切替の所有者分離を確認する。"""
 
-    with _crawl_page(event_entries=_event_entries()) as (page, run_dir):
+    entries = _event_entries()
+    entries[1]["data"]["circles"].append({**entries[1]["data"]["circles"][0], "name": "fixture circle B2", "space": "A02"})
+    with _crawl_page(event_entries=entries) as (page, run_dir):
         _select_event(page, "ui07-crawl-a")
+        assert page.locator("#circleEditTotalCount").inner_text() == "(1)"
         output_dir = page.locator("#outputDir")
         assert output_dir.get_attribute("readonly") is not None
         assert output_dir.input_value() == "fixture-crawl-a"
@@ -290,18 +293,27 @@ def test_crawl_source_event_dialog_and_owner_switch_preserve_values():
             "() => (window.__eventAutoPinPostModelFixture?.calls || []).some(call => call.command === 'write_event_meta' && call.args?.meta?.event_sources?.length === 2)"
         )
         page.wait_for_timeout(1_200)
-        assert "source A prompt" in page.locator("#crawlSourceRows tr").nth(1).inner_text()
-        assert "map-a-1" in page.locator("#crawlSourceRows tr").nth(1).inner_text()
+        row = page.locator("#crawlSourceRows tr").nth(1)
+        assert row.locator('[data-crawl-source-field="prompt"]').input_value() == "source A prompt"
+        assert "map-a-1" in row.locator('[data-crawl-source-field="maps"]').input_value()
+        assert page.locator("[data-crawl-source-edit]").count() == 0
 
-        page.locator('[data-crawl-source-edit="1"]').click()
-        source_dialog.wait_for(state="visible")
-        page.locator("#crawlSourceMaps").fill("https://example.invalid/map-a-edited")
-        page.locator("#crawlSourcePrompt").fill("source A edited prompt")
-        page.locator("#crawlSourceSaveBtn").click()
-        source_dialog.wait_for(state="hidden")
-        row_text = page.locator("#crawlSourceRows tr").nth(1).inner_text()
-        assert "map-a-edited" in row_text
-        assert "source A edited prompt" in row_text
+        row.locator('[data-crawl-source-field="name"]').fill("更新済みソース")
+        row.locator('[data-crawl-source-field="url"]').fill("https://example.invalid/source-a-edited")
+        row.locator('[data-crawl-source-field="maps"]').fill("https://example.invalid/map-a-edited\nhttps://example.invalid/map-a-2")
+        row.locator('[data-crawl-source-field="prompt"]').fill("source A edited prompt")
+        assert not source_dialog.is_visible()
+        assert row.locator('[data-crawl-source-field="maps"]').input_value().endswith("map-a-2")
+        assert row.locator('[data-crawl-source-field="prompt"]').input_value() == "source A edited prompt"
+        assert "https://example.invalid/source-a-edited" in page.locator("#eventUrl").input_value()
+        page.wait_for_function(
+            """() => (window.__eventAutoPinPostModelFixture?.calls || []).some(call =>
+                call.command === 'write_event_meta' && call.args?.meta?.event_sources?.some(source =>
+                source.url === 'https://example.invalid/source-a-edited' &&
+                source.name === '更新済みソース' &&
+                source.map_urls?.join(',') === 'https://example.invalid/map-a-edited,https://example.invalid/map-a-2' &&
+                source.catalog_additional_prompt === 'source A edited prompt'))"""
+        )
 
         page.locator("#crawlCommonPromptBtn").click()
         common_dialog = page.locator("#crawlCommonPromptDialog")
@@ -314,15 +326,16 @@ def test_crawl_source_event_dialog_and_owner_switch_preserve_values():
         # 旧sourceを削除して、新sourceだけがAに残ることを確認する。
         page.locator('[data-crawl-source-delete="0"]').click()
         page.wait_for_function("() => document.querySelectorAll('#crawlSourceRows tr').length === 1")
-        assert "https://example.invalid/source-a" in page.locator("#crawlSourceRows").inner_text()
+        assert page.locator('#crawlSourceRows [data-crawl-source-field="url"]').input_value() == "https://example.invalid/source-a-edited"
         page.wait_for_function(
-            "() => (window.__eventAutoPinPostModelFixture?.calls || []).some(call => call.command === 'write_event_meta' && call.args?.meta?.event_sources?.length === 1 && call.args?.meta?.event_sources?.some(source => source.url === 'https://example.invalid/source-a') && call.args?.meta?.crawl_settings && Array.isArray(call.args?.meta?.crawl_data_source_urls))"
+            "() => (window.__eventAutoPinPostModelFixture?.calls || []).some(call => call.command === 'write_event_meta' && call.args?.meta?.event_sources?.length === 1 && call.args?.meta?.event_sources?.some(source => source.url === 'https://example.invalid/source-a-edited') && call.args?.meta?.crawl_settings && Array.isArray(call.args?.meta?.crawl_data_source_urls))"
         )
         page.wait_for_timeout(1_200)
 
         # Bの編集はBに閉じ、Aのsource/event値を壊さない。
         _select_event(page, "ui07-crawl-b")
-        assert "https://example.invalid/crawl-b" in page.locator("#crawlSourceRows").inner_text()
+        assert page.locator("#circleEditTotalCount").inner_text() == "(2)"
+        assert page.locator('#crawlSourceRows [data-crawl-source-field="url"]').input_value() == "https://example.invalid/crawl-b"
         assert "UI07 crawl B" in page.locator("#crawlRunEvent").inner_text()
         assert "イベント未選択" not in page.locator("#crawlRunEvent").inner_text()
         assert "イベントを選択してください" not in page.locator("#crawlSettingsCheck").inner_text()
@@ -334,8 +347,11 @@ def test_crawl_source_event_dialog_and_owner_switch_preserve_values():
         event_dialog.wait_for(state="hidden")
 
         _select_event(page, "ui07-crawl-a")
-        assert "https://example.invalid/source-a" in page.locator("#crawlSourceRows").inner_text()
-        assert "source A edited prompt" in page.locator("#crawlSourceRows").inner_text()
+        assert page.locator("#circleEditTotalCount").inner_text() == "(1)"
+        assert page.locator('#crawlSourceRows [data-crawl-source-field="url"]').input_value() == "https://example.invalid/source-a-edited"
+        assert page.locator('#crawlSourceRows [data-crawl-source-field="prompt"]').input_value() == "source A edited prompt"
+        assert page.locator('#crawlSourceRows [data-crawl-source-field="maps"]').input_value() == "https://example.invalid/map-a-edited\nhttps://example.invalid/map-a-2"
+        assert page.locator('#crawlSourceRows [data-crawl-source-field="name"]').input_value() == "更新済みソース"
         assert "UI07 crawl A" in page.locator("#crawlRunEvent").inner_text()
         page.locator("#crawlEditEventBtn").click()
         event_dialog.wait_for(state="visible")
@@ -433,12 +449,8 @@ def test_crawl_url_mismatch_exposes_overwrite_new_event_cancel_and_cancel_stops_
 
     with _crawl_page(event_entries=_event_entries()) as (page, _run_dir):
         _select_event(page, "ui07-crawl-a")
-        page.locator('[data-crawl-source-edit="0"]').click()
-        source_dialog = page.locator("#crawlSourceDialog")
-        source_dialog.wait_for(state="visible")
-        page.locator("#crawlSourceUrl").fill("https://example.invalid/crawl-a-changed")
-        page.locator("#crawlSourceSaveBtn").click()
-        source_dialog.wait_for(state="hidden")
+        page.locator('#crawlSourceRows [data-crawl-source-field="url"]').fill("https://example.invalid/crawl-a-changed")
+        assert not page.locator("#crawlSourceDialog").is_visible()
         page.wait_for_function(
             "() => (window.__eventAutoPinPostModelFixture?.calls || []).some(call => call.command === 'write_event_meta' && call.args?.meta?.event_sources?.some(source => source.url === 'https://example.invalid/crawl-a-changed'))"
         )
@@ -457,6 +469,45 @@ def test_crawl_url_mismatch_exposes_overwrite_new_event_cancel_and_cancel_stops_
         page.wait_for_timeout(300)
         assert len(_bridge_calls(page, "run_main_pipeline")) == before_run
         assert "キャンセル" in page.locator("#result").inner_text()
+
+
+@pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")
+def test_crawl_inline_source_invalid_drafts_do_not_run_or_replace_saved_data():
+    """直接入力の不正値・重複は保存やクロールを止め、修正後は再開できる。"""
+
+    with _crawl_page(event_entries=_event_entries()) as (page, _run_dir):
+        _select_event(page, "ui07-crawl-a")
+        row = page.locator("#crawlSourceRows tr").first
+        url = row.locator('[data-crawl-source-field="url"]')
+        maps = row.locator('[data-crawl-source-field="maps"]')
+        saved_url = page.locator("#eventUrl").input_value()
+        url.fill("invalid URL")
+        assert url.get_attribute("aria-invalid") == "true"
+        assert "未保存" in page.locator("#crawlSourceInputError").inner_text()
+        assert page.locator("#eventUrl").input_value() == saved_url
+        before_run = len(_bridge_calls(page, "run_main_pipeline"))
+        page.locator("#runPipelineBtn").click()
+        page.wait_for_function("() => document.querySelector('#result').textContent.includes('実行前チェックで停止')")
+        assert len(_bridge_calls(page, "run_main_pipeline")) == before_run
+        url.fill(saved_url)
+        maps.fill("https://example.invalid/map-inline\ninvalid")
+        assert maps.get_attribute("aria-invalid") == "true"
+        assert page.locator("#crawlSourceInputError").is_visible()
+        maps.fill("https://example.invalid/map-inline\nhttps://example.invalid/map-second")
+        assert maps.get_attribute("aria-invalid") is None
+        assert not page.locator("#crawlSourceInputError").is_visible()
+        page.wait_for_function(
+            """() => (window.__eventAutoPinPostModelFixture?.calls || []).some(call =>
+                call.command === 'write_event_meta' && call.args?.meta?.event_sources?.some(source =>
+                source.map_urls?.join(',') === 'https://example.invalid/map-inline,https://example.invalid/map-second'))"""
+        )
+        _add_layout_source(page)
+        duplicate = page.locator("#crawlSourceRows tr").nth(1).locator('[data-crawl-source-field="url"]')
+        duplicate.fill(saved_url)
+        assert duplicate.get_attribute("aria-invalid") == "true"
+        assert "重複" in page.locator("#crawlSourceInputError").inner_text()
+        duplicate.fill("https://example.invalid/source-corrected")
+        assert not page.locator("#crawlSourceInputError").is_visible()
 
 
 @pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")

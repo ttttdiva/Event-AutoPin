@@ -107,7 +107,7 @@
         <button class="tab-btn active" data-tab="tab-crawl">
           クロール実行
         </button>
-        <button class="tab-btn" data-tab="tab-edit">サークルリスト編集</button>
+        <button class="tab-btn" data-tab="tab-edit">サークルリスト編集 <span id="circleEditTotalCount">(0)</span></button>
         <button class="tab-btn" data-tab="tab-map">マップ編集</button>
         <button class="tab-btn" data-tab="tab-history">過去出展検索</button>
         <button class="tab-btn" data-tab="tab-mobile">モバイル連携</button>
@@ -279,7 +279,7 @@
                           class="help-popover"
                           role="note"
                           hidden
-                          >各ソースにマップURLと追加プロンプトを設定できます。共通プロンプトはすべてのソースに適用します。</span
+                          >各ソースの欄を直接編集できます。有効な入力は自動保存されます。マップURLは改行または空白・カンマで複数指定できます。共通プロンプトはすべてのソースに適用します。</span
                         ></span
                       ><button
                         type="button"
@@ -305,6 +305,7 @@
                       <tbody id="crawlSourceRows"></tbody>
                     </table>
                   </div>
+                  <p id="crawlSourceInputError" class="crawl-source-input-error" role="alert" hidden></p>
                   <div class="crawl-source-footer">
                     <span id="concurrentEventSummary" class="form-hint"></span
                     ><button
@@ -1173,7 +1174,7 @@
           </dialog>
           <dialog id="crawlSourceDialog" class="crawl-dialog">
             <div class="crawl-dialog-heading">
-              <h3>収集ソースを編集</h3>
+              <h3>収集ソースを追加</h3>
               <button
                 type="button"
                 class="crawl-icon-button"
