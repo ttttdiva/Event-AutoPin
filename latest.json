@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.47",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.47/EventAutoPin.exe",
-    "notes": "クロール後のイベント再読込でも、取得・AI判定・保存・要再確認の件数とエラーが結果欄に残るよう修正しました。",
-    "date": "2026-12-02"
+    "version": "0.1.48",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.48/EventAutoPin.exe",
+    "notes": "おしながき再処理で欠席判定と根拠投稿を保存する",
+    "date": "2026-12-05"
   },
   "mobile": {
     "version": "1.4.87",
