@@ -6,9 +6,9 @@
     "date": "2026-12-05"
   },
   "mobile": {
-    "version": "1.4.88",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.88/EventAutoPin.apk",
-    "notes": "モバイルクロールで実際のX検索を有効にし、欠席・予告・確定を区別して根拠投稿を保存するよう修正しました。",
+    "version": "1.4.89",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.89/EventAutoPin.apk",
+    "notes": "イベント一覧の購入進捗欄に合計サークル数を明示しました。",
     "date": "2026-12-05"
   }
 }
