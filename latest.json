@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.48",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.48/EventAutoPin.exe",
-    "notes": "おしながき再処理で欠席判定と根拠投稿を保存する",
+    "version": "0.1.49",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.49/EventAutoPin.exe",
+    "notes": "クロール画面のURLを直接編集できるようにし、サークルリスト編集タブに合計サークル数を表示",
     "date": "2026-12-05"
   },
   "mobile": {
