@@ -14805,7 +14805,7 @@ function updateActiveEventDisplay(meta: EventMeta, pending = false) {
     : `<span>未設定</span>`;
   if (crawlEl) {
     crawlEl.innerHTML =
-      `<span class="crawl-event-copy"><strong>対象イベント: ${escapeHtml(crawlName)}</strong><span class="crawl-event-venue">会場 ${escapeHtml(crawlVenue)}</span></span>` +
+      `<span class="crawl-event-copy"><strong>${escapeHtml(crawlName)}</strong><span class="crawl-event-venue">${escapeHtml(crawlVenue)}</span></span>` +
       `<span class="crawl-event-date"><svg class="crawl-event-date-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6m10-6v6M3 11h18"/></svg><span>開催日</span>${crawlDateTime}</span>` +
       pendingLabel + shoppingHtml;
   }

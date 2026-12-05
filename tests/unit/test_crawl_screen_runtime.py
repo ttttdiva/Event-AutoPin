@@ -275,7 +275,8 @@ def test_crawl_source_event_dialog_and_owner_switch_preserve_values():
         page.locator("#eventVenue").fill("Edited Fixture Hall")
         page.locator("#crawlEventSaveBtn").click()
         event_dialog.wait_for(state="hidden")
-        assert "UI07 crawl A edited" in page.locator("#crawlActiveEvent").inner_text()
+        assert page.locator("#crawlActiveEvent .crawl-event-copy strong").inner_text() == "UI07 crawl A edited"
+        assert page.locator("#crawlActiveEvent .crawl-event-venue").inner_text() == "Edited Fixture Hall"
 
         # 追加→sourceごとのmap/prompt編集→削除を独立に確認する。
         assert page.locator("#crawlSourceRows tr").count() == 1
