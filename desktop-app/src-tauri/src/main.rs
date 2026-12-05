@@ -2524,6 +2524,10 @@ struct CookieValidationSummary {
     domain_count: usize,
     domains: Vec<String>,
     expiry: CookieExpirySummary,
+    usable_cookie_count: usize,
+    x_domain_seen: bool,
+    x_auth_ready: bool,
+    x_csrf_ready: bool,
 }
 
 #[derive(Default)]
@@ -3129,6 +3133,10 @@ fn validate_netscape_cookie_contents_at(
     let mut session_count = 0usize;
     let mut expired_count = 0usize;
     let mut future_count = 0usize;
+    let mut usable_cookie_count = 0usize;
+    let mut x_domain_seen = false;
+    let mut x_auth_ready = false;
+    let mut x_csrf_ready = false;
     for raw_line in text.lines() {
         let line = raw_line.trim_end_matches('\r');
         if line.trim().is_empty() {
@@ -3174,23 +3182,38 @@ fn validate_netscape_cookie_contents_at(
         if domain_set.insert(normalized_domain.clone())
             && domains.len() < COOKIE_DOMAIN_SAMPLE_LIMIT
         {
-            domains.push(normalized_domain);
+            domains.push(normalized_domain.clone());
         }
         // An empty expiry denotes a session cookie and is accepted by
         // MozillaCookieJar (the Python trust-boundary parser). Keep the
         // seven-column Netscape contract while preserving that compatibility;
         // the cookie name may likewise be empty, as MozillaCookieJar accepts
         // it and the existing loader historically did not reject it.
-        if fields[4].is_empty() {
+        let usable = if fields[4].is_empty() {
             session_count += 1;
+            true
         } else {
             let expiry = fields[4]
                 .parse::<i64>()
                 .map_err(|_| CookieValidationCode::EmptyOrInvalid)?;
             if expiry <= now_epoch_seconds {
                 expired_count += 1;
+                false
             } else {
                 future_count += 1;
+                true
+            }
+        };
+        let x_domain = normalized_domain == "x.com"
+            || normalized_domain.ends_with(".x.com")
+            || normalized_domain == "twitter.com"
+            || normalized_domain.ends_with(".twitter.com");
+        x_domain_seen |= x_domain;
+        if usable && !fields[6].trim().is_empty() {
+            usable_cookie_count += 1;
+            if x_domain {
+                x_auth_ready |= fields[5] == "auth_token";
+                x_csrf_ready |= fields[5] == "ct0";
             }
         }
         cookie_count += 1;
@@ -3214,6 +3237,10 @@ fn validate_netscape_cookie_contents_at(
         cookie_count,
         domain_count: domain_set.len(),
         domains,
+        usable_cookie_count,
+        x_domain_seen,
+        x_auth_ready,
+        x_csrf_ready,
         expiry: CookieExpirySummary {
             status,
             session_count,
@@ -3280,6 +3307,70 @@ fn cookie_validation_response(basename: String, summary: &CookieValidationSummar
             "futureCount": summary.expiry.future_count,
         },
     })
+}
+
+/// Aggregate only. The original files are never altered and neither their names
+/// nor their contents cross the renderer boundary.
+fn scan_cookie_directory(directory: &Path) -> Result<Value, String> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(json!({
+                "directoryFound": false, "total": 0, "valid": 0,
+                "invalidFormat": 0, "expiredOrEmpty": 0, "missingRequired": 0, "xReady": 0
+            }));
+        }
+        Err(_) => return Err("Cookieフォルダを読み取れません".to_string()),
+    };
+    let mut total = 0usize;
+    let mut valid = 0usize;
+    let mut invalid_format = 0usize;
+    let mut expired_or_empty = 0usize;
+    let mut missing_required = 0usize;
+    let mut x_ready = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|_| "Cookieフォルダを読み取れません".to_string())?;
+        let path = entry.path();
+        if !path.extension().is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("txt")) {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(|_| "Cookie候補を確認できません".to_string())?;
+        if file_type.is_dir() {
+            continue;
+        }
+        total += 1;
+        if !file_type.is_file() {
+            invalid_format += 1;
+            continue;
+        }
+        match validate_cookie_path(&path) {
+            Err(_) => invalid_format += 1,
+            Ok(summary) if summary.usable_cookie_count == 0 => expired_or_empty += 1,
+            Ok(summary) if summary.x_domain_seen && !(summary.x_auth_ready && summary.x_csrf_ready) => {
+                missing_required += 1;
+            }
+            Ok(summary) => {
+                valid += 1;
+                if summary.x_domain_seen {
+                    x_ready += 1;
+                }
+            }
+        }
+    }
+    Ok(json!({
+        "directoryFound": true, "total": total, "valid": valid,
+        "invalidFormat": invalid_format, "expiredOrEmpty": expired_or_empty,
+        "missingRequired": missing_required, "xReady": x_ready
+    }))
+}
+
+#[tauri::command]
+async fn get_cookie_directory_status(project_root: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = absolute_project_root(&project_root)
+            .map_err(|_| "プロジェクトフォルダを確認できません".to_string())?;
+        scan_cookie_directory(&root.join("cookies"))
+    }).await.map_err(|_| "Cookieの簡易確認に失敗しました".to_string())?
 }
 
 #[tauri::command]
@@ -14349,6 +14440,7 @@ fn main() {
             run_python_bridge,
             cancel_reprocess_bridge,
             cancel_python_bridge,
+            get_cookie_directory_status,
             validate_cookie_file,
             stage_cookie_file,
             cleanup_staged_cookie_file,
@@ -14422,6 +14514,26 @@ mod cookie_validation_tests {
             std::process::id(),
             Instant::now().elapsed().as_nanos()
         ))
+    }
+
+    #[test]
+    fn directory_status_counts_only_candidates_and_reports_no_names_or_contents() {
+        let dir = temp_cookie_path("directory_summary");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("site.txt"), b"example.com\tFALSE\t/\tTRUE\t\tsession\tfixture\n").unwrap();
+        fs::write(dir.join("x.txt"), b"x.com\tFALSE\t/\tTRUE\t\tauth_token\tfixture\nx.com\tFALSE\t/\tTRUE\t\tct0\tfixture\n").unwrap();
+        fs::write(dir.join("expired.txt"), b"example.com\tFALSE\t/\tTRUE\t1\tname\tfixture\n").unwrap();
+        fs::write(dir.join("missing.txt"), b"x.com\tFALSE\t/\tTRUE\t\tauth_token\tfixture\n").unwrap();
+        fs::write(dir.join("invalid.txt"), b"invalid").unwrap();
+        fs::write(dir.join("ignored.json"), b"invalid").unwrap();
+        fs::create_dir(dir.join("subdir.txt")).unwrap();
+        let actual = scan_cookie_directory(&dir).unwrap();
+        assert_eq!(actual, json!({
+            "directoryFound": true, "total": 5, "valid": 2,
+            "invalidFormat": 1, "expiredOrEmpty": 1, "missingRequired": 1, "xReady": 1
+        }));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(scan_cookie_directory(&dir).unwrap()["directoryFound"], false);
     }
 
     #[test]

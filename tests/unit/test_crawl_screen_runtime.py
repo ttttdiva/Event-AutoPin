@@ -511,6 +511,89 @@ def test_crawl_inline_source_invalid_drafts_do_not_run_or_replace_saved_data():
         assert not page.locator("#crawlSourceInputError").is_visible()
 
 
+
+@pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")
+def test_crawl_cookie_directory_and_modal_selects():
+    """Cookieの再確認と、ダイアログ内の実際のポップアップ操作を確認する。"""
+    with _crawl_page(event_entries=_event_entries()) as (page, run_dir):
+        _select_event(page, "ui07-crawl-a")
+        status = page.locator("#cookieFileStatus")
+        page.wait_for_function("() => document.querySelector('#cookieFileStatus')?.textContent === '14/14'")
+        assert page.locator("#cookieFileBrowseBtn, #cookieFileClearBtn, #cookieFileDropZone").count() == 0
+        assert page.locator(".crawl-other-panel #outputDir").count() == 1
+        assert page.locator(".crawl-twitter-options #outputDir").count() == 0
+        page.evaluate("""() => {
+            window.__eventAutoPinPostModelFixture.cookieDirectoryStatus = {
+                directoryFound: true, total: 14, valid: 12, invalidFormat: 1,
+                expiredOrEmpty: 0, missingRequired: 1, xReady: 12
+            };
+        }""")
+        page.locator("#cookieDirectoryRefreshBtn").click()
+        page.wait_for_function("() => document.querySelector('#cookieFileStatus')?.textContent === '12/14'")
+        assert status.get_attribute("data-state") == "warning"
+        page.locator("#crawlCookieHelpTrigger").click()
+        assert "ログイン成功を保証するものではありません" in page.locator("#cookieDirectoryDetail").inner_text()
+        page.keyboard.press("Escape")
+        page.locator("#crawlModelsDetailsBtn").click()
+        dialog = page.locator("#crawlModelSettingsDialog")
+        dialog.wait_for(state="visible")
+        # All four sections have model controls in separate aligned grid rows,
+        # immediately after the associated provider.
+        for role in ("text", "site", "post", "image"):
+            fields = dialog.locator(f'[data-model-section="{role}"] .crawl-dialog-fields')
+            assert fields.locator(".crawl-model-proxy-field").count() == 2
+            assert fields.evaluate("""fields => {
+                const wrappers = [...fields.querySelectorAll('.crawl-model-proxy-field')];
+                return wrappers.every(wrapper => {
+                    const label = wrapper.querySelector('label');
+                    const select = wrapper.querySelector('select');
+                    const a = label.getBoundingClientRect(), b = select.getBoundingClientRect();
+                    return getComputedStyle(wrapper).display === 'contents' &&
+                        wrapper.previousElementSibling.tagName === 'SELECT' &&
+                        Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) < 3 &&
+                        a.right <= b.left && b.right <= fields.getBoundingClientRect().right + 1;
+                });
+            }""")
+        provider = dialog.locator("#modelProvider")
+        provider.click()
+        popup = dialog.locator(".numeric-select-popup")
+        popup.wait_for(state="visible")
+        assert page.locator("body > .numeric-select-popup").count() == 0
+        assert popup.evaluate("e => e.contains(document.activeElement) && e.closest('dialog').open")
+        option = popup.locator('[role="option"][aria-disabled="false"]').first
+        assert option.evaluate("""e => {
+            const r = e.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + 5, r.top + r.height / 2);
+            return e.contains(hit);
+        }""")
+        option.click()
+        assert popup.count() == 0 and dialog.is_visible()
+        # Large model lists must use the same in-dialog popup, not a native select menu.
+        model = dialog.locator("#model")
+        model.evaluate("""s => {
+            for (let i = 0; i < 15; i++) s.add(new Option('fixture model ' + i, 'fixture-model-' + i));
+        }""")
+        model.click()
+        popup.wait_for(state="visible")
+        assert popup.locator('[role="option"]').count() > 10
+        page.keyboard.press("End")
+        page.keyboard.press("Escape")
+        assert popup.count() == 0 and dialog.is_visible()
+        model.click()
+        popup.wait_for(state="visible")
+        dialog.evaluate("d => d.close()")
+        page.wait_for_function("() => !document.querySelector('.numeric-select-popup')")
+        assert not dialog.is_visible()
+        page.locator("#crawlModelsDetailsBtn").click()
+        dialog.wait_for(state="visible")
+        page.locator("#modelProvider").click()
+        popup.wait_for(state="visible")
+        page.keyboard.press("Escape")
+        assert dialog.is_visible() and popup.count() == 0
+        page.screenshot(path=str(run_dir / "crawl-model-details-fixed.png"), full_page=True)
+        page.locator('[data-crawl-close="crawlModelSettingsDialog"]').click()
+
+
 @pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")
 def test_crawl_runtime_payload_flags_normal_api():
     """通常実行のAPI/on・収集・backup・座標再生成flagsをpayloadで確認する。"""

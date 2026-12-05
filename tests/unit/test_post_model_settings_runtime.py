@@ -316,6 +316,9 @@ export async function invoke(command, args = {}) {
       unlimitedOcrStrategy: "balanced",
     };
   }
+  if (command === "get_cookie_directory_status") {
+    return fixture.cookieDirectoryStatus || {directoryFound: true, total: 14, valid: 14, invalidFormat: 0, expiredOrEmpty: 0, missingRequired: 0, xReady: 14};
+  }
   if (command === "load_env_keys") {
     return ENV_KEYS;
   }

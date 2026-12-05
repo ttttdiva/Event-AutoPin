@@ -468,61 +468,18 @@
                         class="crawl-availability"
                         role="status"
                       ></div>
-                      <div
-                        id="cookieFileDropZone"
-                        class="cookie-file-drop-zone"
-                        role="button"
-                        tabindex="0"
-                        aria-label="Cookieファイルを選択またはドロップ"
-                      >
-                        <input id="cookieFile" type="hidden" />
-                        <div class="crawl-cookie-line">
-                          <label for="cookieFileBrowseBtn"
-                            >Cookieファイル</label
-                          >
-                          <span
-                            id="cookieFileStatus"
-                            class="cookie-file-status"
-                            role="status"
-                            aria-live="polite"
-                            >未選択</span
-                          >
-                          <button
-                            id="cookieFileBrowseBtn"
-                            type="button"
-                            class="btn-secondary rounded"
-                          >
-                            参照…
-                          </button>
-                          <button
-                            id="cookieFileClearBtn"
-                            type="button"
-                            class="btn-secondary rounded"
-                            aria-label="選択済みCookieを解除"
-                            disabled
-                          >
-                            解除
-                          </button>
-                          <div class="help-popover-anchor">
-                            <button
-                              type="button"
-                              class="help-trigger"
-                              id="crawlCookieHelpTrigger"
-                              aria-label="Cookieファイルの説明"
-                              aria-expanded="false"
-                              aria-controls="crawlCookieHelp"
-                            >
-                              ?
-                            </button>
-                            <div
-                              id="crawlCookieHelp"
-                              class="help-popover"
-                              role="note"
-                              hidden
-                            >
-                              <p>
-                                認証用のCookieファイルは任意です。未選択でも実行時の自動検出は有効です。
-                              </p>
+                      <div class="crawl-cookie-directory">
+                        <span class="crawl-cookie-label">Cookieファイル</span>
+                        <span id="cookieFileStatus" class="cookie-directory-status" data-state="idle" role="status" aria-live="polite" title="簡易確認で正常なファイル数 / 検出ファイル数">未確認</span>
+                        <button id="cookieDirectoryRefreshBtn" type="button" class="crawl-button crawl-icon-button" aria-label="Cookieフォルダを再確認" title="Cookieフォルダを再確認">
+                          <svg class="crawl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M5 8a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/></svg>
+                        </button>
+                        <div class="help-popover-anchor">
+                          <button type="button" class="help-trigger" id="crawlCookieHelpTrigger" aria-label="Cookieファイルの説明" aria-expanded="false" aria-controls="crawlCookieHelp">?</button>
+                          <div id="crawlCookieHelp" class="help-popover" role="note" hidden>
+                            <p>プロジェクトの cookies/ フォルダにNetscape形式の .txt（最大2MB）を置くと、実行時に自動検出します。</p>
+                            <p>数字は簡易確認で正常なファイル数／検出ファイル数です。形式・記載期限・Xの必須認証項目を確認します。実際のログインは行いません。</p>
+                            <p id="cookieDirectoryDetail"></p>
                               <details
                                 id="cookieConsoleGuide"
                                 class="cookie-console-guide"
@@ -558,81 +515,10 @@
                                   ></span>
                                 </div>
                               </details>
-                            </div>
                           </div>
                         </div>
-                        <div
-                          id="cookieFileDropHint"
-                          class="cookie-file-drop-hint"
-                        >
-                          Netscape .txt（最大2MB）を1件選択・ドロップ
-                        </div>
-                        <div
-                          id="cookieFileDropState"
-                          class="cookie-file-drop-state"
-                          aria-hidden="true"
-                        >
-                          明示ファイル未選択（自動検出は無効化されません）。
-                        </div>
                       </div>
-                      <div class="crawl-output-row">
-                        <svg
-                          class="crawl-icon"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="1.6"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M3 7V4h6l3 3h9v13H3Z" /></svg
-                        ><label for="outputDir">出力先フォルダ</label
-                        ><input
-                          id="outputDir"
-                          readonly
-                          placeholder="イベントを選択してください"
-                        /><button
-                          type="button"
-                          id="crawlOutputBrowseBtn"
-                          aria-label="出力先フォルダを開く"
-                          title="出力先フォルダを開く"
-                          class="crawl-button"
-                        >
-                          <svg
-                            class="crawl-icon"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="1.6"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M3 7V4h6l3 3h9v13H3Z" />
-                          </svg>
-                        </button>
-                        <span class="help-popover-anchor">
-                          <button
-                            type="button"
-                            class="help-trigger"
-                            id="crawlOutputHelpTrigger"
-                            aria-label="出力先フォルダの説明"
-                            aria-expanded="false"
-                            aria-controls="crawlOutputHelp"
-                          >
-                            ?
-                          </button>
-                          <span
-                            id="crawlOutputHelp"
-                            class="help-popover"
-                            role="note"
-                            aria-labelledby="crawlOutputHelpTrigger"
-                            hidden
-                            >データは選択イベントのフォルダに保存します。保存先は左のイベント選択に連動します。</span
-                          >
-                        </span>
-                      </div>
+
                     </div>
                   </div>
                 </section>
@@ -731,6 +617,64 @@
                       </button>
                     </div>
                   </div>
+                      <div class="crawl-output-row">
+                        <svg
+                          class="crawl-icon"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.6"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M3 7V4h6l3 3h9v13H3Z" /></svg
+                        ><label for="outputDir">イベント保存先</label
+                        ><input
+                          id="outputDir"
+                          readonly
+                          placeholder="イベントを選択してください"
+                        /><button
+                          type="button"
+                          id="crawlOutputBrowseBtn"
+                          aria-label="イベント保存先を開く"
+                          title="イベント保存先を開く"
+                          class="crawl-button"
+                        >
+                          <svg
+                            class="crawl-icon"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.6"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3 7V4h6l3 3h9v13H3Z" />
+                          </svg>
+                        </button>
+                        <span class="help-popover-anchor">
+                          <button
+                            type="button"
+                            class="help-trigger"
+                            id="crawlOutputHelpTrigger"
+                            aria-label="イベント保存先の説明"
+                            aria-expanded="false"
+                            aria-controls="crawlOutputHelp"
+                          >
+                            ?
+                          </button>
+                          <span
+                            id="crawlOutputHelp"
+                            class="help-popover"
+                            role="note"
+                            aria-labelledby="crawlOutputHelpTrigger"
+                            hidden
+                            >データは選択イベントのフォルダに保存します。保存先は左のイベント選択に連動します。</span
+                          >
+                        </span>
+                      </div>
                 </section>
               </div>
               <section class="crawl-panel crawl-model-panel">

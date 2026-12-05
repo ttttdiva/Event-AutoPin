@@ -2486,3 +2486,38 @@ html.dark {
 }
 .dark #tab-crawl .crawl-source-input-error { color: #ffa3a8; }
 #tab-crawl .crawl-source-input-error[hidden] { display: none; }
+
+/* Cookie auto-discovery: one row, diagnostics in the existing help. */
+#tab-crawl .crawl-cookie-directory {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin-top: 5px;
+  font-size: 12px;
+}
+#tab-crawl .crawl-cookie-label { white-space: nowrap; }
+#tab-crawl .cookie-directory-status {
+  margin-left: auto;
+  white-space: nowrap;
+  color: var(--crawl-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+#tab-crawl .cookie-directory-status[data-state="ready"] { color: #187641; }
+.dark #tab-crawl .cookie-directory-status[data-state="ready"] { color: #80db9b; }
+#tab-crawl .cookie-directory-status[data-state="warning"],
+#tab-crawl .cookie-directory-status[data-state="error"] { color: #a45917; }
+.dark #tab-crawl .cookie-directory-status[data-state="warning"],
+.dark #tab-crawl .cookie-directory-status[data-state="error"] { color: #f7bd76; }
+#tab-crawl .crawl-cookie-directory .crawl-icon-button { width: 28px; min-width: 28px; height: 28px; padding: 4px; }
+#tab-crawl .crawl-other-panel .crawl-output-row { margin-top: 8px; }
+#tab-crawl .crawl-model-proxy-field { display: contents; }
+#tab-crawl #crawlModelSettingsDialog .crawl-dialog-fields > label,
+#tab-crawl #crawlModelSettingsDialog .crawl-model-proxy-field > label { min-width: 0; }
+#tab-crawl #crawlModelSettingsDialog .crawl-dialog-fields select { width: 100%; min-width: 0; box-sizing: border-box; }
+#tab-crawl #crawlModelSettingsDialog .numeric-select-popup {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}

@@ -181,19 +181,6 @@ import {
   tableWindowForScroll as calculateTableWindowForScroll,
 } from "./state/table-window";
 import {
-  COOKIE_DROP_MAX_BYTES,
-  decideCookieDrop,
-  type CookieDropDecision,
-} from "./state/cookie-drop";
-import {
-  createCookieFileController,
-  type CookieFileStageResult,
-  type CookieFileReason,
-  type CookieFileSnapshot,
-  type CookieFileValidationResult,
-  type CookieValidationMetadata,
-} from "./features/cookie-file";
-import {
   GPT_56_API_MODELS,
   OPENAI_REASONING_EFFORTS,
   openAiEffortsForModel,
@@ -758,24 +745,6 @@ const modelPreflightStatusEl = document.getElementById(
 const refreshModelCatalogBtn = document.getElementById(
   "refreshModelCatalogBtn",
 ) as HTMLButtonElement | null;
-const cookieFileDropZoneEl = document.getElementById(
-  "cookieFileDropZone",
-) as HTMLDivElement | null;
-const cookieFileBrowseBtn = document.getElementById(
-  "cookieFileBrowseBtn",
-) as HTMLButtonElement | null;
-const cookieFileClearBtn = document.getElementById(
-  "cookieFileClearBtn",
-) as HTMLButtonElement | null;
-const cookieFileStatusEl = document.getElementById(
-  "cookieFileStatus",
-) as HTMLSpanElement | null;
-const cookieFileDropHintEl = document.getElementById(
-  "cookieFileDropHint",
-) as HTMLDivElement | null;
-const cookieFileDropStateEl = document.getElementById(
-  "cookieFileDropState",
-) as HTMLDivElement | null;
 const cookieConsoleCommandEl = document.getElementById(
   "cookieConsoleCommand",
 ) as HTMLPreElement | null;
@@ -1061,211 +1030,64 @@ const COOKIE_CONSOLE_COMMAND = [
   "})();",
 ].join("\n");
 
-type CookieValidationInvokeResult = Partial<CookieFileStageResult> & {
-  ok?: boolean;
+type CookieDirectoryStatus = {
+  directoryFound: boolean;
+  total: number;
+  valid: number;
+  invalidFormat: number;
+  expiredOrEmpty: number;
+  missingRequired: number;
+  xReady: number;
 };
 
-let cookieDomReadSerial = 0;
+let cookieDirectoryRequest = 0;
 
-function cookieReasonText(reason?: CookieFileReason): { status: string; hint: string } {
-  switch (reason) {
-    case "missing":
-      return {
-        status: "Cookieファイルを取得できません",
-        hint: "Netscape .txtを1件指定してください。",
-      };
-    case "multiple":
-      return {
-        status: "複数のCookieファイルは受け付けません",
-        hint: "Netscape .txtを1件だけ指定してください。",
-      };
-    case "directory":
-      return {
-        status: "フォルダはCookieとして受け付けません",
-        hint: "通常のファイル（Netscape .txt）を指定してください。",
-      };
-    case "unsupported":
-      return {
-        status: "対応形式はNetscape .txtのみです",
-        hint: "拡張子 .txt のCookieファイルを指定してください。",
-      };
-    case "too_large":
-      return {
-        status: "Cookieファイルが大きすぎます",
-        hint: "最大2MBのNetscape .txtを指定してください。",
-      };
-    case "unreadable":
-    case "read_error":
-      return {
-        status: "Cookieファイルを読み取れません",
-        hint: "アクセス可能なNetscape .txtを指定してください。",
-      };
-    case "choose_error":
-      return {
-        status: "Cookieファイル選択を利用できません",
-        hint: "参照ボタンをもう一度試してください。",
-      };
-    case "stage_error":
-      return {
-        status: "Cookieファイルを安全に準備できません",
-        hint: "ファイルを確認して、もう一度ドロップしてください。",
-      };
-    default:
-      return {
-        status: "Netscape形式のCookieを確認できません",
-        hint: "コメント/空行を除きCookieが1件以上あるNetscape .txtを指定してください。",
-      };
+/** Only aggregate validation metadata is returned to the renderer. */
+async function refreshCookieDirectoryStatus(): Promise<void> {
+  const status = document.getElementById("cookieFileStatus");
+  const detail = document.getElementById("cookieDirectoryDetail");
+  const button = document.getElementById("cookieDirectoryRefreshBtn") as HTMLButtonElement | null;
+  if (!status || !button) return;
+  const request = ++cookieDirectoryRequest;
+  const projectRoot = projectRootEl.value.trim();
+  button.disabled = true;
+  status.dataset.state = "checking";
+  status.textContent = "確認中…";
+  if (detail) detail.textContent = "";
+  try {
+    const summary = await invoke<CookieDirectoryStatus>("get_cookie_directory_status", { projectRoot });
+    if (request !== cookieDirectoryRequest || projectRoot !== projectRootEl.value.trim()) return;
+    if (!summary || !Number.isInteger(summary.total) || !Number.isInteger(summary.valid)
+      || summary.total < 0 || summary.valid < 0 || summary.valid > summary.total) throw new Error("invalid summary");
+    status.textContent = `${summary.valid}/${summary.total}`;
+    status.dataset.state = summary.valid === summary.total && summary.total > 0 ? "ready" : "warning";
+    if (detail) {
+      detail.textContent = !summary.directoryFound
+        ? "cookiesフォルダがありません。"
+        : `形式・記載期限の簡易確認済み。X用認証情報が揃っている候補 ${summary.xReady}件。形式/読取不良 ${summary.invalidFormat}件、期限切れ・空 ${summary.expiredOrEmpty}件、X必須項目不足 ${summary.missingRequired}件。ログイン成功を保証するものではありません。`;
+    }
+  } catch {
+    if (request !== cookieDirectoryRequest) return;
+    status.dataset.state = "error";
+    status.textContent = "確認失敗";
+    if (detail) detail.textContent = "cookiesフォルダの読み取りに失敗しました。";
+  } finally {
+    if (request === cookieDirectoryRequest) button.disabled = false;
   }
 }
 
-function cookieDomainSummary(validation: CookieValidationMetadata): string {
-  const displayed = validation.domains.join("、");
-  const omitted = Math.max(0, validation.domainCount - validation.domains.length);
-  return `ドメイン ${validation.domainCount}件: ${displayed}${
-    omitted > 0 ? `（ほか${omitted}件）` : ""
-  }`;
-}
-
-function cookieExpirySummary(validation: CookieValidationMetadata): string {
-  const expiry = validation.expiry;
-  const status =
-    expiry.status === "session"
-      ? "セッションのみ"
-      : expiry.status === "expired"
-        ? "期限切れと思われる項目のみ"
-        : expiry.status === "future"
-          ? "将来期限のみ"
-          : "混在";
-  const warning =
-    expiry.expiredCount > 0
-      ? ` 期限切れと思われるCookieが${expiry.expiredCount}件あります。`
-      : " 記載期限は利用可否を保証しません。";
-  return `期限の目安（${status}）: セッション ${expiry.sessionCount}件 / 期限切れと思われる ${expiry.expiredCount}件 / 将来期限 ${expiry.futureCount}件。${warning}`;
-}
-
-function renderCookieSnapshot(snapshot: CookieFileSnapshot) {
-  if (cookieFileClearBtn) cookieFileClearBtn.disabled = !snapshot.hasSelection;
-  const cookieState = snapshot.state === "validating"
-    ? "validating"
-    : snapshot.state === "ready"
-      ? "ready"
-      : snapshot.state === "error"
-        ? "error"
-        : "idle";
-  cookieFileDropZoneEl?.setAttribute("data-cookie-state", cookieState);
-  if (cookieFileDropStateEl) {
-    cookieFileDropStateEl.hidden = cookieState === "idle";
-    cookieFileDropStateEl.setAttribute("aria-hidden", String(cookieState === "idle"));
-  }
-  cookieFileDropZoneEl?.setAttribute(
-    "data-drop-state",
-    snapshot.state === "validating"
-      ? "hover"
-      : snapshot.state === "ready"
-        ? "ready"
-        : snapshot.state === "error"
-          ? "error"
-          : "idle",
-  );
-
-  if (snapshot.state === "validating") {
-    if (cookieFileStatusEl) cookieFileStatusEl.textContent = "Cookieファイルを検証中…";
-    if (cookieFileDropHintEl) {
-      cookieFileDropHintEl.textContent =
-        "内容はRust側で一時的に検証しますが、画面表示・設定・localStorageへ保存しません。";
-    }
-    if (cookieFileDropStateEl) cookieFileDropStateEl.textContent = "検証中（最大2MB）";
-    return;
-  }
-
-  if (snapshot.state === "ready" && snapshot.basename && snapshot.validation) {
-    const validation = snapshot.validation;
-    if (cookieFileStatusEl) {
-      cookieFileStatusEl.textContent = `明示選択済み: ${snapshot.basename}`;
-    }
-    if (cookieFileDropHintEl) {
-      cookieFileDropHintEl.textContent = `検証時点でファイルが存在し、読み取り可能でした。Cookie ${validation.cookieCount}件 / ${cookieDomainSummary(validation)}。形式と記載期限の要約であり、ログインや認証の有効性は確認していません。`;
-    }
-    if (cookieFileDropStateEl) {
-      cookieFileDropStateEl.textContent = `${cookieExpirySummary(validation)} 実行時にもファイルを再検証します。`;
-    }
-    return;
-  }
-
-  if (snapshot.state === "error") {
-    const message = cookieReasonText(snapshot.reason);
-    if (cookieFileStatusEl) cookieFileStatusEl.textContent = message.status;
-    if (cookieFileDropHintEl) {
-      cookieFileDropHintEl.textContent = `${message.hint} 選択済みの値は変更していません。`;
-    }
-    if (cookieFileDropStateEl) cookieFileDropStateEl.textContent = "選択値は変更していません。";
-    return;
-  }
-
-  if (cookieFileStatusEl) cookieFileStatusEl.textContent = "明示Cookieファイル: 未選択";
-  if (cookieFileDropHintEl) {
-    cookieFileDropHintEl.textContent =
-      "Netscape .txt・最大2MB。未選択時は対象URLに応じて自動検出されます。";
-  }
-  if (cookieFileDropStateEl) {
-    cookieFileDropStateEl.textContent = "";
-  }
-}
-
-const cookieFileController = createCookieFileController({
-  choosePath: async () => {
-    let selected: string | string[] | null;
-    try {
-      selected = await dialogOpen({
-        multiple: false,
-        filters: [{ name: "Netscape Cookieファイル", extensions: ["txt"] }],
-      });
-    } catch {
-      throw new Error("cookie_choose");
-    }
-    if (Array.isArray(selected)) throw new Error("cookie_multiple");
-    return typeof selected === "string" ? selected : null;
-  },
-  validatePath: async (path) => {
-    const result = await invoke<CookieValidationInvokeResult>(
-      "validate_cookie_file",
-      { filePath: path },
-    );
-    if (!result?.ok || !result.basename) throw new Error("cookie_empty_or_invalid");
-    return result as CookieFileValidationResult;
-  },
-  stageBytes: async (fileName, bytes) => {
-    const result = await invoke<CookieValidationInvokeResult>("stage_cookie_file", {
-      fileName,
-      contents: bytes,
-    });
-    if (!result?.ok || !result.path || !result.basename) {
-      throw new Error("cookie_stage_unavailable");
-    }
-    return result as CookieFileStageResult;
-  },
-  cleanupStage: async (path) => {
-    await invoke("cleanup_staged_cookie_file", { stagedPath: path });
-  },
-  cleanupAllStages: async () => {
-    await invoke("cleanup_cookie_stages");
-  },
-  onSnapshot: renderCookieSnapshot,
-});
-
-function getCookieFilePathForRun(): string {
-  return cookieFileController.getSelectedPathForRun();
-}
-
-async function clearCookieFile() {
-  // Staged files are allowlist-cleaned; browsed user files are never deleted.
-  ++cookieDomReadSerial;
-  await cookieFileController.clear();
-}
-
-async function disposeCookieFileSelection() {
-  ++cookieDomReadSerial;
-  await cookieFileController.dispose();
+function initCookieDirectoryStatus(): void {
+  document.getElementById("cookieDirectoryRefreshBtn")?.addEventListener("click", () => void refreshCookieDirectoryStatus());
+  projectRootEl.addEventListener("input", () => {
+    cookieDirectoryRequest++;
+    const status = document.getElementById("cookieFileStatus");
+    const button = document.getElementById("cookieDirectoryRefreshBtn") as HTMLButtonElement | null;
+    if (status) { status.dataset.state = "idle"; status.textContent = "未確認"; }
+    if (button) button.disabled = false;
+    const detail = document.getElementById("cookieDirectoryDetail");
+    if (detail) detail.textContent = "";
+  });
+  projectRootEl.addEventListener("change", () => void refreshCookieDirectoryStatus());
 }
 
 function initCookieConsoleGuide() {
@@ -1285,167 +1107,8 @@ function initCookieConsoleGuide() {
   });
 }
 
-function dataTransferHasFiles(dataTransfer: DataTransfer | null): boolean {
-  if (!dataTransfer) return false;
-  if (Array.from(dataTransfer.types || []).some((type) => type.toLowerCase() === "files")) {
-    return true;
-  }
-  if (Array.from(dataTransfer.items || []).some((item) => item.kind === "file")) return true;
-  return dataTransfer.files.length > 0;
-}
-
-type CookieDropEntry = { file: File | null; isDirectory: boolean };
-
-function cookieDropEntries(dataTransfer: DataTransfer): CookieDropEntry[] {
-  const items = Array.from(dataTransfer.items || []).filter((item) => item.kind === "file");
-  if (items.length > 0) {
-    return items.map((item) => {
-      let isDirectory = false;
-      try {
-        const entry = (
-          item as DataTransferItem & {
-            webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
-          }
-        ).webkitGetAsEntry?.();
-        isDirectory = entry?.isDirectory === true;
-      } catch {
-        // Directory detection is best effort in the browser File API.
-      }
-      return { file: item.getAsFile(), isDirectory };
-    });
-  }
-  return Array.from(dataTransfer.files || []).map((file) => ({
-    file,
-    isDirectory: false,
-  }));
-}
-
-function safeDroppedCookieFileName(name: string): string {
-  const basename = name.replace(/\\/g, "/").split("/").pop() || "cookies.txt";
-  const safe = Array.from(basename)
-    .filter((character) => !/[\u0000-\u001f\u007f/\\]/.test(character))
-    .slice(0, 128)
-    .join("");
-  return safe || "cookies.txt";
-}
-
-function renderCookieDropHover() {
-  cookieFileDropZoneEl?.setAttribute("data-drop-state", "hover");
-  cookieFileDropZoneEl?.setAttribute("data-cookie-state", "validating");
-  if (cookieFileDropStateEl) {
-    cookieFileDropStateEl.hidden = false;
-    cookieFileDropStateEl.setAttribute("aria-hidden", "false");
-  }
-  if (cookieFileStatusEl) cookieFileStatusEl.textContent = "Cookieファイルを確認中…";
-  if (cookieFileDropHintEl) {
-    cookieFileDropHintEl.textContent = "Netscape .txtを1件ドロップしてください。";
-  }
-  if (cookieFileDropStateEl) cookieFileDropStateEl.textContent = "ドロップ受付中（最大2MB）";
-}
-
-function restoreCookieDropState() {
-  renderCookieSnapshot(cookieFileController.getSnapshot());
-}
-
-function initCookieDomDrop() {
-  if (!cookieFileDropZoneEl) return;
-  let domFileDragDepth = 0;
-
-  cookieFileBrowseBtn?.addEventListener("click", () => {
-    ++cookieDomReadSerial;
-    void cookieFileController.choose();
-  });
-  cookieFileClearBtn?.addEventListener("click", () => void clearCookieFile());
-  cookieFileDropZoneEl.addEventListener("keydown", (event) => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    ++cookieDomReadSerial;
-    void cookieFileController.choose();
-  });
-  cookieFileDropZoneEl.addEventListener("dragenter", (event) => {
-    const dragEvent = event as DragEvent;
-    if (!dataTransferHasFiles(dragEvent.dataTransfer)) return;
-    dragEvent.preventDefault();
-    dragEvent.stopPropagation();
-    domFileDragDepth += 1;
-    renderCookieDropHover();
-  });
-  cookieFileDropZoneEl.addEventListener("dragover", (event) => {
-    const dragEvent = event as DragEvent;
-    if (!dataTransferHasFiles(dragEvent.dataTransfer)) return;
-    dragEvent.preventDefault();
-    dragEvent.stopPropagation();
-    if (dragEvent.dataTransfer) dragEvent.dataTransfer.dropEffect = "copy";
-    renderCookieDropHover();
-  });
-  cookieFileDropZoneEl.addEventListener("dragleave", (event) => {
-    if (domFileDragDepth === 0) return;
-    const related = (event as DragEvent).relatedTarget as Node | null;
-    if (related && cookieFileDropZoneEl.contains(related)) return;
-    domFileDragDepth = 0;
-    restoreCookieDropState();
-  });
-  cookieFileDropZoneEl.addEventListener("drop", (event) => {
-    const dragEvent = event as DragEvent;
-    const dataTransfer = dragEvent.dataTransfer;
-    // Cookie handling is strictly zone-local and File-only. URL/image/reorder
-    // DataTransfer routes continue through their established DOM handlers.
-    if (!dataTransferHasFiles(dataTransfer) || !dataTransfer) return;
-    dragEvent.preventDefault();
-    dragEvent.stopPropagation();
-    domFileDragDepth = 0;
-    const readSerial = ++cookieDomReadSerial;
-
-    const entries = cookieDropEntries(dataTransfer);
-    const decision: CookieDropDecision = decideCookieDrop(
-      entries.map(({ file, isDirectory }) => ({
-        name: file?.name || "",
-        size: file?.size ?? -1,
-        isDirectory,
-      })),
-    );
-    if (!decision.accepted) {
-      cookieFileController.reject(decision.reason);
-      return;
-    }
-    const file = entries[0]?.file;
-    if (!file) {
-      cookieFileController.reject("read_error");
-      return;
-    }
-
-    renderCookieSnapshot({
-      ...cookieFileController.getSnapshot(),
-      state: "validating",
-    });
-    void (async () => {
-      let buffer: ArrayBuffer;
-      try {
-        buffer = await file.arrayBuffer();
-      } catch {
-        if (readSerial === cookieDomReadSerial) cookieFileController.reject("read_error");
-        return;
-      }
-      if (readSerial !== cookieDomReadSerial) return;
-      if (buffer.byteLength > COOKIE_DROP_MAX_BYTES) {
-        cookieFileController.reject("too_large");
-        return;
-      }
-      await cookieFileController.stage(
-        safeDroppedCookieFileName(file.name),
-        Array.from(new Uint8Array(buffer)),
-      );
-    })();
-  });
-  window.addEventListener("blur", () => {
-    domFileDragDepth = 0;
-    restoreCookieDropState();
-  });
-}
-
 initCookieConsoleGuide();
-initCookieDomDrop();
+initCookieDirectoryStatus();
 
 function publishDesktopPerf(): void {
   // devtoolsから `window.__eventAutoPinPerf` を参照できるが、productionへ
@@ -3610,6 +3273,7 @@ async function loadConfig() {
   const config = await invoke<DesktopConfig>("load_desktop_config");
   pythonExeEl.value = config.pythonExe;
   projectRootEl.value = config.projectRoot;
+  void refreshCookieDirectoryStatus();
   timeoutMsEl.value = String(config.timeoutMs);
   foamDirEl.value = config.foamDir || "";
   unlimitedOcrModelEl.value = config.unlimitedOcrModel || "baidu/Unlimited-OCR";
@@ -8330,11 +7994,11 @@ type CrawlModelSelectProxy = {
   wrapper: HTMLElement;
 };
 const crawlModelSelectProxies: CrawlModelSelectProxy[] = [];
-const CRAWL_MODEL_PROXY_IDS: Record<string, { primary: string; fallback: string }> = {
-  text: { primary: "model", fallback: "textFallbackModel" },
-  site: { primary: "siteStructureModel", fallback: "siteStructureFallbackModel" },
-  post: { primary: "catalogPostModel", fallback: "catalogPostFallbackModel" },
-  image: { primary: "visionModelId", fallback: "visionFallbackModel" },
+const CRAWL_MODEL_PROXY_IDS: Record<string, { primary: string; fallback: string; primaryProvider: string; fallbackProvider: string }> = {
+  text: { primary: "model", fallback: "textFallbackModel", primaryProvider: "modelProvider", fallbackProvider: "textFallbackModelProvider" },
+  site: { primary: "siteStructureModel", fallback: "siteStructureFallbackModel", primaryProvider: "siteStructureModelProvider", fallbackProvider: "siteStructureFallbackModelProvider" },
+  post: { primary: "catalogPostModel", fallback: "catalogPostFallbackModel", primaryProvider: "catalogPostModelProvider", fallbackProvider: "catalogPostFallbackModelProvider" },
+  image: { primary: "visionModelId", fallback: "visionFallbackModel", primaryProvider: "visionModel", fallbackProvider: "visionFallbackModelProvider" },
 };
 
 function restoreCrawlModelSelectProxies(): void {
@@ -8366,7 +8030,8 @@ function moveCrawlModelSelectsIntoDialog(role?: string): void {
       label.textContent = `${kind === "primary" ? "主" : "予備"}モデル`;
       label.htmlFor = id;
       wrapper.append(label, select);
-      fields.appendChild(wrapper);
+      const provider = document.getElementById(kind === "primary" ? ids.primaryProvider : ids.fallbackProvider);
+      fields.insertBefore(wrapper, provider?.parentElement === fields ? provider.nextSibling : null);
       crawlModelSelectProxies.push({ select, placeholder, wrapper });
     }
   }
@@ -9409,7 +9074,7 @@ function buildPipelinePayload() {
     event_date: eventDate,
     event_name: eventName,
     catalog_additional_prompt: additionalPrompt,
-    cookie_file: getCookieFilePathForRun(),
+    cookie_file: "", // GUI always uses the configured cookies directory.
     days_before: Number(
       String(crawlSettings.days_before),
     ),
@@ -11445,7 +11110,7 @@ async function loadProjectConfig(): Promise<boolean> {
       // 旧設定は表示用にのみ読み込む。実行時のowner pathは選択イベントで
       // 上書きし、任意フォルダを別イベントへ書き込まない。
       const visibleOutputDir = document.getElementById("outputDir") as HTMLInputElement | null;
-      if (visibleOutputDir && !activeEventSlug) visibleOutputDir.value = outputDir;
+      if (visibleOutputDir && !activeEventSlug) visibleOutputDir.value = normalizeFilePathForWebview(outputDir);
     }
 
     const models = parseYamlList(raw, "models");
@@ -12133,7 +11798,6 @@ async function handleApplicationCloseRequested(event: { preventDefault: () => vo
     await flushAllEventSavesOrThrow();
     await flushCircleMasterSaves();
     saveFormValues();
-    await disposeCookieFileSelection();
     applicationCloseFlowCompleted = true;
     applicationCloseUnlisten?.();
     applicationCloseUnlisten = null;
@@ -12156,7 +11820,6 @@ async function installApplicationCloseHandler(): Promise<void> {
 
 window.addEventListener("beforeunload", () => {
   if (applicationCloseFlowCompleted) return;
-  void disposeCookieFileSelection();
   // Browser fallbackはbeforeunloadをawaitできないためbest effort。ただしsnapshot投入
   // とflushAllを開始し、Tauri flowがない環境でもpendingを可能な限り排出する。
   void (async () => {
@@ -12473,6 +12136,7 @@ initialConfigPromise
     resultEl.textContent = `設定読み込み警告: ${String(e)}`;
     pythonExeEl.value = "python";
     projectRootEl.value = ".";
+    void refreshCookieDirectoryStatus();
     timeoutMsEl.value = String(DEFAULT_DESKTOP_TIMEOUT_MS);
     restoreFormValues();
     await loadModelCatalog();
@@ -14616,7 +14280,7 @@ async function renameEventDirLocked(
     (document.getElementById("pipelineOutputDir") as HTMLInputElement).value =
       res.new_dir;
     const renamedOutput = document.getElementById("outputDir") as HTMLInputElement | null;
-    if (renamedOutput) renamedOutput.value = res.new_dir;
+    if (renamedOutput) renamedOutput.value = normalizeFilePathForWebview(res.new_dir);
     (document.getElementById("eventJsonHidden") as HTMLInputElement).value =
       eventJsonPath;
     (document.getElementById("editorJsonPath") as HTMLInputElement).value =
@@ -16152,7 +15816,7 @@ async function selectEventLocked(
   (document.getElementById("pipelineOutputDir") as HTMLInputElement).value = ev.dir;
   const visibleOutputDir = document.getElementById("outputDir") as HTMLInputElement | null;
   if (visibleOutputDir) {
-    visibleOutputDir.value = ev.dir;
+    visibleOutputDir.value = normalizeFilePathForWebview(ev.dir);
     visibleOutputDir.readOnly = true;
     visibleOutputDir.setAttribute("aria-readonly", "true");
   }
