@@ -217,6 +217,7 @@ function runEventCardTotalCountUiTests(): void {
     assert(count.props.numberOfLines === 1, "カウント表示でカードの高さを増やさないこと");
     const updated = { ...props, event: { ...props.event, totalCircles: 26 } };
     assert(compare && !compare(props, updated), "合計数が変われば再描画すること");
+    assert(!compare(props, { ...props, event: { ...props.event, url: "https://example.org/new" } }), "URLだけを変更しても長押し編集に最新値が渡ること");
     assert(findCount(Card(updated)).props.children.join("") === "3/26", "変更後の合計が表示されること");
   } finally {
     Module._load = originalLoad;

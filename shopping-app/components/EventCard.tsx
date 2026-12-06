@@ -93,6 +93,7 @@ function EventCardInner({
 export default React.memo(EventCardInner, (prev, next) => (
   prev.event.id === next.event.id &&
   prev.event.name === next.event.name &&
+  prev.event.url === next.event.url &&
   prev.event.date === next.event.date &&
   prev.event.venue === next.event.venue &&
   prev.event.memo === next.event.memo &&
