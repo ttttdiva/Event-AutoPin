@@ -27,6 +27,7 @@ import { useTheme } from '@/lib/theme-context';
 import { usePriorityColors } from '@/lib/priority-color-context';
 import { PURCHASE_STATUS, PURCHASE_STATUS_LABELS } from '@/lib/types';
 import type { Circle } from '@/lib/types';
+import { getCircleDisplayColor } from '@/lib/priority-row-theme';
 
 interface MapBottomSheetProps {
   circles: Circle[];
@@ -93,7 +94,7 @@ export default function MapBottomSheet({
   }));
 
   const renderItem = useCallback(({ item }: { item: Circle }) => {
-    const priority = getColor(item.priorityColor);
+    const priorityColor = getCircleDisplayColor(getColor(item.priorityColor).color, item.absenceStatus);
     const imagePath = item.circleCutFilename
       ? item.circleCutFilename.startsWith('file://') || item.circleCutFilename.startsWith('/')
         ? item.circleCutFilename
@@ -115,15 +116,18 @@ export default function MapBottomSheet({
         <View style={styles.circleInfo}>
           <View style={styles.circleTopRow}>
             {item.space && (
-              <Text style={[styles.circleSpace, { color: priority.color }]}>{item.space}</Text>
+              <Text style={[styles.circleSpace, { color: priorityColor }]}>{item.space}</Text>
             )}
             <Text style={[styles.circleName, { color: colors.text }]} numberOfLines={1}>{item.name}</Text>
           </View>
+          {!!item.absenceStatus && (
+            <Text style={[styles.circleMemo, { color: colors.textSecondary }]}>欠席</Text>
+          )}
           {item.memo !== '' && (
             <Text style={[styles.circleMemo, { color: colors.textSecondary }]} numberOfLines={1}>{item.memo}</Text>
           )}
         </View>
-        <View style={[styles.priorityDot, { backgroundColor: priority.color }]} />
+        <View style={[styles.priorityDot, { backgroundColor: priorityColor }]} />
         {item.purchaseStatus !== PURCHASE_STATUS.NOT_YET && (
           <View style={[styles.checkedBadge, { backgroundColor: PURCHASE_STATUS_LABELS[item.purchaseStatus].color }]}>
             <Text style={styles.checkedText}>{PURCHASE_STATUS_LABELS[item.purchaseStatus].icon}</Text>

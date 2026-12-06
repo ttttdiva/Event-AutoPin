@@ -104,8 +104,8 @@ async function runCircleExpandedActionsTests() {
     "@/components/ImageViewer": "ImageViewer",
     "@/components/ItemPurchaseRow": "ItemPurchaseRow",
     "@/lib/theme-context": { useTheme: () => ({ effectiveScheme: "dark" }) },
-    "@/lib/priority-color-context": { usePriorityColors: () => ({ getColor: () => ({ color: "#000" }) }) },
-    "@/lib/priority-row-theme": { getPriorityRowTheme: () => ({ end: "#000", ink: "#fff", text: "#fff", secondary: "#aaa", gradientUri: "gradient" }), getRowStatusColors: () => ({ foreground: "#fff", background: "#000" }) },
+    "@/lib/priority-color-context": { usePriorityColors: () => ({ getColor: () => ({ color: "#c62828" }) }) },
+    "@/lib/priority-row-theme": require("./priority-row-theme"),
     "@/constants/Colors": { getColors: () => colors },
     "@/lib/event-context": { useEvent: () => ({ refreshStats: () => { refreshes++; } }) },
     "@/lib/types": { ...require("./types"), ITEM_CATEGORIES: ["", "合同誌"] },
@@ -165,6 +165,16 @@ async function runCircleExpandedActionsTests() {
     assert.ok(!textOf(row).includes(url), "一覧にURLを表示しないこと");
     find(row, (node) => node.type === "Pressable" && !node.props.accessibilityRole)[0].props.onPress();
     assert.equal(expanded, true, "行タップで展開すること");
+    const gradientOf = tree => find(tree, node => node.type === "Image" && node.props.recyclingKey === node.props.source?.uri)[0].props.source.uri;
+    const normalGradient = gradientOf(row);
+    row = rowHarness.render(Row, { ...rowProps, circle: { ...rowCircle, absenceStatus: "欠席" } });
+    assert.ok(textOf(row).includes("欠席"), "欠席ラベルが表示される");
+    assert.notEqual(gradientOf(row), normalGradient, "欠席時に優先度色から灰色へ変更");
+    row = rowHarness.render(Row, { ...rowProps, circle: { ...rowCircle, absenceStatus: "absent" } });
+    assert.equal(gradientOf(row), require("./priority-row-theme").getPriorityRowTheme("#c62828", "dark", "欠席").gradientUri);
+    row = rowHarness.render(Row, { ...rowProps, circle: { ...rowCircle, absenceStatus: null } });
+    assert.equal(gradientOf(row), normalGradient, "欠席解除で優先度色へ戻る");
+    assert.ok(!textOf(row).includes("欠席"));
     rowCircle.memo = url;
     row = rowHarness.render(Row, rowProps);
     assert.equal(find(row, (node) => node.type === "Text" && node.props.style?.some?.((style) => style?.fontStyle === "italic")).length, 0, "URLだけならメモ行自体を置かないこと");

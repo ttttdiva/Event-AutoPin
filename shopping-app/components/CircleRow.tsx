@@ -38,6 +38,7 @@ function CircleRowInner({
   const priority = getColor(circle.priorityColor);
   const statusInfo = PURCHASE_STATUS_LABELS[circle.purchaseStatus];
   const isBought = circle.purchaseStatus === PURCHASE_STATUS.BOUGHT;
+  const isAbsent = !!circle.absenceStatus;
 
   // ホール + スペース番号
   const spaceLabel = [circle.hall, circle.space].filter(Boolean).join(' ');
@@ -55,8 +56,8 @@ function CircleRowInner({
 
   // 購入状態はボタンと取り消し線で示し、文字・画像・操作部を透過しない。
   const surface = React.useMemo(
-    () => getPriorityRowTheme(priority.color, effectiveScheme),
-    [priority.color, effectiveScheme],
+    () => getPriorityRowTheme(priority.color, effectiveScheme, circle.absenceStatus),
+    [priority.color, effectiveScheme, circle.absenceStatus],
   );
   const statusColors = getRowStatusColors(circle.purchaseStatus, effectiveScheme);
   const priorityRowBorder = effectiveScheme === 'dark'
@@ -143,6 +144,9 @@ function CircleRowInner({
             <Text style={[styles.penname, { color: surface.secondary }]} numberOfLines={1}>
               {circle.penname}
             </Text>
+          )}
+          {isAbsent && (
+            <Text style={[styles.penname, { color: surface.ink, fontWeight: '700' }]}>欠席</Text>
           )}
           {catalogStatusLabel && (
             <Text style={[styles.penname, { color: surface.ink }]}>

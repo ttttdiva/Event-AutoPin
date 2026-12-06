@@ -64,11 +64,19 @@ function asciiBase64(value: string): string {
   return result;
 }
 
-export function getPriorityRowTheme(color: string, scheme: RowScheme) {
+export const ABSENT_CIRCLE_COLOR = '#808080';
+
+export function getCircleDisplayColor(color: string, absenceStatus?: string | null): string {
+  return absenceStatus ? ABSENT_CIRCLE_COLOR : color;
+}
+
+export function getPriorityRowTheme(color: string, scheme: RowScheme, absenceStatus?: string | null) {
   const theme = PRIORITY_ROW_THEME[scheme];
-  const priority = normalizedColor(color);
-  const start = mixRowColor(priority, theme.start, theme.base);
-  const end = mixRowColor(priority, theme.end, theme.base);
+  const priority = normalizedColor(getCircleDisplayColor(color, absenceStatus));
+  // 欠席中は優先度に関係なく無彩色の背景にする。元の優先度は変更しない。
+  const base = absenceStatus ? (scheme === 'dark' ? '#303030' : '#e5e5e5') : theme.base;
+  const start = mixRowColor(priority, theme.start, base);
+  const end = mixRowColor(priority, theme.end, base);
   const ink = mixRowColor(priority, 0.35, theme.inkBase);
   // 既存expo-imageのSVG対応を利用。細長い単色Viewを並べず、全幅を補間する。
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="8" viewBox="0 0 1024 8" preserveAspectRatio="none">' +
@@ -76,7 +84,9 @@ export function getPriorityRowTheme(color: string, scheme: RowScheme) {
     `<stop offset="0%" stop-color="${start}"/><stop offset="100%" stop-color="${end}"/>` +
     '</linearGradient></defs><rect width="1024" height="8" fill="url(#row)"/></svg>';
   return {
-    start, end, ink, text: theme.text, secondary: theme.secondary,
+    start, end, ink,
+    text: absenceStatus ? (scheme === 'dark' ? '#f5f5f5' : '#262626') : theme.text,
+    secondary: absenceStatus ? (scheme === 'dark' ? '#e0e0e0' : '#404040') : theme.secondary,
     gradientUri: 'data:image/svg+xml;base64,' + asciiBase64(svg),
   };
 }

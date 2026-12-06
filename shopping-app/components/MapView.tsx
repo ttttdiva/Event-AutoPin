@@ -44,6 +44,7 @@ import {
   startUiMetric,
 } from "@/lib/performance";
 import { buildMapPinIndex, selectMapPins } from "@/lib/map-pin-index";
+import { getCircleDisplayColor } from "@/lib/priority-row-theme";
 import { calculateRecommendedRoute } from "@/lib/recommended-route";
 import {
   calculatePinDisplayGeometry,
@@ -1196,7 +1197,7 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
               {naturalSize &&
                 pinsForMap.map((circle) => {
                 if (circle.pinX == null || circle.pinY == null) return null;
-                const priority = getColor(circle.priorityColor);
+                const pinColor = getCircleDisplayColor(getColor(circle.priorityColor).color, circle.absenceStatus);
                 const geometry = getPinDisplayGeometry(circle);
                 if (!geometry) return null;
                 const isHighlighted = circle.id === activeHighlight;
@@ -1205,10 +1206,10 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
                   StyleSheet.hairlineWidth,
                 );
                 const fillColor = withAlpha(
-                  priority.color,
+                  pinColor,
                   isHighlighted ? 0.5 : PIN_FILL_ALPHA,
                 );
-                const outlineColor = isHighlighted ? '#ffffff' : withAlpha(priority.color, PIN_OUTLINE_ALPHA);
+                const outlineColor = isHighlighted ? '#ffffff' : withAlpha(pinColor, PIN_OUTLINE_ALPHA);
                 const handlePinLongPress = () => {
                   if (!onPinRemove) return;
                   Alert.alert("ピン削除", `「${circle.name}」のピンを削除しますか？`, [
@@ -1297,7 +1298,7 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
               const pin = circle ? getPinDisplayGeometry(circle) : null;
               return circle && pin ? <MapCirclePopup key={circle.id} circle={circle} pin={pin}
                 viewport={containerSize} scale={scale} translateX={translateX} translateY={translateY}
-                color={getColor(circle.priorityColor).color} /> : null;
+                color={getCircleDisplayColor(getColor(circle.priorityColor).color, circle.absenceStatus)} /> : null;
             })()}
             </View>
           </GestureDetector>

@@ -1,5 +1,5 @@
 import {
-  getPriorityRowTheme, getRowStatusColors, mixRowColor,
+  getPriorityRowTheme, getRowStatusColors, mixRowColor, getCircleDisplayColor, ABSENT_CIRCLE_COLOR,
   PRIORITY_ROW_THEME, ROW_STATUS_COLORS, type RowScheme,
 } from './priority-row-theme';
 
@@ -70,6 +70,24 @@ export function runPriorityRowThemeTests() {
         }
       }
     }
+    for (const absence of ['欠席', 'absent']) {
+      const gray = getPriorityRowTheme('#ff0000', scheme, absence);
+      for (const color of priorities) {
+        const row = getPriorityRowTheme(color, scheme, absence);
+        assert(row.gradientUri === gray.gradientUri, '欠席はカスタム優先度色によらず灰色');
+        assert(getCircleDisplayColor(color, absence) === ABSENT_CIRCLE_COLOR, '欠席ピンは灰色');
+        assert(getCircleDisplayColor(color, null) === color, '欠席解除で元の優先度色に戻る');
+      }
+      for (const color of [gray.start, gray.end, gray.ink, gray.text, gray.secondary]) {
+        assert(color.slice(1, 3) === color.slice(3, 5) && color.slice(3, 5) === color.slice(5, 7), '欠席配色は無彩色');
+      }
+      for (const foreground of [gray.text, gray.secondary, gray.ink]) {
+        for (const background of [gray.start, gray.end]) {
+          assert(contrast(foreground, background) >= 4.5, '欠席中も可読性を維持');
+        }
+      }
+      assert(gray.gradientUri !== getPriorityRowTheme('#ff0000', scheme, null).gradientUri, '欠席解除で元の背景に戻る');
+    }
     for (let status = 0; status < 4; status++) {
       const colors = getRowStatusColors(status, scheme);
       assert(contrast(colors.foreground, colors.background) >= 4.5, '全購入状態のボタン文字が読めること');
@@ -84,7 +102,7 @@ export function runPriorityRowThemeTests() {
   assert(mixRowColor('#ffffff', -1, '#000000') === '#000000', '重みの下限を守ること');
   assert(mixRowColor('#ffffff', NaN, '#000000') === '#000000', '非有限の重みを安全に処理すること');
   assert(!/priorityTint(?:Strong|Mid|Soft)|priorityMeter|rowOpacity|opacity:/.test(source), '短冊・段付きメーター・行全体の透過が戻らないこと');
-  assert(source.includes('getPriorityRowTheme(priority.color, effectiveScheme)') && source.includes('[priority.color, effectiveScheme]'), 'テーマ変更とカスタム色変更で再計算すること');
+  assert(source.includes('getPriorityRowTheme(priority.color, effectiveScheme, circle.absenceStatus)') && source.includes('[priority.color, effectiveScheme, circle.absenceStatus]'), 'テーマ変更とカスタム色変更で再計算すること');
   assert(source.includes('source={{ uri: surface.gradientUri }}') && source.includes('contentFit="fill"') && source.includes('decodeFormat="argb"'), '実コンポーネントが全幅・32bitの連続グラデーションを使うこと');
   assert(source.includes('pointerEvents="none"') && source.includes('accessible={false}') && source.includes('recyclingKey={surface.gradientUri}'), '背景が操作や読み上げを遮らず、再利用時に旧色を残さないこと');
   assert(source.includes('textDecorationLine: \'line-through\'') && source.includes('onCyclePurchaseStatus(circle.id)') && source.includes('onPurchaseStatusMenu?.(circle)'), '購入済み表現と既存タップ・長押し操作を維持すること');
