@@ -51,7 +51,11 @@ export default function ImageViewer({
   const savedTranslateX = useSharedValue(0);
   const savedTranslateY = useSharedValue(0);
 
-  const [containerSize, setContainerSize] = useState({ width: 1, height: 1 });
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    if (!visible) setContainerSize(null);
+  }, [visible]);
 
   function resetTransform() {
     scale.value = withTiming(1);
@@ -176,7 +180,12 @@ export default function ImageViewer({
 
   function handleLayout(e: LayoutChangeEvent) {
     const { width, height } = e.nativeEvent.layout;
-    setContainerSize({ width, height });
+    // Wait for the real modal dimensions before creating the image request.
+    if (width > 1 && height > 1) {
+      setContainerSize((previous) =>
+        previous?.width === width && previous.height === height ? previous : { width, height }
+      );
+    }
   }
 
   function handleClose() {
@@ -192,7 +201,7 @@ export default function ImageViewer({
       onRequestClose={handleClose}
       statusBarTranslucent
     >
-      <GestureHandlerRootView style={styles.root}>
+      {visible && <GestureHandlerRootView style={styles.root}>
         <View style={styles.overlay} onLayout={handleLayout}>
           {/* 閉じるボタン */}
           <Pressable style={styles.closeBtn} onPress={handleClose}>
@@ -201,7 +210,7 @@ export default function ImageViewer({
 
           {canNavigatePrevious && <Pressable accessibilityRole="button" accessibilityLabel="前の画像" style={[styles.navBtn, { left: 12 }]} onPress={() => handleNavigate(-1)}><Text style={styles.closeBtnText}>‹</Text></Pressable>}
           {canNavigateNext && <Pressable accessibilityRole="button" accessibilityLabel="次の画像" style={[styles.navBtn, { right: 12 }]} onPress={() => handleNavigate(1)}><Text style={styles.closeBtnText}>›</Text></Pressable>}
-          <GestureDetector gesture={composedGesture}>
+          {containerSize && uri ? <GestureDetector gesture={composedGesture}>
             <AnimatedImage
               source={{ uri }}
               style={[
@@ -212,10 +221,11 @@ export default function ImageViewer({
                 animatedStyle,
               ]}
               contentFit="contain"
+              allowDownscaling={false}
             />
-          </GestureDetector>
+          </GestureDetector> : null}
         </View>
-      </GestureHandlerRootView>
+      </GestureHandlerRootView>}
     </Modal>
   );
 }

@@ -196,6 +196,7 @@ shopping-app/lib/mutation-epoch.test.ts
 shopping-app/lib/mutation-epoch.ts
 shopping-app/lib/import-helpers.ts
 shopping-app/lib/item-purchase-menu.ts
+shopping-app/lib/image-viewer.test.js
 shopping-app/lib/item-purchase-ui.test.ts
 shopping-app/lib/import-helpers.test.ts
 shopping-app/lib/performance-core.test.ts

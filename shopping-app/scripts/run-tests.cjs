@@ -31,6 +31,7 @@ const testCases = [
   ["lib/input-scroll-layout.test.ts", "runInputScrollLayoutTests"],
   ["lib/keyboard-viewport.test.ts", "runKeyboardViewportTests"],
   ["lib/item-purchase-ui.test.ts", "runItemPurchaseUiTests"],
+  ["lib/image-viewer.test.js", "runImageViewerTests"],
   ["lib/map-pin-index.test.ts", "runMapPinIndexTests"],
   ["lib/recommended-route.test.ts", "runRecommendedRouteTests"],
   ["lib/recommended-route-ui.test.js", "runRecommendedRouteUiTests"],
