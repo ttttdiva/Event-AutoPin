@@ -123,28 +123,23 @@ export function runHighPriorityProgressTests() {
   assert(highPriorityProgressRatio(unknown) === 0, "不明statusの ratio は 0");
 
   const labeled: HighPriorityProgress = { done: 3, total: 5, remaining: 2 };
-  const fullLabeled = "高・最優先 対応済み 3/5・残り 2";
-  assert(formatHighPriorityProgressLabel(labeled, 220) === fullLabeled, "幅220は full");
-  assert(formatHighPriorityProgressLabel(labeled, 220).includes("残り"), "幅220は「残り」を含む");
-  assert(formatHighPriorityProgressLabel(labeled, 200) === fullLabeled, "幅200は full");
-  assert(formatHighPriorityProgressLabel(labeled, 200).includes("残り"), "幅200は「残り」を含む");
-  assert(formatHighPriorityProgressLabel(labeled, 250) === fullLabeled, "幅250は full");
-  assert(formatHighPriorityProgressLabel(labeled, 250).includes("残り"), "幅250は「残り」を含む");
-  assert(
-    formatHighPriorityProgressLabel(labeled, 150) === "高・最優先 3/5 残2",
-    "幅150は short",
-  );
-  assert(
-    formatHighPriorityProgressLabel(labeled, 168) === "高・最優先 3/5 残2",
-    "幅168は short",
-  );
+  for (const width of [undefined, 250, 220, 200, 168, 150, 72]) {
+    assert(
+      formatHighPriorityProgressLabel(labeled, width) === "高・最優先 3/5",
+      "通常幅の画面表示は簡潔な比率だけ",
+    );
+    assert(
+      formatHighPriorityProgressLabel(zero, width) === "高・最優先 0/0",
+      "対象がないときも同じ表記",
+    );
+  }
   assert(formatHighPriorityProgressLabel(labeled, 60) === "3/5", "幅60は tiny");
-  assert(
-    formatHighPriorityProgressLabel(zero, 220) === "高・最優先 対象なし",
-    "total 0 の full",
-  );
-  assert(formatHighPriorityProgressLabel(zero, 150) === "対象なし", "total 0 の short");
   assert(formatHighPriorityProgressLabel(zero, 60) === "0/0", "total 0 の tiny");
+  assert(
+    formatHighPriorityProgressLabel({ done: 0, total: 3, remaining: 3 }) === "高・最優先 0/3",
+    "依頼された表示",
+  );
+  assert(fullHighPriorityProgressLabel(labeled) === "高・最優先 対応済み 3/5・残り 2", "読み上げ用文言を維持");
   for (const width of [220, 150, 60, undefined]) {
     assertNoBadLabel(formatHighPriorityProgressLabel(labeled, width), `labeled width=${width}`);
     assertNoBadLabel(formatHighPriorityProgressLabel(zero, width), `zero width=${width}`);

@@ -89,15 +89,10 @@ export function formatHighPriorityProgressLabel(
   progress: HighPriorityProgress,
   width?: number,
 ): string {
-  const { done, total, remaining } = labelCounts(progress);
-  const unmeasured = width == null || !Number.isFinite(width);
-  if (unmeasured || width >= 200) {
-    return fullHighPriorityProgressLabel(progress);
+  const { done, total } = labelCounts(progress);
+  const counts = total <= 0 ? "0/0" : `${done}/${total}`;
+  if (width != null && Number.isFinite(width) && width < 72) {
+    return counts;
   }
-  if (width >= 72) {
-    if (total <= 0) return "対象なし";
-    return `高・最優先 ${done}/${total} 残${remaining}`;
-  }
-  if (total <= 0) return "0/0";
-  return `${done}/${total}`;
+  return `高・最優先 ${counts}`;
 }

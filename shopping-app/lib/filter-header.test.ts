@@ -200,7 +200,7 @@ export function runFilterHeaderTests() {
 
     props.highPriorityProgress = { done: 3, total: 5, remaining: 2 };
     act(() => { render(); });
-    assert(text(tree.root).includes('高・最優先 対応済み 3/5・残り 2'), 'full句が見えること');
+    assert(text(tree.root).includes('高・最優先 3/5'), '簡潔な進捗ラベルが見えること');
     assert(text(tree.root).includes('1/36'), '進捗句とミニ件数は別であること');
     assert(flatten(progressFill().props.style).width === '60%', 'done 3 total 5 の塗り幅は 60%');
     assert(progressText().props.accessibilityLabel === '高・最優先 対応済み 3/5・残り 2', 'a11y は常に full句');
@@ -211,10 +211,10 @@ export function runFilterHeaderTests() {
       'progressbar の accessibilityValue',
     );
     act(() => { slot.props.onLayout({ nativeEvent: { layout: { width: 220, height: 12 } } }); });
-    assert(text(progressText()) === '高・最優先 対応済み 3/5・残り 2', '幅220は full');
-    assert(text(progressText()).includes('残り'), '幅220は「残り」が見えること');
+    assert(text(progressText()) === '高・最優先 3/5', '幅220は簡潔な進捗');
+    assert(!text(progressText()).includes('残り') && !text(progressText()).includes('対応済み'), '冗長な文言は表示しない');
     act(() => { slot.props.onLayout({ nativeEvent: { layout: { width: 150, height: 12 } } }); });
-    assert(text(progressText()) === '高・最優先 3/5 残2', '幅150は short');
+    assert(text(progressText()) === '高・最優先 3/5', '幅150も同じ簡潔な進捗');
     act(() => { slot.props.onLayout({ nativeEvent: { layout: { width: 60, height: 12 } } }); });
     assert(text(progressText()) === '3/5', '幅60は tiny');
     assert(progressText().props.accessibilityLabel === '高・最優先 対応済み 3/5・残り 2', 'tinyでも a11y は full句');
