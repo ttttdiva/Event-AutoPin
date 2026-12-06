@@ -98,6 +98,7 @@ async function runEventListLoadUiTests(): Promise<void> {
     "@/lib/import-helpers": {}, "@/lib/sync-logger": {},
     "@/constants/Colors": { getColors: () => ({ tint: "purple", text: "white", textSecondary: "gray" }) },
     "expo-file-system/legacy": {}, "expo-sharing": {}, "@expo/vector-icons/FontAwesome": "FontAwesome",
+    "@/components/EventEditModal": () => null,
     "@/components/ScreenSafeArea": { ScreenSafeArea: "ScreenSafeArea" }, "@/components/EventCard": "EventCard",
     "@/lib/performance": {
       beginSqlMetricsScope: () => () => ({ count: 0, elapsedMs: 0, wallElapsedMs: 0 }),
@@ -212,11 +213,11 @@ function runEventCardTotalCountUiTests(): void {
     const props = { event: { id: 1, name: "test", memo: "", boughtCircles: 3, totalCircles: 25, couldntBuyCircles: 0, skippedCircles: 0 }, onPress: () => {}, onLongPress: () => {} };
     const count = findCount(Card(props));
     assert(count?.props.accessibilityLabel === "購入済み 3、全 25 サークル", "全サークル数が明示されること");
-    assert(count.props.children.join("") === "3/全25サークル", "既存の進捗欄で合計がわかること");
+    assert(count.props.children.join("") === "3/25", "既存の進捗欄で合計がわかること");
     assert(count.props.numberOfLines === 1, "カウント表示でカードの高さを増やさないこと");
     const updated = { ...props, event: { ...props.event, totalCircles: 26 } };
     assert(compare && !compare(props, updated), "合計数が変われば再描画すること");
-    assert(findCount(Card(updated)).props.children.join("") === "3/全26サークル", "変更後の合計が表示されること");
+    assert(findCount(Card(updated)).props.children.join("") === "3/26", "変更後の合計が表示されること");
   } finally {
     Module._load = originalLoad;
     delete require.cache[componentPath];

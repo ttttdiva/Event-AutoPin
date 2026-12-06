@@ -82,7 +82,7 @@ function EventCardInner({
                 <View style={[styles.progressFill, { backgroundColor: skippedColor, width: `${skippedProgress}%`, left: `${progress + couldntProgress}%` }]} />
               </>}
             </View>
-            <Text style={[styles.progressText, { color: colors.textSecondary }]} numberOfLines={1} accessibilityLabel={`購入済み ${event.boughtCircles}、全 ${event.totalCircles} サークル`}>{event.boughtCircles}/全{event.totalCircles}サークル</Text>
+            <Text style={[styles.progressText, { color: colors.textSecondary }]} numberOfLines={1} accessibilityLabel={`購入済み ${event.boughtCircles}、全 ${event.totalCircles} サークル`}>{event.boughtCircles}/{event.totalCircles}</Text>
           </View>
         </View>
       </View>

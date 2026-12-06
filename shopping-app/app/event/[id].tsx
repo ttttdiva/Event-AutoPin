@@ -37,9 +37,6 @@ import {
   deleteCircle,
   updateCircle,
   updateCircleGenres,
-  updateEvent,
-  pickAndSaveEventImage,
-  removeEventImage,
   pickAndSaveCircleCut,
   markCircleCatalogNeedsRecheck,
 } from "@/lib/database";
@@ -64,6 +61,7 @@ import CircleExpandedDetail from "@/components/CircleExpandedDetail";
 import CollapsibleHeader from "@/components/CollapsibleHeader";
 import { selectHighPriorityProgress } from "@/lib/high-priority-progress";
 import BottomBar from "@/components/BottomBar";
+import EventEditModal from "@/components/EventEditModal";
 import ImageViewer from "@/components/ImageViewer";
 import MapViewComponent, { type MapViewHandle } from "@/components/MapView";
 import {
@@ -187,9 +185,6 @@ export default function CircleListScreen() {
 
   // イベント編集モーダル
   const [showEditEvent, setShowEditEvent] = useState(false);
-  const [editEventName, setEditEventName] = useState("");
-  const [editEventDate, setEditEventDate] = useState("");
-  const [editEventVenue, setEditEventVenue] = useState("");
 
   // サークル編集モーダル
   const [showEditCircle, setShowEditCircle] = useState(false);
@@ -1029,65 +1024,7 @@ export default function CircleListScreen() {
   }, [handleReplaceCircleCut]);
 
   function openEditEvent() {
-    if (!event) return;
-    setEditEventName(event.name);
-    setEditEventDate(event.date ?? "");
-    setEditEventVenue(event.venue ?? "");
-    setShowEditEvent(true);
-  }
-
-  async function handleSaveEvent() {
-    const name = editEventName.trim();
-    if (!name) {
-      Alert.alert("エラー", "イベント名を入力してください");
-      return;
-    }
-    try {
-      await updateEvent(
-        eventId,
-        name,
-        editEventDate.trim() || null,
-        editEventVenue.trim() || null,
-      );
-      setShowEditEvent(false);
-      setEvent((prev) =>
-        prev
-          ? {
-              ...prev,
-              name,
-              date: editEventDate.trim() || null,
-              venue: editEventVenue.trim() || null,
-            }
-          : prev,
-      );
-    } catch (e: any) {
-      Alert.alert("エラー", e.message);
-    }
-  }
-
-  async function handlePickEventImage() {
-    const newPath = await pickAndSaveEventImage(eventId);
-    if (newPath) {
-      setEvent((prev) =>
-        prev ? { ...prev, eventImageFilename: newPath } : prev,
-      );
-    }
-  }
-
-  function handleRemoveEventImage() {
-    Alert.alert("画像を削除", "イベント画像を削除しますか？", [
-      { text: "キャンセル", style: "cancel" },
-      {
-        text: "削除",
-        style: "destructive",
-        onPress: async () => {
-          await removeEventImage(eventId);
-          setEvent((prev) =>
-            prev ? { ...prev, eventImageFilename: null } : prev,
-          );
-        },
-      },
-    ]);
+    if (event) setShowEditEvent(true);
   }
 
   // サークル編集
@@ -1797,146 +1734,16 @@ export default function CircleListScreen() {
       </InputModal>
 
       {/* イベント編集モーダル */}
-      <InputModal
-        visible={showEditEvent}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowEditEvent(false)}
-      >
-        <Pressable
-          style={styles.modalOverlay}
-          onPress={() => setShowEditEvent(false)}
-        >
-          <InputScrollView style={{ width: '100%', flexGrow: 0, maxHeight: '100%' }} contentContainerStyle={{ alignItems: 'center' }}>
-          <View
-            style={[styles.modalCard, { backgroundColor: colors.card }]}
-            onStartShouldSetResponder={() => true}
-          >
-            <Text style={[styles.modalTitle, { color: colors.text }]}>
-              イベント情報編集
-            </Text>
-            <View style={styles.formGroup}>
-              <Text style={[styles.formLabel, { color: colors.textSecondary }]}>
-                イベント名 *
-              </Text>
-              <TextInput
-                style={[
-                  styles.formInput,
-                  {
-                    color: colors.text,
-                    borderColor: colors.border,
-                    backgroundColor: colors.background,
-                  },
-                ]}
-                value={editEventName}
-                onChangeText={setEditEventName}
-                placeholder="イベント名"
-                placeholderTextColor={colors.textSecondary}
-                autoFocus
-              />
-            </View>
-            <View style={styles.formGroup}>
-              <Text style={[styles.formLabel, { color: colors.textSecondary }]}>
-                開催日
-              </Text>
-              <TextInput
-                style={[
-                  styles.formInput,
-                  {
-                    color: colors.text,
-                    borderColor: colors.border,
-                    backgroundColor: colors.background,
-                  },
-                ]}
-                value={editEventDate}
-                onChangeText={setEditEventDate}
-                placeholder="例: 2026-08-15"
-                placeholderTextColor={colors.textSecondary}
-              />
-            </View>
-            <View style={styles.formGroup}>
-              <Text style={[styles.formLabel, { color: colors.textSecondary }]}>
-                会場
-              </Text>
-              <TextInput
-                style={[
-                  styles.formInput,
-                  {
-                    color: colors.text,
-                    borderColor: colors.border,
-                    backgroundColor: colors.background,
-                  },
-                ]}
-                value={editEventVenue}
-                onChangeText={setEditEventVenue}
-                placeholder="例: 東京ビッグサイト"
-                placeholderTextColor={colors.textSecondary}
-              />
-            </View>
-            <View style={styles.formGroup}>
-              <Text style={[styles.formLabel, { color: colors.textSecondary }]}>
-                イベント画像
-              </Text>
-              <View style={styles.eventImageRow}>
-                {event?.eventImageFilename ? (
-                  <Pressable onPress={handlePickEventImage}>
-                    <Image
-                      source={{ uri: event.eventImageFilename }}
-                      style={styles.eventImagePreview}
-                      contentFit="cover"
-                    />
-                  </Pressable>
-                ) : (
-                  <Pressable
-                    style={[
-                      styles.eventImagePlaceholder,
-                      { borderColor: colors.border },
-                    ]}
-                    onPress={handlePickEventImage}
-                  >
-                    <FontAwesome
-                      name="camera"
-                      size={20}
-                      color={colors.textSecondary}
-                    />
-                    <Text
-                      style={[
-                        styles.eventImagePlaceholderText,
-                        { color: colors.textSecondary },
-                      ]}
-                    >
-                      画像を選択
-                    </Text>
-                  </Pressable>
-                )}
-                {event?.eventImageFilename && (
-                  <Pressable
-                    style={[styles.removeImageBtn, { borderColor: "#c62828" }]}
-                    onPress={handleRemoveEventImage}
-                  >
-                    <FontAwesome name="trash" size={14} color="#c62828" />
-                  </Pressable>
-                )}
-              </View>
-            </View>
-            <View style={styles.modalButtons}>
-              <Pressable
-                style={[styles.modalBtn, { borderColor: colors.border }]}
-                onPress={() => setShowEditEvent(false)}
-              >
-                <Text style={{ color: colors.textSecondary }}>キャンセル</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.modalBtn, { backgroundColor: colors.tint }]}
-                onPress={handleSaveEvent}
-              >
-                <Text style={{ color: "#fff", fontWeight: "600" }}>保存</Text>
-              </Pressable>
-            </View>
-          </View>
-          </InputScrollView>
-        </Pressable>
-      </InputModal>
+      {showEditEvent && event && (
+        <EventEditModal
+          key={event.id}
+          event={event}
+          onClose={() => setShowEditEvent(false)}
+          onChanged={(patch) => setEvent((previous) =>
+            previous?.id === event.id ? { ...previous, ...patch } : previous
+          )}
+        />
+      )}
 
       {/* サークル編集モーダル */}
       <InputModal
@@ -2687,37 +2494,6 @@ const styles = StyleSheet.create({
   formTextArea: {
     minHeight: 72,
     textAlignVertical: "top" as const,
-  },
-  eventImageRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
-  eventImagePreview: {
-    width: 64,
-    height: 64,
-    borderRadius: 8,
-  },
-  eventImagePlaceholder: {
-    width: 64,
-    height: 64,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderStyle: "dashed",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-  },
-  eventImagePlaceholderText: {
-    fontSize: 10,
-  },
-  removeImageBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 6,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
   },
   prioritySelectRow: {
     flexDirection: "row",

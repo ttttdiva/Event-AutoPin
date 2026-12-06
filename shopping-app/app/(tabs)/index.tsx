@@ -26,11 +26,8 @@ import {
   deleteEventWithImages,
   resetAllPurchaseStatus,
   exportEventAsZip,
-  updateEventMemo,
   toggleEventCompleted,
   createEvent,
-  pickAndSaveEventImage,
-  removeEventImage,
   getSetting,
   setSetting,
 } from "@/lib/database";
@@ -53,6 +50,7 @@ import * as Sharing from "expo-sharing";
 import FontAwesome from "@expo/vector-icons/FontAwesome";
 import { ScreenSafeArea } from "@/components/ScreenSafeArea";
 import EventCard from "@/components/EventCard";
+import EventEditModal from "@/components/EventEditModal";
 import {
   beginSqlMetricsScope,
   recordUiMetric,
@@ -269,9 +267,8 @@ export default function EventListScreen() {
   const [showSendQRScanner, setShowSendQRScanner] = useState(false);
   const sendQrScannedRef = useRef(false);
 
-  // イベントメモ編集
-  const [memoTarget, setMemoTarget] = useState<EventWithStats | null>(null);
-  const [memoText, setMemoText] = useState("");
+  // イベント情報編集
+  const [editTarget, setEditTarget] = useState<EventWithStats | null>(null);
 
   // イベント作成
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -289,7 +286,7 @@ export default function EventListScreen() {
       setActionTarget((target) =>
         target?.id === eventId ? { ...target, ...patch } : target,
       );
-      setMemoTarget((target) =>
+      setEditTarget((target) =>
         target?.id === eventId ? { ...target, ...patch } : target,
       );
     },
@@ -495,66 +492,9 @@ export default function EventListScreen() {
           Alert.alert("完了状態更新エラー", error?.message ?? String(error));
         }
         break;
-      case "memo":
-        setMemoText(ev.memo || "");
-        setMemoTarget(ev);
+      case "edit":
+        setEditTarget(ev);
         break;
-      case "eventImage":
-        if (ev.eventImageFilename) {
-          Alert.alert("イベント画像", "", [
-            { text: "キャンセル", style: "cancel" },
-            {
-              text: "画像を変更",
-              onPress: async () => {
-                try {
-                  invalidateListLoad();
-                  const path = await pickAndSaveEventImage(ev.id);
-                  if (path) {
-                    invalidateListLoad();
-                    patchEventSummary(ev.id, { eventImageFilename: path });
-                  }
-                } catch (error: any) {
-                  Alert.alert("画像更新エラー", error?.message ?? String(error));
-                }
-              },
-            },
-            {
-              text: "画像を削除",
-              style: "destructive",
-              onPress: async () => {
-                try {
-                  invalidateListLoad();
-                  await removeEventImage(ev.id);
-                  invalidateListLoad();
-                  patchEventSummary(ev.id, { eventImageFilename: null });
-                } catch (error: any) {
-                  Alert.alert("画像削除エラー", error?.message ?? String(error));
-                }
-              },
-            },
-          ]);
-        } else {
-          invalidateListLoad();
-          const result = await pickAndSaveEventImage(ev.id);
-          if (result) {
-            invalidateListLoad();
-            patchEventSummary(ev.id, { eventImageFilename: result });
-          }
-        }
-        break;
-    }
-  }
-
-  async function handleSaveMemo() {
-    if (!memoTarget) return;
-    try {
-      invalidateListLoad();
-      await updateEventMemo(memoTarget.id, memoText);
-      invalidateListLoad();
-      patchEventSummary(memoTarget.id, { memo: memoText });
-      setMemoTarget(null);
-    } catch (error: any) {
-      Alert.alert("メモ更新エラー", error?.message ?? String(error));
     }
   }
 
@@ -1155,22 +1095,11 @@ export default function EventListScreen() {
             </Pressable>
             <Pressable
               style={[styles.modalOption, { borderBottomColor: colors.border }]}
-              onPress={() => handleAction("eventImage")}
+              onPress={() => handleAction("edit")}
             >
-              <FontAwesome name="picture-o" size={18} color={colors.tint} />
+              <FontAwesome name="pencil" size={18} color={colors.tint} />
               <Text style={[styles.modalOptionText, { color: colors.text }]}>
-                {actionTarget?.eventImageFilename
-                  ? "イベント画像を変更"
-                  : "イベント画像を設定"}
-              </Text>
-            </Pressable>
-            <Pressable
-              style={[styles.modalOption, { borderBottomColor: colors.border }]}
-              onPress={() => handleAction("memo")}
-            >
-              <FontAwesome name="sticky-note" size={18} color={colors.tint} />
-              <Text style={[styles.modalOptionText, { color: colors.text }]}>
-                メモ
+                イベント情報編集
               </Text>
             </Pressable>
             <Pressable
@@ -1208,59 +1137,18 @@ export default function EventListScreen() {
         </Pressable>
       </Modal>
 
-      {/* イベントメモ編集モーダル */}
-      <InputModal
-        visible={memoTarget !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setMemoTarget(null)}
-      >
-        <Pressable
-          style={styles.modalOverlay}
-          onPress={() => setMemoTarget(null)}
-        >
-          <InputScrollView style={{ width: '100%', flexGrow: 0, maxHeight: '100%' }} contentContainerStyle={{ alignItems: 'center' }}>
-          <View
-            style={[styles.modalCard, { backgroundColor: colors.card }]}
-            onStartShouldSetResponder={() => true}
-          >
-            <Text style={[styles.modalTitle, { color: colors.text }]}>
-              イベントメモ
-            </Text>
-            <TextInput
-              style={[
-                styles.memoInput,
-                {
-                  color: colors.text,
-                  borderColor: colors.border,
-                  backgroundColor: colors.background,
-                },
-              ]}
-              value={memoText}
-              onChangeText={setMemoText}
-              multiline
-              placeholder="イベントに関するメモ（会場情報、持ち物など）"
-              placeholderTextColor={colors.textSecondary}
-              autoFocus
-            />
-            <View style={styles.memoButtons}>
-              <Pressable
-                style={[styles.memoBtn, { borderColor: colors.border }]}
-                onPress={() => setMemoTarget(null)}
-              >
-                <Text style={{ color: colors.textSecondary }}>キャンセル</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.memoBtn, { backgroundColor: colors.tint }]}
-                onPress={handleSaveMemo}
-              >
-                <Text style={{ color: "#fff", fontWeight: "600" }}>保存</Text>
-              </Pressable>
-            </View>
-          </View>
-          </InputScrollView>
-        </Pressable>
-      </InputModal>
+      {editTarget && (
+        <EventEditModal
+          key={editTarget.id}
+          event={editTarget}
+          onClose={() => setEditTarget(null)}
+          onMutationStart={invalidateListLoad}
+          onChanged={(patch) => {
+            invalidateListLoad();
+            patchEventSummary(editTarget.id, patch);
+          }}
+        />
+      )}
 
       {/* イベント作成モーダル */}
       <InputModal
@@ -1838,15 +1726,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     padding: 10,
     fontSize: 14,
-  },
-  memoInput: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 12,
-    fontSize: 14,
-    minHeight: 120,
-    textAlignVertical: "top",
-    marginBottom: 12,
   },
   memoButtons: {
     flexDirection: "row",

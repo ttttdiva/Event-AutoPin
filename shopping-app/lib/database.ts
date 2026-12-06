@@ -795,22 +795,20 @@ export async function createEvent(
 }
 
 /** イベント情報を更新 */
+export type EventEditFields = Pick<Event, "name" | "date" | "venue" | "url" | "memo">;
+
 export async function updateEvent(
   id: number,
-  name: string,
-  date?: string | null,
-  venue?: string | null,
-  organizer?: string | null,
-  url?: string | null,
+  fields: EventEditFields,
 ): Promise<void> {
   const txDb = await getDatabase();
   await txDb.runAsync(
-    `UPDATE events SET name = ?, url = ?, date = ?, venue = ?, organizer = ? WHERE id = ?`,
-    name,
-    url ?? "",
-    date ?? null,
-    venue ?? null,
-    organizer ?? null,
+    `UPDATE events SET name = ?, url = ?, date = ?, venue = ?, memo = ? WHERE id = ?`,
+    fields.name,
+    fields.url,
+    fields.date,
+    fields.venue,
+    fields.memo,
     id,
   );
 }
