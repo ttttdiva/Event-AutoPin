@@ -1460,6 +1460,7 @@ export default function CircleListScreen() {
               mapFmpRequestKey={mapFmpRequest?.key ?? null}
               mapFmpStartedAt={mapFmpRequest?.startedAt ?? null}
               circles={filteredCircles}
+              orientationCandidates={circles}
               maps={maps}
               showFilters={viewMode === "map"}
               onMapLongPress={handleMapLongPress}
@@ -2221,6 +2222,8 @@ export default function CircleListScreen() {
         <InputScrollView style={{ flexGrow: 0, flexShrink: 0, maxHeight: "45%" }}>
         <CollapsibleHeader
           compact={viewMode === "split"}
+          mapOnly={viewMode === "map"}
+          onShowList={() => handleViewModeChange("list")}
           routeEnabled={routeEnabled}
           onToggleRoute={showMap ? () => setRouteEnabled(value => !value) : undefined}
           onRouteInfo={() => mapViewRef.current?.showRouteInfo()}

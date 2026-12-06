@@ -234,6 +234,21 @@ export function runFilterHeaderTests() {
     });
     assert(!inPressable, '進捗テキストは Pressable の中に入れない');
 
+    props.mapOnly = true;
+    props.isShoppingMode = false;
+    props.priorityFilter = new Set([5]);
+    let returnedToList = false;
+    props.onShowList = () => { returnedToList = true; };
+    act(() => render());
+    const filterButton = () => tree.root.findAllByType('Pressable').find((n: any) => n.props.accessibilityLabel === 'フィルター');
+    if (filterButton().props.accessibilityState.expanded) act(() => filterButton().props.onPress());
+    assert(!text(tree.root).includes('優先度: 通常'), 'マップのみでは条件の重複行を閉じた時に表示しない');
+    assert(text(filterButton()).includes('1'), 'マップのみでは有効な条件数をフィルターボタンに表示');
+    const listButton = tree.root.findAllByType('Pressable').find((n: any) => n.props.accessibilityLabel === 'サークル一覧に戻る');
+    act(() => listButton.props.onPress());
+    assert(returnedToList, '一覧ボタンは一覧へ戻る');
+    act(() => filterButton().props.onPress());
+    assert(text(tree.root).includes('優先度: 通常'), 'フィルターを開くと既存の条件が確認できる');
     console.log('フィルター行の高さ・IME中タップ・全条件の選択と解除を検証しました');
   } finally {
     if (tree) act(() => tree.unmount());

@@ -1,6 +1,7 @@
 import {
   calculatePinDisplayGeometry,
   getMapPinSpaceSpan,
+  inferMapPinOrientation,
   isPointInsideMapPinTouchTarget,
 } from "./map-pin-layout";
 
@@ -34,6 +35,17 @@ export function runMapPinLayoutTests(): void {
     getMapPinSpaceSpan("A-１１,１２,１３") === 3,
     "full-width numbers should be normalized",
   );
+
+  const origin = { id: 1, space: "エ-03,04", hall: "A", mapNumber: 1, pinX: 0.5, pinY: 0.5 };
+  const adjacent = { ...origin, id: 2, space: "エ-05", pinX: 0.55, pinY: 0.5 };
+  const size = { w: 1000, h: 500 };
+  assert(inferMapPinOrientation(origin, [adjacent], size) === "horizontal", "horizontal neighboring spaces");
+  assert(inferMapPinOrientation(origin, [{ ...adjacent, pinX: 0.5, pinY: 0.6 }], size) === "vertical", "vertical neighboring spaces");
+  assert(inferMapPinOrientation(origin, [{ ...adjacent, mapNumber: 2 }], size) === "vertical", "ignore other map");
+  assert(inferMapPinOrientation(origin, [{ ...adjacent, hall: "B" }], size) === "vertical", "ignore other hall");
+  assert(inferMapPinOrientation(origin, [{ ...adjacent, space: "ロ-05" }], size) === "vertical", "ignore other block");
+  assert(inferMapPinOrientation(origin, [{ ...adjacent, pinX: 0.53, pinY: 0.54 }], size) === "horizontal", "use image pixels, not normalized distances");
+  assert(inferMapPinOrientation(origin, [], size) === "vertical", "preserve existing direction as fallback");
 
   const base = calculatePinDisplayGeometry({
     naturalSize: { w: 2400, h: 3400 },

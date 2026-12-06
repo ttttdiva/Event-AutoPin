@@ -23,6 +23,7 @@ import {
   type LayoutChangeEvent,
 } from "react-native";
 import { Image } from "expo-image";
+import FontAwesome from "@expo/vector-icons/FontAwesome";
 import {
   GestureDetector,
   Gesture,
@@ -50,7 +51,8 @@ import {
   calculatePinDisplayGeometry,
   getMapPinSpaceSpan,
   isPointInsideMapPinTouchTarget,
-  type MapPinOrientation,
+  inferMapPinOrientation,
+  type MapPinOrientationMode,
 } from "@/lib/map-pin-layout";
 import {
   calculateFocalPinchTransform,
@@ -63,13 +65,10 @@ const DEFAULT_PIN_MAP_OFFSET_X = 0;
 const DEFAULT_PIN_MAP_OFFSET_Y = 0;
 const MIN_PIN_MAP_DIMENSION = 10;
 const MAX_PIN_MAP_DIMENSION = 160;
-const MIN_PIN_MAP_OFFSET = -160;
-const MAX_PIN_MAP_OFFSET = 160;
 const MIN_PIN_TOUCH_SIZE = 28;
 const MIN_MAP_SCALE = 0.5;
 const MAX_MAP_SCALE = 5;
 const PIN_MAP_DIMENSION_STEP = 2;
-const PIN_MAP_OFFSET_STEP = 2;
 const PIN_FILL_ALPHA = 0.36;
 const PIN_OUTLINE_ALPHA = 0.76;
 const PIN_Z_INDEX = 1;
@@ -90,6 +89,7 @@ interface MapViewProps {
   /** Non-personal request identity used to reject stale paint callbacks. */
   mapFmpRequestKey?: string | null;
   circles: Circle[];
+  orientationCandidates?: readonly Circle[];
   maps: EventMapType[];
   onCirclePress?: (circle: Circle) => void;
   onMapLongPress?: (
@@ -305,6 +305,7 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
       mapFmpStartedAt,
       mapFmpRequestKey,
       circles,
+      orientationCandidates = circles,
       maps,
       onCirclePress,
       onMapLongPress,
@@ -348,10 +349,18 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
     const [routeInfoVisible, setRouteInfoVisible] = useState(false);
     const [pinMapWidth, setPinMapWidth] = useState(DEFAULT_PIN_MAP_WIDTH);
     const [pinMapHeight, setPinMapHeight] = useState(DEFAULT_PIN_MAP_HEIGHT);
-    const [pinMapOffsetX, setPinMapOffsetX] = useState(DEFAULT_PIN_MAP_OFFSET_X);
-    const [pinMapOffsetY, setPinMapOffsetY] = useState(DEFAULT_PIN_MAP_OFFSET_Y);
+    const [pinSettingsExpanded, setPinSettingsExpanded] = useState(false);
     const [pinOrientation, setPinOrientation] =
-      useState<MapPinOrientation>("vertical");
+      useState<MapPinOrientationMode>("vertical");
+    const autoOrientations = useMemo(() => {
+      const result = new Map<number, "vertical" | "horizontal">();
+      if (pinOrientation === "auto" && naturalSize) {
+        for (const circle of circles) {
+          result.set(circle.id, inferMapPinOrientation(circle, orientationCandidates, naturalSize));
+        }
+      }
+      return result;
+    }, [pinOrientation, naturalSize, circles, orientationCandidates]);
     const [pendingFocusCircleId, setPendingFocusCircleId] = useState<
       number | null
     >(null);
@@ -489,10 +498,10 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
           normalizedY: circle.pinY,
           pinWidth: pinMapWidth,
           pinHeight: pinMapHeight,
-          pinOffsetX: pinMapOffsetX,
-          pinOffsetY: pinMapOffsetY,
+          pinOffsetX: DEFAULT_PIN_MAP_OFFSET_X,
+          pinOffsetY: DEFAULT_PIN_MAP_OFFSET_Y,
           span: getMapPinSpaceSpan(circle.space),
-          orientation: pinOrientation,
+          orientation: pinOrientation === "auto" ? autoOrientations.get(circle.id) ?? "vertical" : pinOrientation,
         });
         if (!geometry) return false;
 
@@ -529,8 +538,7 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
         savedTranslateY,
         pinMapWidth,
         pinMapHeight,
-        pinMapOffsetX,
-        pinMapOffsetY,
+        autoOrientations,
         pinOrientation,
       ],
     );
@@ -618,10 +626,10 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
           normalizedY: circle.pinY,
           pinWidth: pinMapWidth,
           pinHeight: pinMapHeight,
-          pinOffsetX: pinMapOffsetX,
-          pinOffsetY: pinMapOffsetY,
+          pinOffsetX: DEFAULT_PIN_MAP_OFFSET_X,
+          pinOffsetY: DEFAULT_PIN_MAP_OFFSET_Y,
           span: getMapPinSpaceSpan(circle.space),
-          orientation: pinOrientation,
+          orientation: pinOrientation === "auto" ? autoOrientations.get(circle.id) ?? "vertical" : pinOrientation,
         });
       },
       [
@@ -629,8 +637,7 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
         displaySize,
         pinMapWidth,
         pinMapHeight,
-        pinMapOffsetX,
-        pinMapOffsetY,
+        autoOrientations,
         pinOrientation,
       ],
     );
@@ -830,13 +837,6 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
       );
     }
 
-    function adjustPinOffset(
-      setter: Dispatch<SetStateAction<number>>,
-      delta: number,
-    ) {
-      setter((value) => clamp(value + delta, MIN_PIN_MAP_OFFSET, MAX_PIN_MAP_OFFSET));
-    }
-
     function handlePinPress(circle: Circle) {
       setHighlightedCircleId(circle.id);
       if (onCirclePress) onCirclePress(circle);
@@ -893,234 +893,95 @@ const MapViewComponent = forwardRef<MapViewHandle, MapViewProps>(
           </View>
         )}
 
-        {/* フィルターチップ */}
+        {/* マップ専用の操作バー。閉じているときは1行だけ。 */}
         {showFilters && (
-          <View style={styles.filterRow}>
-            {priorityOptions.map((opt) => {
-              const isActive = colorFilter.has(opt.value);
-              return (
-                <Pressable
-                  key={opt.value}
-                  style={[
-                    styles.filterChip,
-                    { borderColor: opt.color },
-                    isActive && { backgroundColor: opt.bgColor },
-                    !isActive && colorFilter.size > 0 && { opacity: 0.35 },
-                  ]}
-                  onPress={() => toggleColorFilter(opt.value)}
-                >
-                  <View
-                    style={[styles.filterDot, { backgroundColor: opt.color }]}
-                  />
-                  <Text style={[styles.filterChipText, { color: opt.color }]}>
-                    {opt.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-            <View style={styles.filterDivider} />
-            <View style={styles.pinControlGroup}>
-              <Text
-                style={[
-                  styles.pinControlLabel,
-                  { color: colors.textSecondary },
-                ]}
-              >
-                幅{pinMapWidth}
-              </Text>
-              <Pressable
-                onPress={() =>
-                  adjustPinDimension(
-                    setPinMapWidth,
-                    -PIN_MAP_DIMENSION_STEP,
-                  )
-                }
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary, paddingHorizontal: 8 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  -
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() =>
-                  adjustPinDimension(
-                    setPinMapWidth,
-                    PIN_MAP_DIMENSION_STEP,
-                  )
-                }
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary, paddingHorizontal: 8 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  +
-                </Text>
-              </Pressable>
-              <Text
-                style={[
-                  styles.pinControlLabel,
-                  { color: colors.textSecondary },
-                ]}
-              >
-                高{pinMapHeight}
-              </Text>
-              <Pressable
-                onPress={() =>
-                  adjustPinDimension(
-                    setPinMapHeight,
-                    -PIN_MAP_DIMENSION_STEP,
-                  )
-                }
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary, paddingHorizontal: 8 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  -
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() =>
-                  adjustPinDimension(
-                    setPinMapHeight,
-                    PIN_MAP_DIMENSION_STEP,
-                  )
-                }
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary, paddingHorizontal: 8 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  +
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() =>
-                  setPinOrientation((value) =>
-                    value === "vertical" ? "horizontal" : "vertical",
-                  )
-                }
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  {pinOrientation === "vertical" ? "縦" : "横"}
-                </Text>
-              </Pressable>
-              <Text
-                style={[
-                  styles.pinControlLabel,
-                  { color: colors.textSecondary },
-                ]}
-              >
-                X{pinMapOffsetX}
-              </Text>
-              <Pressable
-                onPress={() => adjustPinOffset(setPinMapOffsetX, -PIN_MAP_OFFSET_STEP)}
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary, paddingHorizontal: 8 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  -
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => adjustPinOffset(setPinMapOffsetX, PIN_MAP_OFFSET_STEP)}
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary, paddingHorizontal: 8 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  +
-                </Text>
-              </Pressable>
-              <Text
-                style={[
-                  styles.pinControlLabel,
-                  { color: colors.textSecondary },
-                ]}
-              >
-                Y{pinMapOffsetY}
-              </Text>
-              <Pressable
-                onPress={() => adjustPinOffset(setPinMapOffsetY, -PIN_MAP_OFFSET_STEP)}
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary, paddingHorizontal: 8 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  -
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => adjustPinOffset(setPinMapOffsetY, PIN_MAP_OFFSET_STEP)}
-                style={[
-                  styles.filterChip,
-                  { borderColor: colors.textSecondary, paddingHorizontal: 8 },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    { color: colors.textSecondary },
-                  ]}
-                >
-                  +
-                </Text>
+          <View style={{ borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }}>
+            <View style={styles.filterRow}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}
+                style={styles.priorityScroll} contentContainerStyle={styles.priorityRow}>
+                {priorityOptions.map((opt) => {
+                  const isActive = colorFilter.has(opt.value);
+                  return (
+                    <Pressable key={opt.value} accessibilityRole="checkbox"
+                      accessibilityLabel={opt.label} accessibilityState={{ checked: isActive }}
+                      style={[
+                        styles.filterChip,
+                        { borderColor: opt.color },
+                        isActive && { backgroundColor: opt.bgColor },
+                        !isActive && colorFilter.size > 0 && { opacity: 0.35 },
+                      ]}
+                      onPress={() => toggleColorFilter(opt.value)}>
+                      <View style={[styles.filterDot, { backgroundColor: opt.color }]} />
+                      <Text numberOfLines={1} style={[styles.filterChipText, { color: opt.color }]}>{opt.label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+              <View style={[styles.filterDivider, { backgroundColor: colors.border }]} />
+              <Pressable testID="map-pin-settings-toggle" accessibilityRole="button"
+                accessibilityLabel="ピン設定" accessibilityState={{ expanded: pinSettingsExpanded }}
+                onPress={() => setPinSettingsExpanded(v => !v)} style={styles.pinSettingsToggle}>
+                <Text numberOfLines={1} style={[styles.filterChipText, { color: colors.textSecondary }]}>ピン設定</Text>
+                <FontAwesome name={pinSettingsExpanded ? "caret-up" : "caret-down"} size={12} color={colors.textSecondary} />
               </Pressable>
             </View>
+            {pinSettingsExpanded && (
+              <View testID="map-pin-settings" style={[styles.pinSettingsPanel, { borderTopColor: colors.border }]}>
+                <View style={styles.pinSettingsRow}>
+                  <Text style={[styles.pinControlLabel, { color: colors.textSecondary }]}>サイズ</Text>
+                  {([
+                    ["幅", "width", pinMapWidth, setPinMapWidth],
+                    ["高", "height", pinMapHeight, setPinMapHeight],
+                  ] as const).map(([label, key, value, setter]) => (
+                    <View key={key} style={styles.pinDimensionGroup}>
+                      <Text style={[styles.pinDimensionLabel, { color: colors.textSecondary }]}>{label}</Text>
+                      <View style={[styles.pinStepper, { borderColor: colors.border }]}>
+                        <Pressable testID={'map-pin-' + key + '-decrease'} accessibilityRole="button"
+                          accessibilityLabel={label + "を小さく"} disabled={value <= MIN_PIN_MAP_DIMENSION}
+                          onPress={() => adjustPinDimension(setter, -PIN_MAP_DIMENSION_STEP)}
+                          style={[styles.pinStepButton, { opacity: value <= MIN_PIN_MAP_DIMENSION ? 0.35 : 1 }]}>
+                          <Text style={[styles.pinStepText, { color: colors.text }]}>−</Text>
+                        </Pressable>
+                        <Text style={[styles.pinDimensionValue, { color: colors.text }]}>{value}</Text>
+                        <Pressable testID={'map-pin-' + key + '-increase'} accessibilityRole="button"
+                          accessibilityLabel={label + "を大きく"} disabled={value >= MAX_PIN_MAP_DIMENSION}
+                          onPress={() => adjustPinDimension(setter, PIN_MAP_DIMENSION_STEP)}
+                          style={[styles.pinStepButton, { opacity: value >= MAX_PIN_MAP_DIMENSION ? 0.35 : 1 }]}>
+                          <Text style={[styles.pinStepText, { color: colors.text }]}>＋</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+                <View style={styles.pinSettingsRow}>
+                  <Text style={[styles.pinControlLabel, { color: colors.textSecondary }]}>縦横</Text>
+                  <View style={[styles.pinOrientationGroup, { borderColor: colors.border }]}>
+                    {([["vertical", "縦"], ["horizontal", "横"], ["auto", "自動"]] as const).map(([value, label]) => (
+                      <Pressable key={value} testID={'map-pin-orientation-' + value} accessibilityRole="radio"
+                        accessibilityState={{ checked: pinOrientation === value }} onPress={() => setPinOrientation(value)}
+                        style={[styles.pinOrientationButton, pinOrientation === value && { backgroundColor: colors.tint }]}>
+                        <Text style={[styles.filterChipText, { color: pinOrientation === value ? "#fff" : colors.text }]}>{label}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+                <View style={styles.pinSettingsActions}>
+                  <Pressable testID="map-pin-settings-reset" accessibilityRole="button"
+                    onPress={() => {
+                      setPinMapWidth(DEFAULT_PIN_MAP_WIDTH);
+                      setPinMapHeight(DEFAULT_PIN_MAP_HEIGHT);
+                      setPinOrientation("vertical");
+                    }} style={[styles.pinActionButton, { borderColor: colors.border }]}>
+                    <Text style={[styles.filterChipText, { color: colors.text }]}>リセット</Text>
+                  </Pressable>
+                  <Pressable testID="map-pin-settings-apply" accessibilityRole="button"
+                    onPress={() => setPinSettingsExpanded(false)}
+                    style={[styles.pinActionButton, { borderColor: colors.tint, backgroundColor: colors.tint }]}>
+                    <Text style={[styles.filterChipText, { color: "#fff" }]}>適用</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
           </View>
         )}
 
@@ -1343,34 +1204,39 @@ const styles = StyleSheet.create({
   filterRow: {
     flexDirection: "row",
     paddingHorizontal: 8,
-    paddingVertical: 6,
+    paddingVertical: 4,
     gap: 6,
-    flexWrap: "wrap",
     alignItems: "center",
+    minHeight: 38,
   },
+  priorityScroll: { flex: 1, minWidth: 0 },
+  priorityRow: { alignItems: "center", gap: 5 },
   filterChip: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
+    gap: 3,
+    paddingHorizontal: 8,
+    minHeight: 28,
+    borderRadius: 14,
     borderWidth: 1.5,
   },
-  filterDot: { width: 8, height: 8, borderRadius: 4 },
+  filterDot: { width: 7, height: 7, borderRadius: 4 },
   filterChipText: { fontSize: 11, fontWeight: "600" },
-  filterDivider: { width: 1, height: 16 },
-  pinControlGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    flexWrap: "wrap",
-  },
-  pinControlLabel: {
-    fontSize: 10,
-    minWidth: 32,
-    textAlign: "center",
-  },
+  filterDivider: { width: StyleSheet.hairlineWidth, height: 22 },
+  pinSettingsToggle: { flexDirection: "row", alignItems: "center", justifyContent: "center", minHeight: 34, gap: 5, paddingHorizontal: 4 },
+  pinSettingsPanel: { paddingHorizontal: 10, paddingVertical: 8, gap: 7, borderTopWidth: StyleSheet.hairlineWidth },
+  pinSettingsRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  pinControlLabel: { fontSize: 12, width: 42, fontWeight: "600" },
+  pinDimensionGroup: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 3 },
+  pinDimensionLabel: { fontSize: 11 },
+  pinStepper: { flex: 1, flexDirection: "row", alignItems: "center", borderWidth: 1, borderRadius: 8, minWidth: 0 },
+  pinStepButton: { minHeight: 34, flex: 1, alignItems: "center", justifyContent: "center" },
+  pinStepText: { fontSize: 18, fontWeight: "500" },
+  pinDimensionValue: { fontSize: 12, minWidth: 26, textAlign: "center", fontVariant: ["tabular-nums"] },
+  pinOrientationGroup: { flex: 1, flexDirection: "row", borderWidth: 1, borderRadius: 8, overflow: "hidden" },
+  pinOrientationButton: { flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center" },
+  pinSettingsActions: { flexDirection: "row", justifyContent: "space-between", paddingLeft: 48, gap: 8 },
+  pinActionButton: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 32, borderWidth: 1, borderRadius: 8 },
   mapArea: { flex: 1, overflow: "hidden", backgroundColor: "#1a1a2e" },
   routeNumber: { position: "absolute", backgroundColor: "#155eef", borderRadius: 10, height: 20, alignItems: "center", justifyContent: "center" },
   routeStart: { position: "absolute", backgroundColor: "#343434", borderRadius: 10, width: 20, height: 20, alignItems: "center", justifyContent: "center" },

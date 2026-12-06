@@ -61,6 +61,8 @@ const ShoppingElapsed = React.memo(function ShoppingElapsed({
 
 interface CollapsibleHeaderProps {
   compact?: boolean;
+  mapOnly?: boolean;
+  onShowList?: () => void;
   routeEnabled?: boolean;
   onToggleRoute?: () => void;
   onRouteInfo?: () => void;
@@ -105,7 +107,7 @@ interface CollapsibleHeaderProps {
 }
 
 export default function CollapsibleHeader({
-  compact = false, onBack, routeEnabled = false, onToggleRoute, onRouteInfo,
+  compact = false, mapOnly = false, onShowList, onBack, routeEnabled = false, onToggleRoute, onRouteInfo,
   globalSearchEnabled,
   searchQuery, onSearchChange,
   statusFilter, onStatusFilterChange,
@@ -170,7 +172,10 @@ export default function CollapsibleHeader({
   return (
     <View style={[styles.container, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
       {/* 常時表示の行: インポート + 買い物状態 + 展開ボタン */}
-      <View style={[styles.topRow, compact && { paddingVertical: 2, paddingHorizontal: 6 }]}>
+      <View style={[styles.topRow, (compact || mapOnly) && { paddingVertical: 2, paddingHorizontal: 6 }, mapOnly && !isShoppingMode && { flexWrap: 'nowrap', gap: 5 }]}>
+        {mapOnly && onShowList && <Pressable accessibilityRole="button" accessibilityLabel="サークル一覧に戻る" onPress={onShowList} style={styles.expandBtn}>
+          <FontAwesome name="list-ul" size={17} color={colors.textSecondary} />
+        </Pressable>}
         {compact && <Pressable accessibilityRole="button" accessibilityLabel="戻る" onPress={onBack} style={styles.expandBtn}><FontAwesome name="arrow-left" size={16} color={colors.tint} /></Pressable>}
         {onImport && !compact && (
           <Pressable style={[styles.importBtn, { backgroundColor: colors.tint }]} onPress={onImport}>
@@ -234,12 +239,15 @@ export default function CollapsibleHeader({
 
         )}
 
-        <Pressable style={styles.expandBtn} onPress={toggleExpand}>
+        <Pressable style={styles.expandBtn} onPress={toggleExpand} accessibilityRole="button" accessibilityLabel="フィルター" accessibilityState={{ expanded }}>
           <FontAwesome name={expanded ? 'chevron-up' : 'filter'} size={14} color={colors.textSecondary} />
+          {mapOnly && activeConditions.length > 0 && <View style={[styles.filterBadge, { backgroundColor: colors.tint }]}>
+            <Text style={styles.filterBadgeText}>{activeConditions.length}</Text>
+          </View>}
         </Pressable>
       </View>
 
-      {activeConditions.length > 0 && (!compact || expanded) && (
+      {activeConditions.length > 0 && ((!compact && !mapOnly) || expanded) && (
         <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 6 }}>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
             {activeConditions.map((condition) => (
@@ -604,6 +612,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  filterBadge: { position: 'absolute', top: 0, right: 0, borderRadius: 8, minWidth: 15, height: 15, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 2 },
+  filterBadgeText: { fontSize: 9, color: '#fff', fontWeight: '700' },
   expandedContent: {
     paddingHorizontal: 12,
     paddingBottom: 8,

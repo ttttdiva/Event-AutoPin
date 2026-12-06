@@ -31,6 +31,7 @@ async function runRecommendedRouteUiTests() {
     react: h.react, 'react/jsx-runtime': { jsx, jsxs: jsx },
     'react-native': { StyleSheet: { create: x => x, absoluteFillObject: {}, hairlineWidth: 1 }, View: 'View', Text: 'Text', Pressable: 'Pressable', Modal: 'Modal', ScrollView: 'ScrollView', Alert: { alert: (...args) => alerts.push(args) }, useWindowDimensions: () => ({ width: 400, height: 800 }) },
     'expo-image': { Image: 'Image' },
+    '@expo/vector-icons/FontAwesome': 'Icon',
     'react-native-gesture-handler': { GestureDetector: 'GestureDetector', GestureHandlerRootView: 'GestureHandlerRootView', Gesture: gesture },
     'react-native-reanimated': { __esModule: true, default: { View: 'Animated.View' }, useSharedValue: initial => h.react.useRef({ value: initial }).current, useAnimatedStyle: fn => fn(), withTiming: x => x, runOnJS: fn => fn },
     '@/constants/Colors': { getColors: () => ({ background: '#000', text: '#fff', textSecondary: '#aaa', border: '#555', tint: '#00f' }) },
@@ -132,6 +133,39 @@ async function runRecommendedRouteUiTests() {
     assert.match(text(tree), /地図・座標不明 1件/);
     props = { ...props, maps, routeEnabled: false }; tree = h.render(Component, props);
     assert.match(text(tree), /読み込み/);
+    props = { ...props, maps, showFilters: true, routeEnabled: false,
+      parentPriorityFilter: new Set(), parentStatusFilter: new Set(),
+      circles: [{ ...circle(1, 2, 15), space: 'A-01,02', pinX: .2 }, { ...circle(2, 2, 10), space: 'A-03', pinX: .3 }] };
+    tree = h.render(Component, props);
+    loadImage();
+    const press = id => { byId(id).props.onPress(); tree = h.render(Component, props); };
+    const firstPin = () => find(tree, n => typeof n.type === 'function' && ['StaticPin', 'DraggablePin'].includes(n.type.name))[0].props;
+    assert.equal(byId('map-pin-settings'), undefined, '初期状態では詳細設定を表示しない');
+    assert.equal(byId('map-pin-settings-toggle').props.accessibilityState.expanded, false);
+    const initialPin = firstPin();
+    press('map-pin-settings-toggle');
+    assert.ok(byId('map-pin-settings'));
+    assert.equal(byId('map-pin-settings-toggle').props.accessibilityState.expanded, true);
+    assert.equal(byId('map-pin-orientation-vertical').props.accessibilityState.checked, true);
+    press('map-pin-width-increase');
+    assert.ok(firstPin().width > initialPin.width);
+    press('map-pin-height-decrease');
+    assert.ok(firstPin().height < initialPin.height);
+    press('map-pin-orientation-auto');
+    assert.equal(byId('map-pin-orientation-auto').props.accessibilityState.checked, true);
+    assert.ok(firstPin().width > initialPin.width * 2);
+    press('map-pin-orientation-horizontal');
+    assert.equal(byId('map-pin-orientation-horizontal').props.accessibilityState.checked, true);
+    assert.ok(firstPin().width > initialPin.width * 2);
+    press('map-pin-settings-apply');
+    assert.equal(byId('map-pin-settings'), undefined);
+    assert.ok(firstPin().width > initialPin.width * 2, '閉じた後も設定を維持');
+    press('map-pin-settings-toggle');
+    press('map-pin-settings-reset');
+    assert.equal(firstPin().width, initialPin.width);
+    assert.equal(firstPin().height, initialPin.height);
+    assert.equal(byId('map-pin-orientation-vertical').props.accessibilityState.checked, true);
+    assert.ok(!find(byId('map-pin-settings'), n => ['X', 'Y', '位置'].includes(text(n))).length, '座標欄なし');
 
   } finally { h.unmount(); delete require.cache[componentPath]; Module._load = originalLoad; }
 }
