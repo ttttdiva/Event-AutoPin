@@ -6,9 +6,9 @@
     "date": "2026-12-05"
   },
   "mobile": {
-    "version": "1.4.93",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.93/EventAutoPin.apk",
-    "notes": "v1.4.93 release",
+    "version": "1.4.94",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.94/EventAutoPin.apk",
+    "notes": "画像ビューアの初回表示時のぼけと拡大時の解像度低下を修正",
     "date": "2026-12-06"
   }
 }
