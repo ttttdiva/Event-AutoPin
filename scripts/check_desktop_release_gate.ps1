@@ -9,6 +9,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Git emits UTF-8; Windows PowerShell can otherwise decode it using the OEM code page.
+$utf8 = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
 
 function Run([string]$Exe, [string[]]$Arguments) {
     $value = @(& $Exe @Arguments 2>&1)
@@ -194,6 +198,6 @@ try {
     if ($mismatches.Count) { 'MISMATCHES:'; $mismatches | ForEach-Object { "- $_" } }
     if ($FailOnMismatch -and $mismatches.Count) { exit 1 }
 } catch {
-    Write-Error $_.Exception.Message
+    [Console]::Error.WriteLine($_.Exception.Message)
     exit 1
 }

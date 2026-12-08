@@ -57,9 +57,10 @@ def repositories(tmp_path: Path, version: str = "1.2.3") -> tuple[Path, Path]:
         "desktop": {
             "version": version,
             "url": f"https://github.com/test/public/releases/download/desktop-v{version}/EventAutoPin.exe",
+            "notes": "画像表示を改善",
         }
     }
-    (public / "latest.json").write_text(json.dumps(latest), encoding="utf-8")
+    (public / "latest.json").write_text(json.dumps(latest, ensure_ascii=False), encoding="utf-8")
     commit(private)
     commit(public)
     return private, public
@@ -124,8 +125,14 @@ def test_strict_gate_accepts_linked_source_worktree_and_rejects_nonroot_child(tm
     assert linked_result.returncode == 0, linked_result.stdout + linked_result.stderr
 
     child_result = run(private / "desktop-app", public, tmp_path)
-    assert child_result.returncode != 0
-    assert "must be the git working-tree root" in child_result.stderr.lower()
+    assert child_result.returncode == 1, child_result.stdout + child_result.stderr
+    assert child_result.stderr.startswith("SourceRoot must be the Git working-tree root: ")
+    assert child_result.stderr.rstrip().endswith("desktop-app")
+
+    public_child_result = run(private, public / "desktop-app", tmp_path)
+    assert public_child_result.returncode == 1, public_child_result.stdout + public_child_result.stderr
+    assert public_child_result.stderr.startswith("PublicRoot must be the Git working-tree root: ")
+    assert public_child_result.stderr.rstrip().endswith("desktop-app")
 
 
 def test_strict_gate_rejects_source_changed_without_version_or_release_metadata(tmp_path: Path) -> None:
@@ -149,7 +156,7 @@ def test_strict_gate_rejects_internal_version_latest_url_and_asset_mismatches(tm
     commit(private, "bad versions")
     latest = json.loads((public / "latest.json").read_text(encoding="utf-8"))
     latest["desktop"]["url"] = "https://example.invalid/wrong.exe"
-    (public / "latest.json").write_text(json.dumps(latest), encoding="utf-8")
+    (public / "latest.json").write_text(json.dumps(latest, ensure_ascii=False), encoding="utf-8")
     commit(public, "bad latest")
 
     result = run(private, public, tmp_path, asset="wrong.exe", base="HEAD^")
