@@ -62,19 +62,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync_public_repo.ps1
 
 このscriptはcommit、push、Release upload、`latest.json` 更新をしません。適用後は公開先で `git status --short --branch` と `git diff` を確認し、`docs/release-checklist.md` に従います。
 
-## CI
+## ローカル検証（クラウドCI廃止）
 
-Private側 `.github/workflows/private-public-sync.yml` は最小権限 `contents: read` で次を実行します。
+Private checkout で通常のソース検証は scripts/check.ps1、公開整合性の検証は scripts/check-public.ps1 を使用する。
 
-1. dependency closure checkerとfocused Python tests
-2. 認証情報を永続化しないPublic checkoutに対するPrivate→Public dry-run（secret scanとexact diffを含む）
-3. `scripts/check_desktop_release_gate.ps1 -FailOnMismatch` によるPrivate/Public desktop source、3箇所のversion、`desktop-v<version>` の `EventAutoPin.exe`、`latest.json.desktop` の一致確認
+- pwsh -NoProfile -File scripts/check-public.ps1 -Mode Gate : dependency closure、focused tests、匿名取得したPublic checkoutに対するdry-run（secret scan・exact diff）、FailOnMismatch付きstrict desktop release gate。必要に応じて -Base に変更前SHAを指定する。
+- pwsh -NoProfile -File scripts/check-public.ps1 -Mode Build : 公開repositoryのみを一時ディレクトリに匿名取得し、Python依存・compile・pytest（従来と同じcanonical OCR reference assertionのみ除外）、desktop TypeScript/test/Vite/Tauri debug build、shopping TypeScript/test/Expo prebuild/Gradle debug APK buildを行う。
+- -Mode All は両方を実施。-Plan は実行予定の表示のみ。検証用cloneとvenvは終了時に回収する。
 
-`.github/workflows/public-source-build.yml` はPrivate sourceをcheckoutせず、Public repositoryだけを匿名取得します。Private secretを環境変数へ渡さず、PublicのPythonについてrequirements install、dependency closure、compile、公開manifest内のpytest suiteを実行します。Private側だけに保持するcanonical OCR reference reportを直接読む1 assertionだけはnode IDで明示除外し、それ以外の公開Python testsを実行します。desktopについてTypeScript/test/Vite/Tauri debug buildを、shopping appについてTypeScript/test/Expo prebuild/Gradle debug APK buildを行います。どちらのworkflowもSHA固定action、最小permissions、concurrency cancelを使用し、commit・push・Release upload・metadata更新は行いません。
-
-`.github/` は公開同期scriptの保護対象なので、manifest同期ではPublic側workflowを新規作成・更新できません。初回導入時とworkflow変更時は、Private側の `.github/workflows/public-source-build.yml` だけを内容review後にPublic checkoutへ別作業・別commitでcopyし、Public側の差分とリモート反映を確認してください。GitHub Actionsの完了は待たず、成功を完了条件にしません。`.github/` をmanifest管理可能に変更する、Public workflowからPrivate repositoryをcheckoutする、またはPrivate用credential/secretsをPublic workflowへ設定・受け渡す方法で自動化してはいけません。Public側でこのworkflowがinstall済みであることは、source同期完了とは別の運用ゲートとして確認します。
-
-desktop sourceが変わったのにversion、Release asset、`latest.json`、またはPublic syncが古い場合、strict gateは意図的に失敗します。先にrelease checklistのローカル検証・配布整合性確認を完了し、strict gateを成功させてください。CIのgreenは待ちません。
+公開同期manifest、secret scan、strict gate、リリース資産・version・latest.jsonの一致確認は維持する。公開workflowは廃止し、GitHub Actionsの実行や成否を完了条件にしない。Public側にPrivate credential/secretsを配置してはならない。
 
 ## テスト
 
