@@ -56,7 +56,7 @@ def test_first_time_site_uses_only_headers_for_llm_mapping():
     assert len(circles) == 1
     assert circles[0].name == "秘密のサークル名"
     assert circles[0].space == "A-01"
-    assert circles[0].twitter_url == "https://twitter.com/example_user"
+    assert circles[0].twitter_url == "https://x.com/example_user"
     assert len(client.prompts) == 1
     assert "ブース" in client.prompts[0]
     assert "秘密のサークル名" not in client.prompts[0]

@@ -7,6 +7,7 @@ from collections import Counter
 from urllib.parse import urljoin, urlparse
 
 from ..models import Circle, Event, EventMap, SiteConfig
+from ..utils.url_validation import normalize_twitter_profile_url
 
 
 # BOM・ゼロ幅文字（列名比較の邪魔になる）
@@ -334,6 +335,10 @@ class BaseSiteAdapter(ABC):
             if parsed.scheme.lower() not in {'http', 'https'} or not host:
                 continue
             if host in {'x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'}:
+                normalized = normalize_twitter_profile_url(url)
+                if not normalized:
+                    continue
+                url = normalized
                 field = 'twitter_url'
             elif host == 'pixiv.net' or host.endswith('.pixiv.net'):
                 field = 'pixiv_url'

@@ -60,13 +60,16 @@ def test_direct_table_rejects_partially_unknown_headers():
     [
         ('<a href="https://circle.wix.com/home">Web</a>', None, "https://circle.wix.com/home"),
         ('<a href="https://x.com/circle">X</a>', "https://x.com/circle", None),
+        ('<a href="https://x.com/ kritannica">X</a>', "https://x.com/kritannica", None),
+        ('<a href="https://x.com/%20kritannica">X</a>', "https://x.com/kritannica", None),
+        ('<a href="https://x.com/ search">X</a><a href="https://x.com/ valid_user">X</a>', "https://x.com/valid_user", None),
         (
             '<a href="https://circle.example/">Web</a><a href="https://x.com/circle">X</a>',
             "https://x.com/circle", "https://circle.example/",
         ),
         (
             '<a href="https://twitter.com/circle">X</a><a href="https://circle.example/">Web</a>',
-            "https://twitter.com/circle", "https://circle.example/",
+            "https://x.com/circle", "https://circle.example/",
         ),
         ('https://circle.example/', None, "https://circle.example/"),
         ('<a href="//circle.example/">Web</a>', None, "https://circle.example/"),

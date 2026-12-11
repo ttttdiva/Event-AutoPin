@@ -3,7 +3,7 @@
 import re
 import unicodedata
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 
 _TWITTER_PROFILE_RE = re.compile(r"^/?@?([A-Za-z0-9_]{1,15})/?$")
@@ -43,7 +43,10 @@ def normalize_twitter_profile_url(value: object) -> Optional[str]:
         "www.twitter.com",
     }:
         return None
-    match = _TWITTER_PROFILE_RE.fullmatch(parsed.path)
+    # 公式一覧の href に混入する空白（例: / kritannica）を
+    # プロフィールのパスだけで除去する。ホストやクエリは変更しない。
+    path = re.sub(r"\s+", "", unicodedata.normalize("NFKC", unquote(parsed.path)))
+    match = _TWITTER_PROFILE_RE.fullmatch(path)
     if not match:
         return None
 

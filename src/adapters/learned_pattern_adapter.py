@@ -14,6 +14,7 @@ from ..core import BaseSiteAdapter
 from ..models import Circle, Event, EventMap, SiteType
 from ..utils.pattern_manager import PatternManager
 from ..utils.llm_client import LLMClient
+from ..utils.url_validation import normalize_twitter_profile_url
 
 logger = logging.getLogger(__name__)
 
@@ -532,24 +533,16 @@ class LearnedPatternAdapter(BaseSiteAdapter):
         return None
     
     def _normalize_twitter_url(self, url: str) -> Optional[str]:
-        """Twitter URLを正規化"""
+        """Twitter URLを共通のプロフィール検証で正規化。"""
         if not url:
             return None
-        
-        # @で始まる場合
-        if url.startswith('@'):
-            return f"https://twitter.com/{url[1:]}"
-        
-        # twitter.com または x.com を含む場合
-        if 'twitter.com' in url or 'x.com' in url:
-            # URLからユーザー名を抽出
-            match = re.search(r'(?:twitter\.com|x\.com)/([^/?]+)', url)
-            if match:
-                username = match.group(1)
-                return f"https://twitter.com/{username}"
-        
-        return None
-    
+        url = url.strip()
+        if url.startswith(('@', '＠')):
+            url = 'https://x.com/' + url
+        elif re.match(r'^(?:www\.)?(?:twitter\.com|x\.com)/', url, re.I):
+            url = 'https://' + url
+        return normalize_twitter_profile_url(url)
+
     def extract_circle_images(self, soup: BeautifulSoup) -> List[Tuple[int, str]]:
         """サークル画像URLを抽出"""
         # サークル画像取得が無効化されている場合は空リストを返す

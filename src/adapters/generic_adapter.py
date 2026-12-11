@@ -10,6 +10,7 @@ from ..utils.embedded_data import find_largest_record_list
 from ..utils.llm_client import LLMClient
 from ..utils.pattern_manager import PatternManager
 from ..utils.site_parsing_llm import parse_with_high_end_model
+from ..utils.url_validation import normalize_twitter_profile_url
 
 
 class GenericAdapter(BaseSiteAdapter):
@@ -446,7 +447,7 @@ space, name, penname, hall, twitter_url, website_url, pixiv_url, genre, descript
                 penname=circle_data.get("penname"),
                 space=circle_data.get("space"),
                 hall=circle_data.get("hall"),
-                twitter_url=circle_data.get("twitter_url"),
+                twitter_url=normalize_twitter_profile_url(circle_data.get("twitter_url")),
                 website_url=circle_data.get("website_url"),
                 description=circle_data.get("description"),
                 genres=circle_data.get("genres", []),
@@ -576,12 +577,8 @@ space, name, penname, hall, twitter_url, website_url, pixiv_url, genre, descript
             circle.space = space_match.group()
 
         # URLの抽出
-        for link in elem.find_all("a"):
-            href = link.get("href", "")
-            if re.match(self.config.extractor_config.twitter_pattern, href):
-                circle.twitter_url = href
-            elif href.startswith("http"):
-                circle.website_url = href
+        for field, url in self._extract_link_fields(elem).items():
+            setattr(circle, field, url)
 
         return circle if circle.name else None
 
@@ -636,7 +633,7 @@ space, name, penname, hall, twitter_url, website_url, pixiv_url, genre, descript
             elif "ジャンル" in key or "genre" in key_lower:
                 circle.genres = [value]
             elif "twitter" in key_lower or "x.com" in value:
-                circle.twitter_url = value
+                circle.twitter_url = normalize_twitter_profile_url(value)
 
         return circle if circle.name else None
 

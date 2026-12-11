@@ -9,6 +9,7 @@ __pycache__/
 /events/
 /temp/
 /.eventtrail-import-stage/event-sync-backups/
+/.eventtrail-import-stage/local-import-backups/
 .env
 twitter_tokens.json
 logs/
