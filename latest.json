@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.51",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.51/EventAutoPin.exe",
-    "notes": "Cookieフォルダの自動確認、イベント保存先の配置、AIモデル詳細設定とプルダウンの表示を改善",
-    "date": "2026-12-05"
+    "version": "0.1.52",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.52/EventAutoPin.exe",
+    "notes": "XプロフィールURLの余計な空白を正規化し、サークル巡回漏れを防止",
+    "date": "2026-12-11"
   },
   "mobile": {
     "version": "1.4.94",
