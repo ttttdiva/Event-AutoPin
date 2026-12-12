@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.52",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.52/EventAutoPin.exe",
-    "notes": "XプロフィールURLの余計な空白を正規化し、サークル巡回漏れを防止",
-    "date": "2026-12-11"
+    "version": "0.1.53",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.53/EventAutoPin.exe",
+    "notes": "おしながきの本文・全画像解析でCodex CLIを選択可能にし、Grok Buildの保存済みログインを優先するよう認証を修正",
+    "date": "2026-12-12"
   },
   "mobile": {
     "version": "1.4.94",
