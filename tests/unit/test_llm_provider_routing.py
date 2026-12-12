@@ -240,3 +240,27 @@ def test_unknown_grok_image_delivery_stops_image_attempt_fallback(monkeypatch, t
 
     assert captured.value.code == "unknown_delivery"
     assert calls == []
+
+
+
+def test_gemini_4_neon_medium_is_sent_to_generate_content(monkeypatch):
+    captured = {}
+    class Response:
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": "OK"}]}}]}
+    def post(url, **kwargs):
+        captured.update(url=url, **kwargs)
+        return Response()
+    monkeypatch.setattr(llm_client.requests, "post", post)
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
+    model = "gemini-4-neon"
+    client = llm_client.LLMClient(model=model, reasoning_effort="medium")
+    text, _ = client._generate_gemini_content(
+        model, "fixture-key", [{"parts": [{"text": "test"}]}], reasoning_effort="medium",
+    )
+    assert text == "OK"
+    assert captured["url"].endswith("/gemini-4-neon:generateContent")
+    assert captured["json"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "medium"}
+    assert client._gemini_thinking_config(model, "none") == {"thinkingLevel": "medium"}

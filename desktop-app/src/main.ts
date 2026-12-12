@@ -898,6 +898,8 @@ type ModelControlPreferences = {
 const DEFAULT_REASONING_EFFORT = "medium";
 const CODEX_REASONING_EFFORTS = ["none", "low", "medium", "high", "xhigh"];
 const GEMINI3_REASONING_EFFORTS = ["minimal", "low", "medium", "high"];
+const GEMINI_API_DEFAULT_MODEL = "gemini-4-neon";
+const GEMINI_API_DEFAULT_EFFORT = "medium";
 const GEMINI25_FLASH_BUDGETS = ["none", "dynamic", "1024", "8192", "24576"];
 const GEMINI25_PRO_BUDGETS = ["dynamic", "1024", "8192", "32768"];
 const CLAUDE_CODE_EFFORTS = ["auto", "low", "medium", "high", "xhigh", "max"];
@@ -1380,7 +1382,9 @@ function normalizeReasoningEffortFor(
 }
 
 function geminiApiEffortsForModel(modelId: string): string[] {
-  if (modelId.startsWith("gemini-3")) return GEMINI3_REASONING_EFFORTS;
+  if (modelId === GEMINI_API_DEFAULT_MODEL || modelId.startsWith("gemini-3")) {
+    return GEMINI3_REASONING_EFFORTS;
+  }
   if (modelId.startsWith("gemini-2.5-pro")) return GEMINI25_PRO_BUDGETS;
   if (modelId.startsWith("gemini-2.5-flash")) return GEMINI25_FLASH_BUDGETS;
   return NO_REASONING_EFFORTS;
@@ -1501,6 +1505,11 @@ function updateProviderModelSelect(
   const modelSelect = document.getElementById(modelSelectId) as HTMLSelectElement;
   const effortSelect = document.getElementById(effortSelectId) as HTMLSelectElement;
   const selection = parseTextProviderValue(providerSelect.value);
+  // Selecting Gemini API without an explicit saved/model selection uses the
+  // preferred model and effort. Explicit choices and catalog refreshes survive.
+  const useGeminiDefault = selection.kind === "api" &&
+    selection.provider === "gemini" && !preferredValue;
+  if (useGeminiDefault) preferredValue = GEMINI_API_DEFAULT_MODEL;
   const allModels =
     selection.kind === "cli"
       ? providerModels(selection.provider)
@@ -1535,7 +1544,7 @@ function updateProviderModelSelect(
   setSelectOptions(modelSelect, options, preferredValue);
   setEffortOptions(
     effortSelectId,
-    effortSelect?.value,
+    useGeminiDefault ? GEMINI_API_DEFAULT_EFFORT : effortSelect?.value,
     reasoningEffortsForSelection(selection, modelSelect.value),
   );
 }

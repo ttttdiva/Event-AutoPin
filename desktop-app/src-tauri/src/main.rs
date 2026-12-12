@@ -1500,6 +1500,10 @@ fn gemini_documented_capabilities(id: &str) -> (&'static str, &'static str, &'st
             "available",
         );
     }
+    // Confirmed through generateContent with text + image and thinkingLevel=medium.
+    if id == "gemini-4-neon" {
+        return ("verified", "verified", "Gemini 4 Neon generateContent text/image verification", "available");
+    }
     let multimodal_text_models = [
         "gemini-4-argon",
         "gemini-3.8-flash",
@@ -14369,6 +14373,8 @@ mod provider_model_catalog_tests {
 
     #[test]
     fn gemini_generation_and_audio_only_models_do_not_enter_text_or_vision_roles() {
+        let (text, image, _, availability) = gemini_documented_capabilities("gemini-4-neon");
+        assert_eq!((text, image, availability), ("verified", "verified", "available"));
         assert_eq!(
             gemini_documented_capabilities("gemini-3.8-flash"),
             (

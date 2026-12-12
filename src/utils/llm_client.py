@@ -495,6 +495,9 @@ class LLMClient:
         self, model_name: str, effort: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         effort = effort if effort is not None else self.reasoning_effort
+        if model_name == "gemini-4-neon":
+            # Neon accepts thinkingLevel; explicitly send the Medium default.
+            return {"thinkingLevel": effort if effort in {"minimal", "low", "medium", "high"} else "medium"}
         if not effort:
             return None
 

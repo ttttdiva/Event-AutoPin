@@ -1160,3 +1160,48 @@ def test_saved_luna_changed_to_sol_survives_async_catalog_and_reprocess(sol):
     finally:
         _stop_process(process)
         _cleanup_run_dir(run_dir)
+
+
+@pytest.mark.skipif(sync_playwright is None, reason="Playwright Python is unavailable")
+def test_selecting_gemini_api_defaults_to_neon_medium_for_post_reprocess():
+    models = [
+        {
+            "id": model, "label": model, "provider": "gemini", "source": "provider-api",
+            "availability": "available", "capabilities": {"text": "verified", "image": "verified"},
+        }
+        for model in ("gemini-3-flash-preview", "gemini-4-neon")
+    ]
+    SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=SCRATCH_ROOT))
+    process = None
+    try:
+        process, url = _start_fixture(run_dir, _free_port(), dynamic_api_models=models, grok_authenticated=True,
+                                      env_keys={"openaiApiKey": "fixture-key", "geminiApiKey": "fixture-gemini-key",
+                                                "anthropicApiKey": "", "xaiApiKey": ""})
+        with sync_playwright() as playwright:
+            browser = _launch_fixture_browser(playwright)
+            try:
+                page = browser.new_page(viewport={"width": 1440, "height": 960})
+                page.goto(url, wait_until="commit", timeout=90_000)
+                page.locator("#tab-crawl").wait_for(state="attached", timeout=30_000)
+                page.locator('.event-card[data-slug="ui07-post"]').click()
+                page.locator('.event-card[data-slug="ui07-post"].active').wait_for()
+                _open_model_settings_dialog(page)
+                page.locator("#refreshModelCatalogBtn").click()
+                page.wait_for_function("() => !document.querySelector('#refreshModelCatalogBtn').disabled")
+                _select_value(page, "#catalogPostModelProvider", "api:gemini")
+                assert page.locator("#catalogPostModel").input_value() == "gemini-4-neon"
+                assert page.locator("#catalogPostReasoningEffort").input_value() == "medium"
+                page.keyboard.press("Escape")
+                page.locator('[data-tab="tab-edit"]').click()
+                page.locator("#circleEditor tr.circle-row[data-circle-row='0']").wait_for()
+                page.once("dialog", lambda dialog: dialog.accept(POST_URL))
+                _open_post_context_menu(page)
+                page.get_by_text("このサークルを再処理（XポストURL指定）", exact=True).click()
+                role = _wait_for_bridge_call(page, "reprocess_circle_from_post")["payload"]["oshinagaki_post"]
+                assert (role["provider"], role["model"], role["effort"]) == ("api:gemini", "gemini-4-neon", "medium")
+            finally:
+                browser.close()
+    finally:
+        _stop_process(process)
+        _cleanup_run_dir(run_dir)
