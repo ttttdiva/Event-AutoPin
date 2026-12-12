@@ -211,3 +211,43 @@ def test_shared_cli_adapter_routes_image_bytes_to_grok_acp(tmp_path, monkeypatch
             "timeout_stage": None,
         },
     )]
+
+
+def test_grok_build_prefers_saved_cli_login_even_when_api_key_exists():
+    init = {"authMethods": [{"id": "xai.api_key"}, {"id": "cached_token"}]}
+    assert reusable_acp_auth_method(init, xai_api_key_configured=True) == "cached_token"
+    assert grok_build.reusable_acp_auth_methods(init, xai_api_key_configured=True) == [
+        "cached_token", "xai.api_key",
+    ]
+
+
+def test_grok_build_retries_only_authentication_before_sending_prompt(monkeypatch):
+    calls = []
+    class FakeProcess:
+        stdin = io.StringIO()
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        def terminate(self): pass
+        def wait(self, timeout=None): return 0
+    monkeypatch.setenv("XAI_API_KEY", "fixture-key")
+    monkeypatch.setattr(grok_build, "resolve_grok_bin", lambda: "grok")
+    monkeypatch.setattr(grok_build.subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+    monkeypatch.setattr(grok_build, "_read_lines", lambda *args, **kwargs: None)
+    monkeypatch.setattr(grok_build, "_read_stderr", lambda *args, **kwargs: None)
+    def send(_proc, _responses, _id, method, params, **kwargs):
+        calls.append((method, params.get("methodId")))
+        if method == "initialize":
+            return {"authMethods": [{"id": "cached_token"}, {"id": "xai.api_key"}]}
+        if method == "authenticate" and params["methodId"] == "cached_token":
+            raise GrokBuildError("not_authenticated", "fixture")
+        if method == "session/new":
+            return {"sessionId": "fixture"}
+        if method == "session/prompt":
+            kwargs["text_chunks"].append("OK")
+        return {}
+    monkeypatch.setattr(grok_build, "_send_request", send)
+    assert grok_build.execute_grok_build_prompt("fixture", timeout=5) == (True, "OK")
+    assert calls == [
+        ("initialize", None), ("authenticate", "cached_token"),
+        ("authenticate", "xai.api_key"), ("session/new", None), ("session/prompt", None),
+    ]

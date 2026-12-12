@@ -780,15 +780,8 @@ fn list_model_catalog_sync_with_refresh(
     let (mut api_models, api_errors) = build_api_model_catalog(&dotenv, &configured_api_models);
     let (grok_models, grok_source, grok_auth, grok_image_capability) =
         fetch_grok_build_models(&dotenv);
-    let codex_candidates = codex_candidate_models();
     let codex_models = configured_models(
-        cli_candidate_models(
-            "codex",
-            codex_candidates
-                .iter()
-                .map(|(id, label)| (id.as_str(), label.as_str()))
-                .collect(),
-        ),
+        codex_candidate_models(),
         &[text_model_config.get("codex").cloned()],
         "codex",
     );
@@ -1158,8 +1151,8 @@ fn openai_advertised_reasoning_efforts(item: &Value) -> Option<Vec<Value>> {
 
 /// Codex CLI自身のモデルcache（`~/.codex/models_cache.json`）から、表示対象のモデルを読む。
 /// 読めない場合は従来の固定候補へ戻る。
-fn codex_candidate_models() -> Vec<(String, String)> {
-    let mut models: Vec<(String, String)> = Vec::new();
+fn codex_candidate_models() -> Vec<Value> {
+    let mut models: Vec<Value> = Vec::new();
     if let Some(profile) = env::var_os("USERPROFILE") {
         let path = PathBuf::from(profile).join(".codex").join("models_cache.json");
         if let Ok(text) = fs::read_to_string(path) {
@@ -1175,14 +1168,25 @@ fn codex_candidate_models() -> Vec<(String, String)> {
                             .get("display_name")
                             .and_then(Value::as_str)
                             .unwrap_or(slug);
-                        models.push((slug.to_string(), label.to_string()));
+                        let mut candidate = model_json(slug, label, "codex", "cli-suggested", "Codex CLI cache");
+                        if let Some(modalities) = item.get("input_modalities").and_then(Value::as_array) {
+                            let supported = |kind: &str| {
+                                if modalities.iter().any(|v| v.as_str() == Some(kind)) { "verified" } else { "unsupported" }
+                            };
+                            candidate = model_with_capabilities(
+                                candidate, supported("text"), supported("image"),
+                                "Codex CLI model cache input_modalities", "available",
+                            );
+                        }
+                        models.push(candidate);
                     }
                 }
             }
         }
     }
     if models.is_empty() {
-        models = [
+        models = cli_candidate_models("codex", vec![
+            ("gpt-6.2-sol", "GPT-6.2 Sol"),
             ("gpt-6.1-sol", "GPT-6.1 Sol"),
             ("gpt-6-sol", "GPT-6 Sol"),
             ("gpt-6-luna", "GPT-6 Luna"),
@@ -1190,10 +1194,7 @@ fn codex_candidate_models() -> Vec<(String, String)> {
             ("gpt-5.6-luna", "GPT-5.6 Luna"),
             ("gpt-5.5", "GPT-5.5"),
             ("gpt-5.4", "GPT-5.4"),
-        ]
-        .iter()
-        .map(|(id, label)| (id.to_string(), label.to_string()))
-        .collect();
+        ]);
     }
     models
 }
@@ -3748,7 +3749,7 @@ fn safe_receipt_model(provider: &str, value: &str) -> bool {
     if value.len() > 128 || ["sk-", "xai-", "aiza", "bearer", "secret", "token", "key-"].iter().any(|p| lower.contains(p)) ||
         !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { return false; }
     let suffix = match provider {
-        "openai" => value.strip_prefix("gpt-").or_else(|| value.strip_prefix("chatgpt-")).or_else(|| value.strip_prefix('o')),
+        "openai" | "codex" => value.strip_prefix("gpt-").or_else(|| value.strip_prefix("chatgpt-")).or_else(|| value.strip_prefix('o')),
         "gemini" => value.strip_prefix("gemini-"),
         "anthropic" => value.strip_prefix("claude-"),
         "xai" | "grok" => value.strip_prefix("grok-"),
@@ -3761,7 +3762,7 @@ fn persist_catalog_model_receipt(project_root: &str, line: &str) {
     const PREFIX: &str = "[EAP_REPROCESS] catalog_model_receipt ";
     let Some(payload) = line.strip_prefix(PREFIX) else { return };
     let Ok(serde_json::Value::Object(input)) = serde_json::from_str::<serde_json::Value>(payload) else { return };
-    let provider = input.get("requested_provider").and_then(|v| v.as_str()).filter(|v| ["openai", "gemini", "anthropic", "xai", "grok"].contains(v)).unwrap_or("UNKNOWN");
+    let provider = input.get("requested_provider").and_then(|v| v.as_str()).filter(|v| ["openai", "gemini", "anthropic", "xai", "grok", "codex"].contains(v)).unwrap_or("UNKNOWN");
     let mut receipt = serde_json::Map::new();
     for field in ["run_id", "requested_provider", "requested_model", "requested_effort", "actual_model", "status", "invocation", "outcome"] {
         let value = input.get(field).and_then(|v| v.as_str()).filter(|s| match field {

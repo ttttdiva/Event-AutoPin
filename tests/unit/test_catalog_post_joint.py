@@ -1133,3 +1133,67 @@ def test_monitor_accepts_with_local_images_and_staged_circle(tmp_path, monkeypat
 def test_monitor_requires_valid_circle_schema():
     with pytest.raises(ValueError, match="circle_match"):
         CatalogPostAnalyzer.parse(json.dumps(result()), 2, POST, strict_circle=True)
+
+
+def test_codex_joint_fallback_uses_configured_model_effort_and_all_images(tmp_path, monkeypatch, capsys):
+    from src.utils import cli_llm
+    paths = [tmp_path / "1.png", tmp_path / "2.png"]
+    for path in paths:
+        Image.new("RGB", (8, 8)).save(path)
+    attempts = [
+        {"kind": "api", "provider": "openai", "model": LUNA, "effort": "high"},
+        {"kind": "cli", "provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+    ]
+    analyzer = CatalogPostAnalyzer(SimpleNamespace(attempts=attempts, api_clients={LUNA: object()}))
+    monkeypatch.setattr(analyzer, "_request", Mock(side_effect=RuntimeError("429")))
+    codex = Mock(return_value=json.dumps(result(), ensure_ascii=False))
+    monkeypatch.setattr(cli_llm, "execute_codex_joint_prompt", codex)
+    parsed = analyzer.analyze(paths, POST)
+    assert parsed["model"] == "gpt-6.2-sol"
+    codex.assert_called_once()
+    assert codex.call_args.kwargs["model"] == "gpt-6.2-sol"
+    assert codex.call_args.kwargs["effort"] == "high"
+    assert codex.call_args.kwargs["image_paths"] == paths
+    receipt = json.loads(capsys.readouterr().err.split("catalog_model_receipt ", 1)[1])
+    assert receipt["requested_provider"] == "codex"
+    assert receipt["requested_effort"] == "high"
+
+
+def test_codex_joint_cli_command_has_native_image_attachments_and_isolation(tmp_path, monkeypatch):
+    from src.utils import cli_llm
+    import subprocess
+    paths = [tmp_path / "a.png", tmp_path / "b.png"]
+    for path in paths:
+        Image.new("RGB", (8, 8)).save(path)
+    observed = []
+    def run(cmd, *, input_data, cwd, timeout):
+        observed.append((cmd, input_data, cwd, timeout))
+        Path(cmd[cmd.index("--output-last-message") + 1]).write_text('{"ok":true}', encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "not the final message", "")
+    monkeypatch.setattr(cli_llm, "_run_cli_command", run)
+    assert cli_llm.execute_codex_joint_prompt(
+        "fixture", model="gpt-6.2-sol", effort="high", image_paths=paths, timeout=60,
+    ) == '{"ok":true}'
+    assert len(observed) == 1
+    cmd, prompt, cwd, timeout = observed[0]
+    assert [cmd[i+1] for i, value in enumerate(cmd) if value == "--image"] == [str(p.resolve()) for p in paths]
+    assert "--ignore-user-config" in cmd and "--ephemeral" in cmd
+    assert cmd[cmd.index("--sandbox") + 1] == "read-only"
+    assert "shell_tool" in cmd and "hooks" in cmd
+    assert 'model_reasoning_effort="high"' in cmd
+    assert cmd[-1] == "-" and prompt.endswith("fixture") and timeout == 60
+    assert not Path(cwd).exists()
+
+
+def test_codex_joint_timeout_does_not_send_to_next_model(tmp_path, monkeypatch):
+    attempts = [
+        {"kind": "cli", "provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+        {"kind": "api", "provider": "openai", "model": LUNA, "effort": "max"},
+    ]
+    analyzer = CatalogPostAnalyzer(SimpleNamespace(attempts=attempts, api_clients={LUNA: object()}))
+    monkeypatch.setattr(analyzer, "_request_codex", Mock(side_effect=ReprocessDeadlineExceeded(stage="catalog.joint")))
+    api = Mock()
+    monkeypatch.setattr(analyzer, "_request", api)
+    with pytest.raises(ReprocessDeadlineExceeded):
+        analyzer.analyze([], POST)
+    api.assert_not_called()

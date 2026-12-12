@@ -127,9 +127,7 @@ def _fallback_enabled(config_dict: Dict[str, Any], key: str) -> bool:
 def _supports_joint_attempt(attempt: Dict[str, Any]) -> bool:
     """本文+全画像を1回で送れるjoint方式の候補か判定する。"""
 
-    if attempt.get("kind") == "api":
-        return True
-    return attempt.get("kind") == "cli" and str(attempt.get("provider", "")).lower() == "grok"
+    return CatalogPostAnalyzer.supports([attempt])
 
 
 def _call_with_optional_deadline(

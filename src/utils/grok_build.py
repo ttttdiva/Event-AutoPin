@@ -188,24 +188,36 @@ def acp_image_prompt_supported(initialize_result: Any) -> bool:
     return image_capability is True or isinstance(image_capability, dict)
 
 
-def reusable_acp_auth_method(
+def reusable_acp_auth_methods(
     initialize_result: Any,
     *,
     xai_api_key_configured: bool,
-) -> Optional[str]:
+) -> list[str]:
     if not isinstance(initialize_result, dict):
-        return None
+        return []
     methods = initialize_result.get("authMethods")
     method_ids = {
         method.get("id")
         for method in methods
         if isinstance(method, dict) and isinstance(method.get("id"), str)
     } if isinstance(methods, list) else set()
-    if xai_api_key_configured and "xai.api_key" in method_ids:
-        return "xai.api_key"
+    # Grok Build is a CLI login route, independent of the xAI REST API role.
+    # Prefer its saved login; an API key in .env must not shadow it.
+    candidates = []
     if "cached_token" in method_ids:
-        return "cached_token"
-    return None
+        candidates.append("cached_token")
+    if xai_api_key_configured and "xai.api_key" in method_ids:
+        candidates.append("xai.api_key")
+    return candidates
+
+
+def reusable_acp_auth_method(
+    initialize_result: Any, *, xai_api_key_configured: bool,
+) -> Optional[str]:
+    candidates = reusable_acp_auth_methods(
+        initialize_result, xai_api_key_configured=xai_api_key_configured,
+    )
+    return candidates[0] if candidates else None
 
 
 def classify_prompt_delivery(
@@ -355,26 +367,29 @@ def execute_grok_build_prompt(
             if all_images and not acp_image_prompt_supported(init):
                 raise GrokBuildError("image_unsupported", "ACP initialize did not advertise image prompts")
 
-            auth_method = reusable_acp_auth_method(
+            auth_methods = reusable_acp_auth_methods(
                 init,
                 xai_api_key_configured=bool(os.getenv("XAI_API_KEY")),
             )
-            if auth_method is None:
+            if not auth_methods:
                 raise GrokBuildError("not_authenticated", "no reusable headless auth method is available")
 
-            _send_request(
-                proc,
-                response_lines,
-                2,
-                "authenticate",
-                {"methodId": auth_method, "_meta": {"headless": True}},
-                deadline=deadline,
-                text_chunks=chunks,
-            )
+            # Retry only authentication, before any session/prompt is sent.
+            for index, auth_method in enumerate(auth_methods):
+                try:
+                    _send_request(
+                        proc, response_lines, 2 + index, "authenticate",
+                        {"methodId": auth_method, "_meta": {"headless": True}},
+                        deadline=deadline, text_chunks=chunks,
+                    )
+                    break
+                except GrokBuildError as exc:
+                    if exc.code != "not_authenticated" or index + 1 == len(auth_methods):
+                        raise
             session = _send_request(
                 proc,
                 response_lines,
-                3,
+                2 + len(auth_methods),
                 "session/new",
                 {"cwd": work_dir, "mcpServers": []},
                 deadline=deadline,
@@ -389,7 +404,7 @@ def execute_grok_build_prompt(
             prompt_result = _send_request(
                 proc,
                 response_lines,
-                4,
+                3 + len(auth_methods),
                 "session/prompt",
                 prompt_params,
                 deadline=deadline,

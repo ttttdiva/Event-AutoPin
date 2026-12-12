@@ -61,6 +61,7 @@ def _receipt_model(provider: Any, value: Any) -> str:
         "anthropic": r"claude-[0-9][a-zA-Z0-9.-]*",
         "xai": r"grok-[0-9][a-zA-Z0-9.-]*",
         "grok": r"grok-[0-9][a-zA-Z0-9.-]*",
+        "codex": r"(?:gpt-[0-9]|o[0-9])[a-zA-Z0-9.-]*",
     }
     pattern = patterns.get(provider) if isinstance(provider, str) else None
     return value if pattern and re.fullmatch(pattern, value) else "UNKNOWN"
@@ -80,7 +81,7 @@ def _model_receipt(run_id: Any, provider: Any, model: Any, effort: Any,
                    reasoning_tokens: Any = None, invocation: str = "sdk", outcome: str = "returned") -> None:
     receipt = {
         "run_id": _safe_run_id(run_id),
-        "requested_provider": _receipt_choice(provider, {"openai", "gemini", "anthropic", "xai", "grok"}),
+        "requested_provider": _receipt_choice(provider, {"openai", "gemini", "anthropic", "xai", "grok", "codex"}),
         "requested_model": _receipt_model(provider, model),
         "requested_effort": _receipt_choice(effort, {"none", "minimal", "low", "medium", "high", "xhigh", "max"}),
         "actual_model": _receipt_model(provider, actual_model),
@@ -99,7 +100,7 @@ def _model_receipt(run_id: Any, provider: Any, model: Any, effort: Any,
 class CatalogPostAnalyzer:
     """既存の画像モデル設定を使う、投稿単位のAPI解析。
 
-    API、またはGrok Build(複数画像を1プロンプトで送れるCLI)のみの設定で使用する。
+    API、Grok Build、Codex CLI（複数画像を1プロンプトで送れる経路）で使用する。
     それ以外のCLIを明示した既存設定は呼び出し側が従来経路を使う。
     不正応答・要確認項目だけを一度再確認し、未解決なら設定済みAPIへ切り替える。
     """
@@ -126,7 +127,7 @@ class CatalogPostAnalyzer:
             a.get("kind") == "api"
             or (
                 a.get("kind") == "cli"
-                and str(a.get("provider", "")).lower() == "grok"
+                and str(a.get("provider", "")).lower() in {"grok", "codex"}
             )
             for a in attempts
         )
@@ -462,6 +463,19 @@ not_shownの場合だけprice_text=""かつprice_image_index=null。本文由来
         self._check_deadline(deadline)
         return output
 
+    def _request_codex(self, model: str, effort: Optional[str], prompt: str,
+                       image_paths: Sequence[Path], deadline: Any) -> str:
+        from .cli_llm import execute_codex_joint_prompt
+
+        remaining = self._check_deadline(deadline)
+        timeout = remaining if remaining is not None else 300.0
+        output = execute_codex_joint_prompt(
+            prompt, model=model, effort=effort, image_paths=image_paths,
+            timeout=timeout,
+        )
+        self._check_deadline(deadline)
+        return output
+
     def analyze(self, image_paths: Sequence[Path], post_text: str, event_name: str = "",
                 event_date: str = "", additional_prompt: str = "", deadline: Any = None,
                 manual: bool = False, run_id: Optional[str] = None,
@@ -470,25 +484,25 @@ not_shownの場合だけprice_text=""かつprice_image_index=null。本文由来
         if not image_paths and not post_text.strip():
             raise ValueError("投稿本文と画像が空です")
         if not self.supports(self.attempts):
-            raise ValueError("同時解析にはAPIまたはGrok Buildのみの画像モデル設定が必要です")
+            raise ValueError("同時解析にはAPI、Grok BuildまたはCodex CLIの画像モデル設定が必要です")
         self._check_deadline(deadline)
         images = self._image_data(image_paths)
         prompt = self.build_prompt(post_text, event_name, str(event_date or ""), additional_prompt, len(images), manual=manual, circle_context=circle_context)
         last_error = None
         for attempt in self.attempts:
             model = attempt.get("model", "")
-            is_grok = attempt.get("kind") == "cli"
+            cli_provider = str(attempt.get("provider", "")).lower() if attempt.get("kind") == "cli" else None
             # 常にhelperを通してproviderを検証する。同一model名でvision側に
             # 別providerのclientがあっても、それをpostへ誤流用しない。
             llm = None
-            if not is_grok:
+            if cli_provider is None:
                 try:
                     llm = self._api_client_for_attempt(attempt)
                 except Exception as exc:
                     last_error = exc
                     logger.warning("投稿の同時解析APIを初期化できません: %s", type(exc).__name__)
                     continue
-            if llm is None and not is_grok:
+            if llm is None and cli_provider is None:
                 last_error = RuntimeError(f"画像APIが初期化されていません: {model}")
                 continue
             current_prompt = prompt
@@ -496,13 +510,17 @@ not_shownの場合だけprice_text=""かつprice_image_index=null。本文由来
                 self._check_deadline(deadline)
                 stage = "request"
                 try:
-                    if is_grok:
+                    if cli_provider is not None:
+                        effort = attempt.get("effort") if cli_provider == "codex" else None
                         try:
-                            response = self._request_grok(model, current_prompt, image_paths, deadline)
+                            if cli_provider == "codex":
+                                response = self._request_codex(model, effort, current_prompt, image_paths, deadline)
+                            else:
+                                response = self._request_grok(model, current_prompt, image_paths, deadline)
                         except Exception:
-                            _model_receipt(run_id, "grok", model, None, invocation="cli", outcome="error")
+                            _model_receipt(run_id, cli_provider, model, effort, invocation="cli", outcome="error")
                             raise
-                        _model_receipt(run_id, "grok", model, None, invocation="cli")
+                        _model_receipt(run_id, cli_provider, model, effort, invocation="cli")
                     else:
                         request_kwargs: Dict[str, Any] = {}
                         # 既存の外部fixture/mockは旧5引数のままでも使える。

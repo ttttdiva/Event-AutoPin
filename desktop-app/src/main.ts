@@ -763,6 +763,7 @@ const FALLBACK_MODEL_CATALOG: ModelCatalog = {
       kind: "cli",
       available: false,
       models: [
+        { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", source_label: "CLI候補" },
         { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", source_label: "CLI候補" },
         { id: "gpt-6-sol", label: "GPT-6 Sol", source_label: "CLI候補" },
         { id: "gpt-6-luna", label: "GPT-6 Luna", source_label: "CLI候補" },
@@ -2215,7 +2216,7 @@ async function preflightSelectedModels(
         catalogPostSnapshot?.provider || controlValue("catalogPostModelProvider") || DEFAULT_MODEL_SELECTIONS.catalogPost.provider,
       ),
       model: catalogPostSnapshot?.model ?? (controlValue("catalogPostModel") || DEFAULT_MODEL_SELECTIONS.catalogPost.model),
-      // joint postは画像入力能力も要求する。API/Grok CLI以外はbackend非対応。
+      // joint postは画像入力能力も要求する。API/Grok Build/Codex CLI以外はbackend非対応。
       role: "image",
     },
     {
@@ -2271,8 +2272,8 @@ async function preflightSelectedModels(
         : modelProvider(check.selection.provider)?.label || check.selection.provider;
       if (check.slot === "oshinagaki_post" &&
           check.selection.kind === "cli" &&
-          check.selection.provider !== "grok") {
-        return "jointポストはAPIまたはGrok Build CLIに対応しています（保存選択は維持）";
+          !["grok", "codex"].includes(check.selection.provider)) {
+        return "jointポストはAPI、Grok Build CLI、Codex CLIに対応しています（保存選択は維持）";
       }
       if (check.selection.kind === "api") {
         const providerStatus = apiProviderState(check.selection.provider);
