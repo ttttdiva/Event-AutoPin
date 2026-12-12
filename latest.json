@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.53",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.53/EventAutoPin.exe",
-    "notes": "おしながきの本文・全画像解析でCodex CLIを選択可能にし、Grok Buildの保存済みログインを優先するよう認証を修正",
+    "version": "0.1.54",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.54/EventAutoPin.exe",
+    "notes": "Gemini API選択時の既定値をGemini 4 Neon Mediumにし、画像入力とMedium指定に対応",
     "date": "2026-12-12"
   },
   "mobile": {
