@@ -184,6 +184,23 @@ export function runSingleEventSyncTests(): void {
   });
   assert.deepEqual(restoredImage.images.added, [image.label]);
   assert.equal(singleEventSyncImageRefs(incoming).some((image) => image.key.startsWith("item-image-ref:")), true);
+  const mobile: ImportData = {
+    event: { name: "Event", url: "" },
+    metadata: local.metadata,
+    circles: [{
+      name: "Circle", hall: undefined, checked: 1,
+      items: [{ name: "Book", description: undefined, checked: 1 }],
+    }],
+  };
+  const fromZip: ImportData = JSON.parse(JSON.stringify(mobile));
+  fromZip.event.venue = "UpdatedVenue";
+  const venueOnly = buildSingleEventSyncDiff(mobile, fromZip);
+  assert.deepEqual(venueOnly.metadata, ["会場"]);
+  assert.deepEqual(venueOnly.circles.changed, []);
+  assert.deepEqual(venueOnly.items.changed, []);
+  assert.deepEqual(venueOnly.purchase, []);
+  fromZip.circles[0].hall = "A";
+  assert.deepEqual(buildSingleEventSyncDiff(mobile, fromZip).circles.changed, ["A Circle"]);
   const metadataEdited = structuredClone(incoming);
   metadataEdited.metadata.user_note = "desktop edited";
   const metadataDiff = buildSingleEventSyncDiff(local, metadataEdited);
