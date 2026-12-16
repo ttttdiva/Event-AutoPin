@@ -45,26 +45,20 @@ function GitText([string]$Repository, [string]$Revision, [string]$Path) {
     return (Run git @('-C', $Repository, 'show', "${Revision}:$Path")) -join "`n"
 }
 
-function JsonVersion([string]$Text, [string]$Path) {
-    try { return ([string](ConvertFrom-Json $Text).version).Trim() }
-    catch { throw "Unable to parse version from ${Path}: $($_.Exception.Message)" }
-}
-
-function PackageVersion([string]$Repository, [string]$Revision) {
-    return JsonVersion (GitText $Repository $Revision 'desktop-app/package.json') 'desktop-app/package.json'
-}
-
-function TauriVersion([string]$Repository, [string]$Revision) {
-    try { return ([string](ConvertFrom-Json (GitText $Repository $Revision 'desktop-app/src-tauri/tauri.conf.json')).package.version).Trim() }
-    catch { throw "Unable to parse desktop-app/src-tauri/tauri.conf.json: $($_.Exception.Message)" }
-}
-
-function CargoVersion([string]$Repository, [string]$Revision) {
-    $cargo = GitText $Repository $Revision 'desktop-app/src-tauri/Cargo.toml'
-    if ($cargo -notmatch '(?ms)^\[package\]\s.*?^version\s*=\s*"([^"]+)"') {
-        throw 'Unable to parse [package] version from desktop-app/src-tauri/Cargo.toml.'
+function WorkspaceVersion([string]$Repository, [string]$Revision) {
+    $cargo = GitText $Repository $Revision 'Cargo.toml'
+    if ($cargo -notmatch '(?ms)^\[workspace\.package\]\s.*?^version\s*=\s*"([^"]+)"') {
+        throw 'Unable to parse [workspace.package] version from Cargo.toml.'
     }
-    return $Matches[1]
+    return $Matches[1].Trim()
+}
+
+function CargoLockDesktopVersion([string]$Repository, [string]$Revision) {
+    $lock = GitText $Repository $Revision 'Cargo.lock'
+    if ($lock -notmatch '(?ms)^name\s*=\s*"eap-desktop"\r?\nversion\s*=\s*"([^"]+)"') {
+        throw 'Unable to parse eap-desktop version from Cargo.lock.'
+    }
+    return $Matches[1].Trim()
 }
 
 function DefaultBase([string]$Repository) {
@@ -84,11 +78,11 @@ function ComparePublicDesktop([string]$Source, [string]$Public, [string]$Revisio
         $entry = $_.Trim()
         if (-not $entry -or $entry.StartsWith('#')) { return }
         if ($entry -match '^sha256:[0-9a-fA-F]{64}\s+(.+)$') { $entry = $Matches[1].Trim() }
-        if ($entry.StartsWith('desktop-app/')) { $entry }
+        if ($entry -eq 'Cargo.toml' -or $entry -eq 'Cargo.lock' -or $entry.StartsWith('apps/desktop/') -or $entry.StartsWith('crates/')) { $entry }
     } | Sort-Object -Unique)
     if (-not $desktopPaths.Count) { throw 'No desktop paths were found in the public manifest.' }
     $different = @()
-    $publicDesktopPaths = @(Run git @('-C', $Public, '-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', 'HEAD', '--', 'desktop-app')) |
+    $publicDesktopPaths = @(Run git @('-C', $Public, '-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', 'HEAD', '--', 'Cargo.toml', 'Cargo.lock', 'apps/desktop', 'crates')) |
         ForEach-Object { ([string]$_).Replace('\', '/') }
     $different += @($publicDesktopPaths | Where-Object { $desktopPaths -notcontains $_ })
     foreach ($path in $desktopPaths) {
@@ -108,15 +102,14 @@ try {
     $changed = @(Run git @('-C', $source, '-c', 'core.quotePath=false', 'diff', '--name-only', "$Base..$Target")) |
         ForEach-Object { ([string]$_).Replace('\', '/') }
     $desktopChanged = @($changed | Where-Object {
-        $_ -match '^desktop-app/(?:src/|src-tauri/|index\.html$|package(?:-lock)?\.json$|vite\.config\.ts$|tsconfig\.json$)'
+        $_ -match '^(?:Cargo\.(?:toml|lock)$|apps/desktop/|crates/)'
     })
-    $sourcePackageVersion = PackageVersion $source $Target
-    $basePackageVersion = PackageVersion $source $Base
-    $sourceTauriVersion = TauriVersion $source $Target
-    $sourceCargoVersion = CargoVersion $source $Target
+    $sourcePackageVersion = WorkspaceVersion $source $Target
+    $basePackageVersion = WorkspaceVersion $source $Base
+    $sourceLockVersion = CargoLockDesktopVersion $source $Target
     $mismatches = @()
-    if ($sourcePackageVersion -ne $sourceTauriVersion -or $sourcePackageVersion -ne $sourceCargoVersion) {
-        $mismatches += "private desktop versions disagree: package=$sourcePackageVersion tauri=$sourceTauriVersion cargo=$sourceCargoVersion"
+    if ($sourcePackageVersion -ne $sourceLockVersion) {
+        $mismatches += "private desktop versions disagree: cargo=$sourcePackageVersion lock=$sourceLockVersion"
     }
     if ($desktopChanged.Count) {
         try {
@@ -140,9 +133,8 @@ try {
             $mismatches += "public origin mismatch: expected=$expectedRemote actual=$publicRemote"
         }
         $publicVersions = @(
-            (PackageVersion $public 'HEAD')
-            (TauriVersion $public 'HEAD')
-            (CargoVersion $public 'HEAD')
+            (WorkspaceVersion $public 'HEAD')
+            (CargoLockDesktopVersion $public 'HEAD')
         )
         if (@($publicVersions | Sort-Object -Unique).Count -ne 1) {
             $mismatches += "public desktop versions disagree: $($publicVersions -join ',')"

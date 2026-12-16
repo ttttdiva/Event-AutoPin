@@ -14,6 +14,7 @@ DEPENDENCY_CHECKER = Path(__file__).resolve().parents[2] / "scripts" / "check_pu
 REMOTE = "https://github.com/ttttdiva/Event-AutoPin.git"
 REAL_GIT = shutil.which("git")
 MANIFEST_PATH = "scripts/public-sync-manifest.txt"
+FIXTURE_BRANCH = "fixture-default"
 
 
 def git(root: Path, *args: str) -> None:
@@ -51,9 +52,9 @@ def destination_origin(root: Path) -> Path:
     return root.parent / f"{root.name}-origin.git"
 
 
-def publish_destination_head(root: Path, branch: str = "main") -> None:
+def publish_destination_head(root: Path, branch: str = FIXTURE_BRANCH) -> None:
     origin = destination_origin(root)
-    git(root, "push", "--force", str(origin), f"HEAD:refs/heads/{branch}")
+    git(root, "push", str(origin), f"HEAD:refs/heads/{branch}")
     git(root, "fetch", str(origin), f"+refs/heads/*:refs/remotes/origin/*")
 
 
@@ -76,8 +77,8 @@ def destination_repo(tmp_path: Path, remote: str = REMOTE) -> Path:
     root.mkdir()
     origin = destination_origin(root)
     origin.mkdir()
-    git(origin, "init", "--bare", "--initial-branch=main")
-    git(root, "init", "--initial-branch=main")
+    git(origin, "init", "--bare", f"--initial-branch={FIXTURE_BRANCH}")
+    git(root, "init", f"--initial-branch={FIXTURE_BRANCH}")
     git(root, "remote", "add", "origin", remote)
     (root / ".github").mkdir()
     (root / ".github" / "workflows.yml").write_text("keep", encoding="utf-8")
@@ -87,7 +88,7 @@ def destination_repo(tmp_path: Path, remote: str = REMOTE) -> Path:
         (root / name).write_text("keep", encoding="utf-8")
     commit_all(root)
     publish_destination_head(root)
-    git(root, "branch", "--set-upstream-to=origin/main", "main")
+    git(root, "branch", f"--set-upstream-to=origin/{FIXTURE_BRANCH}", FIXTURE_BRANCH)
     return root
 
 
@@ -430,11 +431,11 @@ def test_rejects_detached_head(tmp_path: Path) -> None:
 def test_rejects_upstream_other_than_origin_default(tmp_path: Path) -> None:
     source, destination = source_repo(tmp_path), destination_repo(tmp_path)
     publish_destination_head(destination, "other")
-    git(destination, "branch", "--set-upstream-to=origin/other", "main")
+    git(destination, "branch", "--set-upstream-to=origin/other", FIXTURE_BRANCH)
     result = run(source, destination, tmp_path)
     assert result.returncode != 0
     compact_error = compact_output(result.stderr)
-    assert "upstream'origin/other'" in compact_error and "origin/main" in compact_error
+    assert "upstream'origin/other'" in compact_error and f"origin/{FIXTURE_BRANCH}" in compact_error
 
 
 def test_fetches_origin_before_rejecting_stale_head(tmp_path: Path) -> None:
@@ -443,14 +444,14 @@ def test_fetches_origin_before_rejecting_stale_head(tmp_path: Path) -> None:
     git(tmp_path, "clone", str(destination_origin(destination)), str(updater))
     (updater / "remote-change.txt").write_text("new", encoding="utf-8")
     commit_all(updater)
-    git(updater, "push", "origin", "main")
+    git(updater, "push", "origin", FIXTURE_BRANCH)
 
     result = run(source, destination, tmp_path)
 
     assert result.returncode != 0
-    assert "headdoesnotmatchfetchedorigin/main" in compact_output(result.stderr)
+    assert f"headdoesnotmatchfetchedorigin/{FIXTURE_BRANCH}" in compact_output(result.stderr)
     fetched = subprocess.run(
-        [REAL_GIT, "-C", str(destination), "show", "origin/main:remote-change.txt"],
+        [REAL_GIT, "-C", str(destination), "show", f"origin/{FIXTURE_BRANCH}:remote-change.txt"],
         check=True,
         capture_output=True,
         text=True,
@@ -490,8 +491,8 @@ def test_manifest_cannot_manage_destination_protected_paths(tmp_path: Path, prot
 @pytest.mark.parametrize(
     ("content", "finding"),
     [
-        ("cache = '" + "Z:" + "\\private\\cache'\n", "Windows absolute path"),
-        ("cache = '" + "C:" + "\\nk\\private\\cache'\n", "Windows absolute path"),
+        ("cache = r'" + "Z:" + "\\private\\cache'\n", "Windows absolute path"),
+        ("cache = r'" + "C:" + "\\nk\\private\\cache'\n", "Windows absolute path"),
         ("pass" + "word = 'secret-value'\n", "credential assignment"),
         ("PASS" + "WORD=real-secret-value\n", "credential assignment"),
         ("pass" + "word=huntertwo\n", "credential assignment"),
@@ -515,7 +516,7 @@ def test_sensitive_assignments_paths_and_database_urls_fail_closed(
     result = run(source, destination, tmp_path)
 
     assert result.returncode != 0
-    assert f"src/app.py ({finding})" in result.stdout
+    assert f"src/app.py ({finding})" in result.stdout, result.stderr
 
 
 @pytest.mark.parametrize("content", ["password=short\n", "session=placeholder-value\n"])
@@ -631,10 +632,9 @@ def test_repository_manifest_candidates_pass_sensitive_data_scan(tmp_path: Path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"[candidates] {len(paths)} committed manifest files" in result.stdout
     assert "[scan] 0 findings" in result.stdout
-    package = json.loads((repository / "desktop-app" / "package.json").read_text(encoding="utf-8"))
-    state_script = package["scripts"]["test:state"]
-    referenced_typescript = sorted(set(re.findall(r"(?<![\w./-])(src/[\w./-]+\.ts)\b", state_script)))
-    assert referenced_typescript
-    for relative in referenced_typescript:
-        public_path = destination / "desktop-app" / relative
-        assert public_path.is_file(), f"test:state dependency missing from public root: {relative}"
+    for directory in ("apps/desktop/tests", "crates/pipeline/tests"):
+        rust_tests = sorted((repository / directory).glob("*.rs"))
+        assert rust_tests, f"Rust integration tests missing: {directory}"
+        for path in rust_tests:
+            relative = path.relative_to(repository)
+            assert (destination / relative).is_file(), f"Rust integration test missing from public root: {relative}"

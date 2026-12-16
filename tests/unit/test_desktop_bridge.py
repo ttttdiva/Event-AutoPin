@@ -46,6 +46,25 @@ from src.commands.desktop_bridge import (
 from src.utils.reprocess_deadline import ReprocessDeadlineExceeded
 
 
+def test_bridge_ping_does_not_import_analysis_clients():
+    # 他テストが読み込んだモジュールの影響を避け、実際の起動時と同じ状態で調べる。
+    code = """
+import sys
+from src.commands.desktop_bridge import run_job
+assert run_job("ping", {})["status"] == "ok"
+assert not {"src.utils.llm_client", "src.utils.downloader", "src.utils.cookie_loader"} & sys.modules.keys()
+from src.utils import setup_logger
+from src.utils.logger import setup_logger as original
+assert setup_logger is original
+"""
+    subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
 def test_site_preview_passes_known_event_name_into_generic_adapter_config(tmp_path, monkeypatch):
     from src.adapters import adapter_factory
     from src.models import Event, SiteType

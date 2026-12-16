@@ -1,0 +1,20 @@
+[package]
+name = "eap-store"
+description = "Event AutoPin のファイル保存層（event.json・circle_master・設定・バックアップ・照合）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+eap-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,41 @@
+[package]
+name = "eap-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "event-autopin-desktop"
+path = "src/main.rs"
+
+[dependencies]
+eap-core.workspace = true
+eap-store.workspace = true
+eap-pipeline.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
+smallvec.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+clap.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tempfile.workspace = true
+axum = "0.8"
+# 同期用 QR を GPUI で描くための行列生成だけを使う（画像・SVG 出力は不要なので無効化）。
+qrcode = { version = "0.15", default-features = false }
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+# QR の描画結果が実際に読み取れるかの検証用（テストのみ）。
+rqrr = { version = "0.11", default-features = false }
+zip = { version = "0.6.6", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

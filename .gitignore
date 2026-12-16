@@ -35,6 +35,7 @@ mobile_full_sync*.zip
 desktop-app/node_modules/
 desktop-app/dist/
 desktop-app/src-tauri/target/
+/target/
 caico_desktop.log
 
 # Claude Code
@@ -51,3 +52,4 @@ app_backup.ab
 /.runtime/codex-job-temp/
 /.runtime/claude-job-temp/
 /.runtime/agent-work/
+/.runtime/eap/

@@ -25,7 +25,7 @@ Event AutoPin の APK、EXE、installer、GitHub Release asset など公開用 a
 
 ### 一括実行（Windows開発checkout専用）
 
-実装・manifestの変更を先にcommit・pushし、作業ツリーをcleanにする。開発側の未ステージの個人データ（`circle_master.json`、`default_cuts/`、追跡済みのルート `config.yaml`）は保持したまま実行できる。Git、認証済みGitHub CLI、Node.js、PowerShell 7（`pwsh.exe`）、既存Tauriビルド環境が必要。起動中のEventAutoPinは終了しておく。
+実装・manifestの変更を先にcommit・pushし、作業ツリーをcleanにする。開発側の未ステージの個人データ（`circle_master.json`、`default_cuts/`、追跡済みのルート `config.yaml`）は保持したまま実行できる。Git、認証済みGitHub CLI、Node.js、PowerShell 7（`pwsh.exe`）、Rust（`rust-toolchain.toml` のtoolchain）によるGPUIビルド環境が必要。起動中のEventAutoPinは終了しておく。
 
 ```powershell
 # 公開予定の版を確認（バージョン変更・build・uploadはしない）
@@ -48,15 +48,15 @@ node scripts/release_desktop.cjs --source-branch codex/example --resume
 
 既定のPublic checkoutは `('D:' + '\Publish\Event-AutoPin')`。別の既存checkoutを使う場合は `--public-root` を指定し、再開時も同じ値を渡す。この開発側専用スクリプトは公開manifestには含めない。
 
-処理順は、公開済み版も確認したpatch繰り上げ → package.json/package-lock.json/Tauri/Cargo.toml/Cargo.lockの更新と対象限定commit・push → 既存buildスクリプトで型チェック・test・Tauri release build・ルートEXE配置 → manifest検査を伴うPublic同期 → draft ReleaseへのEXE upload・SHA256一致確認・公開 → mobile等を保持したlatest.json.desktop更新・commit・push → strict gate → リモートのcommit・Release・metadataの確認。GitHub Actions / Public source build CIの完了は待たず、成否や利用可否を完了条件にしない。既存assetを上書きしない。新しい公開ソースはmanifestへ明示登録してから実行する。
+処理順は、公開済み版も確認したpatch繰り上げ → Cargo.toml（`[workspace.package]`）/Cargo.lockのversion更新と対象限定commit・push → 既存buildスクリプト（`scripts/build_desktop.ps1`）でGPUIのrelease build・ルートEXE配置 → manifest検査を伴うPublic同期 → draft ReleaseへのEXE upload・SHA256一致確認・公開 → mobile等を保持したlatest.json.desktop更新・commit・push → strict gate → リモートのcommit・Release・metadataの確認。GitHub Actions / Public source build CIの完了は待たず、成否や利用可否を完了条件にしない。既存assetを上書きしない。新しい公開ソースはmanifestへ明示登録してから実行する。
 
 進行状況は開発checkoutの `.git/desktop-release-state.json` に保存する。build/upload/metadataやstrict gateの失敗は公開完了扱いにしない。リリーススクリプトはクラウドCIの状態確認・起動・待機を行わず、ローカル検証と公開実体の整合性を完了条件とする。スクリプト全体の終了コードだけで判定せず、下記の個別条件とリモート実体を確認する。CI以外の未完了・失敗は解消が必要。`--resume` は元の開発HEADとEXEのSHA256を照合し、別ソースや別成果物へのすり替わりを防ぐ。再開前にコード変更が必要になった場合は旧リリースの公開状況を確認し、新版としてやり直す。バージョンcommit前やPublic同期commit直後に失敗して未コミット・未pushが残った場合は、示された差分を確認して整理してから再開する。
 
 ### 個別の完了条件
 
-- `scripts/check_desktop_release_gate.ps1` をPublic checkoutとともに実行する。`-FailOnMismatch` はPrivate/Publicのdesktop source、`desktop-app/package.json`・`src-tauri/tauri.conf.json`・`src-tauri/Cargo.toml` のversion、`desktop-v<version>`、`EventAutoPin.exe`、`latest.json.desktop` のversion/URLをstrictに検証する。
-- desktop sourceに差分がある場合、既存Releaseのversionを使い回さず3箇所のversionを同じ新versionへ更新する。
-- desktop build script、Tauri / Electron / PyInstaller / installer 設定を確認する。
+- `scripts/check_desktop_release_gate.ps1` をPublic checkoutとともに実行する。`-FailOnMismatch` はPrivate/Publicのdesktop source、`Cargo.toml` の `[workspace.package]` と `Cargo.lock` の `eap-desktop` のversion、`desktop-v<version>`、`EventAutoPin.exe`、`latest.json.desktop` のversion/URLをstrictに検証する。
+- desktop sourceに差分がある場合、既存Releaseのversionを使い回さず、`Cargo.toml` と `Cargo.lock` のworkspaceクレートのversionを同じ新versionへ更新する。
+- desktop build script（`scripts/build_desktop.ps1`）とGPUIアプリ（`apps/desktop`）のrelease build設定を確認する。
 - EXE / installer をビルドし、成果物のパス、version、起動可否を確認する。
 - GitHub Release や配布先へ upload する運用の場合は、tag、asset 名、公開先を確認して upload する。
 - `ttttdiva/Event-AutoPin` の `desktop-v<version>` に `EventAutoPin.exe` が存在し、`latest.json.desktop.version` とURLが同じtag/assetを指すことを確認する。

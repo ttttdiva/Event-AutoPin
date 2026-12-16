@@ -26,7 +26,6 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from src.utils.cookie_loader import validate_cookie_file_path
 from src.utils.atomic_json import atomic_write_json
 from src.utils.reprocess_deadline import (
     POST_REPROCESS_WORK_BUDGET_MS,
@@ -548,6 +547,8 @@ def _build_main_config(payload: Dict[str, Any]) -> Dict[str, Any]:
     for key in optional_keys:
         if key in payload and payload[key] not in (None, ""):
             if key == "cookie_file":
+                from src.utils.cookie_loader import validate_cookie_file_path
+
                 # main.py は一時作業ディレクトリから起動されるため、相対
                 # pathを先にプロジェクトルート基準の絶対pathへ固定する。
                 # 検証失敗時は明示pathの自動検出fallbackを許可しない。
@@ -1426,6 +1427,8 @@ def _job_validate_crawl(payload: Dict[str, Any]) -> Dict[str, Any]:
     if result.get("valid") and isinstance(normalized, dict):
         cookie_file = normalized.get("cookie_file")
         if cookie_file not in (None, ""):
+            from src.utils.cookie_loader import validate_cookie_file_path
+
             project_root = Path(
                 normalized.get("project_root") or payload.get("project_root") or Path.cwd()
             ).resolve()
@@ -1439,6 +1442,37 @@ def _job_validate_crawl(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "status": "ok" if result.get("valid") else "error",
         "job": "validate_crawl",
+        "timestamp": _utc_now_iso(),
+        **result,
+    }
+
+
+def _job_list_model_catalog(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """プロバイダー API のモデル一覧を取得する（一覧の GET のみ。モデルは呼び出さない）。
+
+    API キーはプロジェクトの `.env`（と既存の環境変数）から読み、戻り値には含めない。
+    """
+    project_root = Path(payload.get("project_root") or Path.cwd()).resolve()
+    env = dict(os.environ)
+    try:
+        from dotenv import dotenv_values
+
+        for key, value in dotenv_values(project_root / ".env").items():
+            if value:
+                env[key] = value
+    except (ImportError, OSError):
+        pass
+
+    from src.utils.model_catalog import list_model_catalog
+
+    providers = payload.get("providers")
+    result = list_model_catalog(
+        env=env,
+        providers=providers if isinstance(providers, list) else None,
+    )
+    return {
+        "status": "ok",
+        "job": "list_model_catalog",
         "timestamp": _utc_now_iso(),
         **result,
     }
@@ -5491,6 +5525,8 @@ def run_job(job: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         return _job_validate_crawl(payload)
     if job == "probe_grok_search":
         return _job_probe_grok_search(payload)
+    if job == "list_model_catalog":
+        return _job_list_model_catalog(payload)
     if job == "save_crawl_project_config":
         return _job_save_crawl_project_config(payload)
     if job == "extract_twitter_catalogs":
@@ -5534,6 +5570,7 @@ def run_job(job: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                 "list_jobs",
                 "validate_crawl",
                 "probe_grok_search",
+                "list_model_catalog",
                 "save_crawl_project_config",
                 "extract_twitter_catalogs",
                 "run_main_pipeline",

@@ -1,6 +1,7 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
-    [string]$OutputName = "EventAutoPin.exe"
+    [string]$OutputName = "EventAutoPin.exe",
+    [switch]$SkipChecks
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,7 +52,6 @@ function Assert-DesktopExeNotRunning {
             # 同名プロセスの実体を確認できない場合は安全側で拒否する。
         }
         $normalizedProcessPath = Normalize-ProcessPath -Path $processPath
-        # パス不明の同名プロセスは、対象を上書きできない可能性があるため拒否する。
         if ($null -eq $normalizedProcessPath) {
             return $processNameMatches
         }
@@ -63,34 +63,52 @@ function Assert-DesktopExeNotRunning {
     }
 }
 
-function Find-TauriBuiltExe {
+function Get-WorkspaceVersion {
     param(
         [Parameter(Mandatory = $true)]
-        [string]$DesktopDir
+        [string]$ProjectRoot
     )
 
-    $releaseDir = Join-Path $DesktopDir "src-tauri\target\release"
-    if (-not (Test-Path -LiteralPath $releaseDir -PathType Container)) {
+    $cargoToml = Join-Path $ProjectRoot "Cargo.toml"
+    $text = Get-Content -Raw -Encoding UTF8 -LiteralPath $cargoToml
+    if ($text -notmatch '(?ms)^\[workspace\.package\]\s.*?^version\s*=\s*"([^"]+)"') {
+        throw "Cargo.toml の [workspace.package] version を読み取れません: $cargoToml"
+    }
+    return $Matches[1].Trim()
+}
+
+function Resolve-CargoTargetDir {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ProjectRoot
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+        return $env:CARGO_TARGET_DIR
+    }
+    return Join-Path $ProjectRoot "target"
+}
+
+function Find-BuiltDesktopExe {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ReleaseDir
+    )
+
+    if (-not (Test-Path -LiteralPath $ReleaseDir -PathType Container)) {
         return $null
     }
 
     $preferredNames = @(
-        "Event AutoPin.exe",
+        "event-autopin-desktop.exe",
         "EventAutoPin.exe",
-        "event-autopin-desktop.exe"
+        "Event AutoPin.exe"
     )
     foreach ($name in $preferredNames) {
-        $candidate = Join-Path $releaseDir $name
+        $candidate = Join-Path $ReleaseDir $name
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             return Get-Item -LiteralPath $candidate
         }
-    }
-
-    $newest = Get-ChildItem -LiteralPath $releaseDir -Filter *.exe -File |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1
-    if ($null -ne $newest) {
-        return $newest
     }
     return $null
 }
@@ -108,10 +126,11 @@ function Install-BuiltDesktopExe {
         throw "配置先ディレクトリが見つかりません: $destinationDir"
     }
     if ($Source.Length -le 0) {
-        throw "Tauri build成果物が空です: $($Source.FullName)"
+        throw "GPUI build成果物が空です: $($Source.FullName)"
     }
 
-    $temporary = Join-Path $destinationDir (".$OutputName.$PID.tmp")
+    $destinationLeaf = Split-Path -Leaf $Destination
+    $temporary = Join-Path $destinationDir (".$destinationLeaf.$PID.tmp")
     try {
         Copy-Item -LiteralPath $Source.FullName -Destination $temporary -Force
         $copied = Get-Item -LiteralPath $temporary
@@ -131,26 +150,6 @@ function Install-BuiltDesktopExe {
         throw "配置されたexeが空です: $Destination"
     }
     return $installed
-}
-
-function Get-DesktopVersion {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$DesktopDir
-    )
-
-    $packagePath = Join-Path $DesktopDir "package.json"
-    try {
-        $package = Get-Content -Raw -Encoding UTF8 -LiteralPath $packagePath | ConvertFrom-Json
-    }
-    catch {
-        throw "desktop-app/package.json の読み込みに失敗しました: $($_.Exception.Message)"
-    }
-    $version = [string]$package.version
-    if ([string]::IsNullOrWhiteSpace($version)) {
-        throw "desktop-app/package.json にversionがありません: $packagePath"
-    }
-    return $version.Trim()
 }
 
 function Get-ExeSha256 {
@@ -177,62 +176,53 @@ function Get-ExeSha256 {
 }
 
 $projectRoot = Get-ProjectRoot
-$desktopDir = Join-Path $projectRoot "desktop-app"
 $destination = Join-Path $projectRoot $OutputName
+$targetDir = Resolve-CargoTargetDir -ProjectRoot $projectRoot
+$releaseDir = Join-Path $targetDir "release"
+$desktopVersion = Get-WorkspaceVersion -ProjectRoot $projectRoot
 
-if (-not (Test-Path -LiteralPath $desktopDir -PathType Container)) {
-    throw "desktop-app が見つかりません: $desktopDir"
-}
-
-$desktopVersion = Get-DesktopVersion -DesktopDir $desktopDir
-$releaseDir = Join-Path $desktopDir "src-tauri\target\release"
-$buildOutputNames = @(
-    "Event AutoPin.exe",
-    "EventAutoPin.exe",
-    "event-autopin-desktop.exe"
+$buildTargets = @(
+    $destination,
+    (Join-Path $releaseDir "event-autopin-desktop.exe"),
+    (Join-Path $releaseDir "EventAutoPin.exe")
 )
-$existingReleaseExes = @()
-if (Test-Path -LiteralPath $releaseDir -PathType Container) {
-    $existingReleaseExes = @(Get-ChildItem -LiteralPath $releaseDir -Filter *.exe -File |
-        ForEach-Object { $_.FullName })
-}
-$buildTargets = @($destination) + @($buildOutputNames | ForEach-Object {
-    Join-Path $releaseDir $_
-}) + $existingReleaseExes
 Assert-DesktopExeNotRunning -TargetPaths $buildTargets
 
-Push-Location $desktopDir
+Push-Location $projectRoot
 try {
-    Write-Host "=== npm ci ==="
-    npm ci
-    if ($LASTEXITCODE -ne 0) { throw "npm ci に失敗しました (exit=$LASTEXITCODE)" }
+    if (-not $SkipChecks) {
+        Write-Host "=== cargo fmt --all -- --check ==="
+        cargo fmt --all -- --check
+        if ($LASTEXITCODE -ne 0) { throw "cargo fmt に失敗しました (exit=$LASTEXITCODE)" }
 
-    Write-Host "=== TypeScript型チェック ==="
-    npx tsc --noEmit
-    if ($LASTEXITCODE -ne 0) { throw "型チェックに失敗しました (exit=$LASTEXITCODE)" }
+        Write-Host "=== cargo clippy --workspace --all-targets --locked ==="
+        cargo clippy --workspace --all-targets --locked -- -D warnings
+        if ($LASTEXITCODE -ne 0) { throw "cargo clippy に失敗しました (exit=$LASTEXITCODE)" }
 
-    Write-Host "=== npm test ==="
-    npm test
-    if ($LASTEXITCODE -ne 0) { throw "npm test に失敗しました (exit=$LASTEXITCODE)" }
+        Write-Host "=== cargo test --workspace --locked ==="
+        cargo test --workspace --locked
+        if ($LASTEXITCODE -ne 0) { throw "cargo test に失敗しました (exit=$LASTEXITCODE)" }
+    }
 
-    Write-Host "=== Tauri release build (raw) ==="
-    npm run tauri:build:raw
-    if ($LASTEXITCODE -ne 0) { throw "Tauri build に失敗しました (exit=$LASTEXITCODE)" }
+    Write-Host "=== GPUI Desktop release build (cargo build --release --locked -p eap-desktop) ==="
+    cargo build --release --locked -p eap-desktop --bin event-autopin-desktop
+    if ($LASTEXITCODE -ne 0) { throw "GPUI desktop release build に失敗しました (exit=$LASTEXITCODE)" }
 }
 finally {
     Pop-Location
 }
 
-$source = Find-TauriBuiltExe -DesktopDir $desktopDir
+$source = Find-BuiltDesktopExe -ReleaseDir $releaseDir
 if ($null -eq $source) {
-    $releaseDir = Join-Path $desktopDir "src-tauri\target\release"
-    throw @(
-        "Tauri build成果物が見つかりません。"
-        "release 配下に exe がありません: $releaseDir"
-        "debug だけビルドした場合は npm run tauri:build:raw ではなく npm run tauri:build を使ってください。"
-    ) -join ' '
+    throw "GPUI build成果物が見つかりません: $releaseDir\event-autopin-desktop.exe"
 }
 
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    $info = $source.VersionInfo
+    if ($info.ProductVersion -ne $desktopVersion -or $info.FileVersion -ne $desktopVersion) {
+        throw "配置前のEXEバージョン検証に失敗しました: Cargo=$desktopVersion Product=$($info.ProductVersion) File=$($info.FileVersion)"
+    }
+}
 $sourceSize = $source.Length
 $sourceSha256 = Get-ExeSha256 -Path $source.FullName
 Write-Host ("=== 配置: {0} -> {1} ===" -f $source.FullName, $destination)

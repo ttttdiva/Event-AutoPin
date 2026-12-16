@@ -1,9 +1,26 @@
-from .logger import setup_logger, ProgressLogger
-from .downloader import Downloader
-from .llm_client import LLMClient
-from .grok_search_client import GrokSearchClient
-from .archiver import Archiver
-from .pattern_manager import PatternManager
-from .api_cost_tracker import get_cost_tracker, ApiCostTracker
+"""短時間のブリッジ呼び出しでは解析用 SDK を読み込まない。"""
 
-__all__ = ['setup_logger', 'ProgressLogger', 'Downloader', 'LLMClient', 'GrokSearchClient', 'Archiver', 'PatternManager', 'get_cost_tracker', 'ApiCostTracker']
+from importlib import import_module
+
+
+_EXPORTS = {
+    "setup_logger": "logger",
+    "ProgressLogger": "logger",
+    "Downloader": "downloader",
+    "LLMClient": "llm_client",
+    "GrokSearchClient": "grok_search_client",
+    "Archiver": "archiver",
+    "PatternManager": "pattern_manager",
+    "get_cost_tracker": "api_cost_tracker",
+    "ApiCostTracker": "api_cost_tracker",
+}
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f".{module}", __name__), name)
+    globals()[name] = value
+    return value

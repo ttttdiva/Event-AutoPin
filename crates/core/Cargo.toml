@@ -1,0 +1,22 @@
+[package]
+name = "eap-core"
+description = "Event AutoPin のドメイン型と純粋なロジック（I/Oを持たない）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+unicode-normalization.workspace = true
+indexmap.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

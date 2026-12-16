@@ -1,15 +1,17 @@
-/** サークル行専用の配色。desktop-app/src/styles.css の行トークンと揃える。 */
+/**
+ * モバイルのサークル行専用の配色。
+ * デスクトップ（GPUI）の配色は apps/desktop/src/theme.rs が持つ。両者で共有するのは
+ * 購入状態コードと欠席時の優先度で、priority-row-theme.test.ts が crates/core/src/purchase.rs と照合する。
+ */
 export type RowScheme = 'light' | 'dark';
 
 export const PRIORITY_ROW_THEME = {
   light: {
     base: '#ffffff', start: 0.34, end: 0.18,
-    hoverStart: 0.38, hoverEnd: 0.22,
     text: '#172033', secondary: '#273449', inkBase: '#000000',
   },
   dark: {
     base: '#111827', start: 0.36, end: 0.22,
-    hoverStart: 0.38, hoverEnd: 0.24,
     text: '#f8fafc', secondary: '#f1f5f9', inkBase: '#ffffff',
   },
 } as const;

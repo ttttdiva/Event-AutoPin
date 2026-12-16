@@ -172,6 +172,17 @@ export function runSingleEventSyncTests(): void {
   assert.equal(diff.purchase.length, 3);
   assert.equal(diff.mapPins.length, 2);
   assert.equal(diff.images.changed.length, 1);
+  const image = singleEventSyncImageRefs(local).find((ref) => ref.path === "book.jpg")!;
+  const missingImage = buildSingleEventSyncDiff(local, local, {
+    local: { [image.key]: "image-hash" },
+    incoming: { [image.key]: null },
+  });
+  assert.deepEqual(missingImage.images.removed, [image.label]);
+  const restoredImage = buildSingleEventSyncDiff(local, local, {
+    local: { [image.key]: null },
+    incoming: { [image.key]: "image-hash" },
+  });
+  assert.deepEqual(restoredImage.images.added, [image.label]);
   assert.equal(singleEventSyncImageRefs(incoming).some((image) => image.key.startsWith("item-image-ref:")), true);
   const metadataEdited = structuredClone(incoming);
   metadataEdited.metadata.user_note = "desktop edited";

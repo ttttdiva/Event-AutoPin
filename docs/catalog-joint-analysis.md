@@ -79,10 +79,8 @@ Grok Buildのキャンセル、`unknown_delivery`（送信後に応答を受け�
 
 ```sh
 python -m pytest tests/unit/test_catalog_post_joint.py -q
-cd desktop-app
-npm run test:runtime
 ```
 
-PythonのテストはAPI・Xをモックし、投稿本文・全画像・reasoning設定、候補順、価格根拠、重複、イベント不一致、cache、購入状態、取得失敗、遅延応答、期限切れ、Grokの停止分類を検証する。デスクトップのruntimeテストには同時解析の進捗表示と別runのログ混入防止を含める。実renderer QAの範囲はrole選択、fallbackなしのcheckbox、今回の実行計画、予備除外の警告表示などUI境界に限る。
+PythonのテストはAPI・Xをモックし、投稿本文・全画像・reasoning設定、候補順、価格根拠、重複、イベント不一致、cache、購入状態、取得失敗、遅延応答、期限切れ、Grokの停止分類を検証する。旧Tauri版にあったrenderer runtimeテスト（同時解析の進捗表示、別runのログ混入防止、role選択、今回の実行計画、予備除外の警告表示）は旧 `desktop-app` とともに削除済みで、この文書の自動テストでは担保しない。GPUIのキュー画面で同じ確認項目を検証する。
 
 これらはオフラインの回帰確認であり、実APIを使った正解データとの精度比較、現在のprovider認証、実API受入、Windows/Android実機の動作確認を成功扱いするものではない。

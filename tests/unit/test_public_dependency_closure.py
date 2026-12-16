@@ -18,7 +18,7 @@ def commit_fixture(root: Path, files: dict[str, str], manifest: list[str]) -> No
     manifest_path = root / MANIFEST
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text("\n".join([MANIFEST, *manifest]) + "\n", encoding="utf-8")
-    git(root, "init", "--initial-branch=main")
+    git(root, "init", "--initial-branch=fixture-default")
     git(root, "add", ".")
     git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture")
 

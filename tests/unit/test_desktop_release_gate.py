@@ -13,12 +13,11 @@ def git(root: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
 
 
-def write_desktop(root: Path, version: str, source: str = "export const value = 1;\n") -> None:
+def write_desktop(root: Path, version: str, source: str = "pub fn value() -> i32 { 1 }\n") -> None:
     files = {
-        "desktop-app/package.json": json.dumps({"version": version}),
-        "desktop-app/src-tauri/tauri.conf.json": json.dumps({"package": {"version": version}}),
-        "desktop-app/src-tauri/Cargo.toml": f'[package]\nname = "fixture"\nversion = "{version}"\n',
-        "desktop-app/src/main.ts": source,
+        "Cargo.toml": f'[workspace]\nmembers = ["apps/desktop"]\n[workspace.package]\nversion = "{version}"\n',
+        "Cargo.lock": f'[[package]]\nname = "eap-desktop"\nversion = "{version}"\n',
+        "apps/desktop/src/main.rs": source,
     }
     for relative, content in files.items():
         target = root / relative
@@ -35,7 +34,7 @@ def repositories(tmp_path: Path, version: str = "1.2.3") -> tuple[Path, Path]:
     private, public = tmp_path / "private", tmp_path / "public"
     for root in (private, public):
         root.mkdir()
-        git(root, "init", "--initial-branch=main")
+        git(root, "init", "--initial-branch=fixture-default")
         write_desktop(root, version)
     git(public, "remote", "add", "origin", "https://github.com/test/public.git")
     manifest = private / "scripts" / "public-sync-manifest.txt"
@@ -43,10 +42,9 @@ def repositories(tmp_path: Path, version: str = "1.2.3") -> tuple[Path, Path]:
     manifest.write_text(
         "\n".join(
             [
-                "desktop-app/package.json",
-                "desktop-app/src-tauri/tauri.conf.json",
-                "desktop-app/src-tauri/Cargo.toml",
-                "desktop-app/src/main.ts",
+                "Cargo.toml",
+                "Cargo.lock",
+                "apps/desktop/src/main.rs",
                 "scripts/public-sync-manifest.txt",
             ]
         )
@@ -124,20 +122,20 @@ def test_strict_gate_accepts_linked_source_worktree_and_rejects_nonroot_child(tm
     linked_result = run(linked, public, tmp_path)
     assert linked_result.returncode == 0, linked_result.stdout + linked_result.stderr
 
-    child_result = run(private / "desktop-app", public, tmp_path)
+    child_result = run(private / "apps" / "desktop", public, tmp_path)
     assert child_result.returncode == 1, child_result.stdout + child_result.stderr
     assert child_result.stderr.startswith("SourceRoot must be the Git working-tree root: ")
-    assert child_result.stderr.rstrip().endswith("desktop-app")
+    assert child_result.stderr.rstrip().endswith("desktop")
 
-    public_child_result = run(private, public / "desktop-app", tmp_path)
+    public_child_result = run(private, public / "apps" / "desktop", tmp_path)
     assert public_child_result.returncode == 1, public_child_result.stdout + public_child_result.stderr
     assert public_child_result.stderr.startswith("PublicRoot must be the Git working-tree root: ")
-    assert public_child_result.stderr.rstrip().endswith("desktop-app")
+    assert public_child_result.stderr.rstrip().endswith("desktop")
 
 
 def test_strict_gate_rejects_source_changed_without_version_or_release_metadata(tmp_path: Path) -> None:
     private, public = repositories(tmp_path)
-    write_desktop(private, "1.2.3", "export const value = 2;\n")
+    write_desktop(private, "1.2.3", "pub fn value() -> i32 { 2 }\n")
     commit(private, "desktop changed")
 
     result = run(private, public, tmp_path, base="HEAD^")
@@ -150,8 +148,8 @@ def test_strict_gate_rejects_source_changed_without_version_or_release_metadata(
 
 def test_strict_gate_rejects_internal_version_latest_url_and_asset_mismatches(tmp_path: Path) -> None:
     private, public = repositories(tmp_path)
-    (private / "desktop-app" / "src-tauri" / "Cargo.toml").write_text(
-        '[package]\nname="fixture"\nversion="9.9.9"\n', encoding="utf-8"
+    (private / "Cargo.lock").write_text(
+        '[[package]]\nname = "eap-desktop"\nversion = "9.9.9"\n', encoding="utf-8"
     )
     commit(private, "bad versions")
     latest = json.loads((public / "latest.json").read_text(encoding="utf-8"))

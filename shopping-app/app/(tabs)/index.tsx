@@ -26,6 +26,10 @@ import {
   deleteEventWithImages,
   resetAllPurchaseStatus,
   exportEventAsZip,
+  readEventSyncIdentity,
+  linkEventSyncUidForPairing,
+  previewSingleEventSyncZip,
+  applySingleEventSyncZip,
   toggleEventCompleted,
   createEvent,
   getSetting,
@@ -59,7 +63,14 @@ import {
 } from "@/lib/performance";
 import { createLoadEpochGuard } from "@/lib/event-load-epoch";
 import { compareJaText } from "@/lib/text-collation";
-import { redactSyncUrl, redactSyncText } from "../../lib/single-event-sync";
+import {
+  parseSingleEventSyncUploadUrl,
+  redactSyncText,
+  redactSyncUrl,
+  resolveSingleEventSyncIdentity,
+  validateSingleEventSyncSession,
+} from "../../lib/single-event-sync";
+import type { SingleEventSyncDiff, SingleEventSyncUploadTarget } from "../../lib/single-event-sync";
 
 type EventWithStats = EventSummary;
 
@@ -74,7 +85,8 @@ const EVENT_SORT_OPTIONS: Array<{ key: EventSortKey; label: string }> = [
 
 const EVENT_SORT_KEY_SETTING = "event_list_sort_key";
 const EVENT_SORT_DIRECTION_SETTING = "event_list_sort_direction";
-const PC_SYNC_TIMEOUT_MS = 5 * 60 * 1000;
+const PC_SYNC_WAIT_MS = 20 * 60 * 1000;
+const PC_SYNC_REQUEST_MS = 10 * 1000;
 
 function normalizeEventSortKey(value: string | null): EventSortKey {
   return EVENT_SORT_OPTIONS.some((option) => option.key === value)
@@ -128,11 +140,12 @@ async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
-): Promise<Response> {
+): Promise<{ ok: boolean; status: number; text: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetch(url, { ...init, redirect: "error", signal: controller.signal });
+    return { ok: response.ok, status: response.status, text: await response.text() };
   } catch (e: any) {
     if (e?.name === "AbortError") {
       throw new Error(
@@ -143,6 +156,36 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+function confirmSyncAction(title: string, message: string, confirmLabel: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    Alert.alert(title, message, [
+      { text: "中止", style: "cancel", onPress: () => resolve(false) },
+      { text: confirmLabel, onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) });
+  });
+}
+
+function summarizeSyncDiff(diff: SingleEventSyncDiff): string {
+  const sections: [string, string[]][] = [
+    ["イベント情報", diff.metadata],
+    ["サークル追加", diff.circles.added],
+    ["サークル変更", diff.circles.changed],
+    ["サークル削除", diff.circles.removed],
+    ["頒布物追加", diff.items.added],
+    ["頒布物変更", diff.items.changed],
+    ["頒布物削除", diff.items.removed],
+    ["購入状態", diff.purchase],
+    ["マップピン", diff.mapPins],
+    ["画像追加", diff.images.added],
+    ["画像変更", diff.images.changed],
+    ["画像削除", diff.images.removed],
+  ];
+  const changes = sections.filter(([, rows]) => rows.length > 0);
+  return changes.length === 0 ? "差分はありません。" : changes.map(([label, rows]) =>
+    `${label} ${rows.length}件\n${rows.slice(0, 2).join("\n")}${rows.length > 2 ? "\nほか" : ""}`,
+  ).join("\n\n");
 }
 
 function formatBytes(bytes: number): string {
@@ -258,6 +301,8 @@ export default function EventListScreen() {
     null,
   );
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [canCancelSync, setCanCancelSync] = useState(false);
+  const cancelSyncRef = useRef(false);
   const [lastSyncLogPath, setLastSyncLogPath] = useState<string | null>(null);
 
   // PCに送信（逆QR）
@@ -620,7 +665,125 @@ export default function EventListScreen() {
     );
   }
 
-  // PCに送信: QRスキャン→ZIPアップロード
+  async function runSingleEventSync(eventId: number, target: SingleEventSyncUploadTarget) {
+    const url = target.requestUrl;
+    const readState = async (notification?: "cancelled" | "mobile-applied") => {
+      const init: RequestInit = notification ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "single-event-sync",
+          target_uid: target.targetUid,
+          state: notification,
+        }),
+      } : { method: "GET" };
+      const response = await fetchWithTimeout(url, init, PC_SYNC_REQUEST_MS);
+      if (!response.ok) throw new Error(`PC同期の応答: HTTP ${response.status}`);
+      return validateSingleEventSyncSession(response.text, target.targetUid, target.token);
+    };
+    const notifyCancel = async () => {
+      const state = await readState("cancelled");
+      if (state.state !== "cancelled") throw new Error("PC側の中止を確認できませんでした");
+      return "cancelled" as const;
+    };
+
+    setSyncMessage("PCの同期セッションを確認中…");
+    const initial = await readState();
+    if (initial.state !== "pending") {
+      throw new Error(initial.message ?? "PCで新しい同期セッションを開始してください");
+    }
+    const selected = await readEventSyncIdentity(eventId);
+    const identity = resolveSingleEventSyncIdentity({
+      selectedUid: selected.syncUid,
+      selectedName: selected.name,
+      selectedDate: selected.date,
+      targetUid: target.targetUid,
+      targetName: target.targetName,
+      targetDate: target.targetDate,
+    });
+    if (identity === "link-required") {
+      const accepted = await confirmSyncAction(
+        "同期するイベントを紐づける",
+        `${selected.name}（${selected.date ?? "日付なし"}）にPCの同期UIDを登録します。イベント内容は変わりません。`,
+        "登録する",
+      );
+      if (!accepted) return "cancelled";
+      await linkEventSyncUidForPairing(eventId, target.targetUid, selected.name, selected.date ?? "");
+    }
+    if (!FileSystem.cacheDirectory) throw new Error("端末のキャッシュフォルダを利用できません");
+
+    let outgoingZip: string | null = null;
+    let incomingZip: string | null = null;
+    try {
+      setSyncMessage("イベントのZIPを作成中…");
+      outgoingZip = await exportEventAsZip(eventId, setExportProgress, { includeSharedSettings: false });
+      setExportProgress(null);
+      setSyncMessage("比較用データをPCへ送信中…");
+      const upload = await FileSystem.uploadAsync(url, outgoingZip, {
+        httpMethod: "POST",
+        uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
+        headers: { "Content-Type": "application/octet-stream" },
+      });
+      if (upload.status < 200 || upload.status >= 300) {
+        throw new Error(`PCが比較用データを受け付けませんでした（HTTP ${upload.status}）`);
+      }
+
+      setSyncMessage("PCでの差分確認と確定を待っています…");
+      setCanCancelSync(true);
+      const deadline = Date.now() + PC_SYNC_WAIT_MS;
+      let response = await readState();
+      while (response.state === "pending" && !cancelSyncRef.current && Date.now() < deadline) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+        if (!cancelSyncRef.current) response = await readState();
+      }
+      setCanCancelSync(false);
+      if (cancelSyncRef.current && (response.state === "pending" || response.state === "pc-ready")) {
+        return await notifyCancel();
+      }
+      if (response.state === "cancelled") return "cancelled";
+      if (target.direction === "receive" && response.state === "mobile-applied") return "pc";
+      if (response.state === "pending") throw new Error("PCの確定待ちがタイムアウトしました");
+      if (target.direction !== "send" || response.state !== "pc-ready" || !response.downloadUrl) {
+        throw new Error(response.message ?? "PC側の同期状態を確認できませんでした");
+      }
+      const source = new URL(response.downloadUrl);
+      if (source.hostname.toLowerCase() !== target.url.hostname.toLowerCase()) {
+        throw new Error("同期QRとPCのZIPの接続先が一致しません");
+      }
+      incomingZip = `${FileSystem.cacheDirectory}event_sync_in_${eventId}_${Date.now()}.zip`;
+      setSyncMessage("PCのイベントをダウンロード中…");
+      const downloaded = await FileSystem.downloadAsync(response.downloadUrl, incomingZip);
+      if (downloaded.status !== 200) throw new Error(`PCのZIPを受信できませんでした（HTTP ${downloaded.status}）`);
+
+      setSyncMessage("端末との差分を確認中…");
+      const preview = await previewSingleEventSyncZip(incomingZip, eventId, target.targetUid);
+      const accepted = await confirmSyncAction(
+        `${preview.eventName}を端末に反映`,
+        summarizeSyncDiff(preview.diff),
+        "反映する",
+      );
+      if (!accepted) return await notifyCancel();
+
+      setSyncMessage("端末のイベントをバックアップして反映中…");
+      await applySingleEventSyncZip(incomingZip, eventId, target.targetUid, preview.revision);
+      invalidateListLoad();
+      try {
+        const ack = await readState("mobile-applied");
+        if (ack.state !== "mobile-applied") throw new Error("端末反映の受領確認がありません");
+      } catch {
+        throw new Error("端末への反映は完了しました。PCが完了通知を受け取ったか確認できません。");
+      } finally {
+        await loadData();
+      }
+      return "mobile";
+    } finally {
+      for (const zip of [outgoingZip, incomingZip]) {
+        if (zip) await FileSystem.deleteAsync(zip, { idempotent: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  // 比較同期のQRと、旧PCの一方向送信QRを同じ読み取り画面で扱う。
   async function onSendQRCodeScanned({ data }: { data: string }) {
     if (sendQrScannedRef.current) return;
     sendQrScannedRef.current = true;
@@ -647,6 +810,15 @@ export default function EventListScreen() {
       });
       setLastSyncLogPath(syncLogPath);
       await appendSyncLog(syncLogPath, "QR scanned");
+
+      if (new URL(data).searchParams.getAll("mode").includes("single-event-sync")) {
+        cancelSyncRef.current = false;
+        const result = await runSingleEventSync(ev.id, parseSingleEventSyncUploadUrl(data));
+        await appendSyncLog(syncLogPath, "single-event-sync finished", { result });
+        if (result === "cancelled") Alert.alert("同期を中止しました");
+        else Alert.alert("同期完了", result === "pc" ? "PCに反映しました。" : "端末に反映しました。");
+        return;
+      }
 
       setSyncMessage("ZIPを作成中...");
       setExportProgress({ current: 0, total: 1, phase: "images" });
@@ -707,7 +879,7 @@ export default function EventListScreen() {
         message: redactSyncText(e?.message ?? String(e)),
         stack: e?.stack ? redactSyncText(e.stack) : undefined,
       });
-      Alert.alert("送信エラー", e.message, [
+      Alert.alert("送信エラー", redactSyncText(e?.message ?? String(e)), [
         { text: "OK" },
         {
           text: "ログ共有",
@@ -719,6 +891,7 @@ export default function EventListScreen() {
     } finally {
       setExporting(false);
       setExportProgress(null);
+      setCanCancelSync(false);
       setSyncMessage(null);
     }
   }
@@ -1075,7 +1248,7 @@ export default function EventListScreen() {
             >
               <FontAwesome name="desktop" size={18} color={colors.tint} />
               <Text style={[styles.modalOptionText, { color: colors.text }]}>
-                PCに送信
+                PCと同期
               </Text>
             </Pressable>
             <Pressable
@@ -1351,6 +1524,18 @@ export default function EventListScreen() {
                 <Text style={[styles.syncLogBtnText, { color: colors.tint }]}>
                   ログ共有
                 </Text>
+              </Pressable>
+            )}
+            {canCancelSync && (
+              <Pressable
+                style={styles.syncLogBtn}
+                onPress={() => {
+                  cancelSyncRef.current = true;
+                  setCanCancelSync(false);
+                  setSyncMessage("PC側の中止を確認中…");
+                }}
+              >
+                <Text style={[styles.syncLogBtnText, { color: colors.tint }]}>同期を中止</Text>
               </Pressable>
             )}
           </View>

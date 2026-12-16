@@ -3,6 +3,7 @@ import { sha256Hex, stableSourceIdentityKeys } from "./database-core";
 
 export interface SingleEventSyncUploadTarget {
   url: URL;
+  requestUrl: string;
   token: string;
   targetUid: string;
   targetName: string | null;
@@ -78,6 +79,7 @@ export function parseSingleEventSyncUploadUrl(value: string): SingleEventSyncUpl
   }
   return {
     url,
+    requestUrl: value,
     token,
     targetUid,
     targetName: optionalPairingText(url, "target_name"),
@@ -190,7 +192,7 @@ export function parseSingleEventSyncSessionResponse(
     if (parsedDownload.targetUid !== expectedUid) {
       throw new Error("同期セッションのPC ZIP対象UIDが一致しません");
     }
-    downloadUrl = parsedDownload.url.toString();
+    downloadUrl = rawDownloadUrl;
   }
 
   const source = responseString(record, [
@@ -256,7 +258,11 @@ export function resolveSingleEventSyncIdentity(input: {
   if (input.targetName === null || input.targetDate === null) {
     throw new Error("UID未設定イベントはPC側のイベント名・開催日がないと紐づけられません");
   }
-  if (input.selectedName !== input.targetName || (input.selectedDate ?? "") !== input.targetDate) {
+  const selectedDate = input.selectedDate?.trim() ?? "";
+  // PCのQRには、曜日などが付いた既存データでも先頭のISO日付だけが入る。
+  const dateMatches = selectedDate === input.targetDate ||
+    (/^\d{4}-\d{2}-\d{2}$/.test(input.targetDate) && selectedDate.slice(0, 10) === input.targetDate);
+  if (input.selectedName.trim() !== input.targetName || !dateMatches) {
     throw new Error("選択したイベントとPC対象の名前・開催日が一致しません");
   }
   return "link-required";
@@ -513,6 +519,14 @@ export function buildSingleEventSyncDiff(
     }
     const localFingerprint = fingerprints?.local?.[key];
     const incomingFingerprint = fingerprints?.incoming?.[key];
+    if (localFingerprint && incomingFingerprint === null) {
+      diff.images.removed.push(image.label);
+      continue;
+    }
+    if (localFingerprint === null && incomingFingerprint) {
+      diff.images.added.push(image.label);
+      continue;
+    }
     const changed = localFingerprint && incomingFingerprint
       ? localFingerprint !== incomingFingerprint
       : canonical(before.path.split(/[\\/]/).pop()) !== canonical(image.path.split(/[\\/]/).pop());
@@ -532,7 +546,10 @@ export function redactSyncUrl(value: string): string {
     for (const key of ["token", "target_uid", "target_name", "target_date"]) {
       if (url.searchParams.has(key)) url.searchParams.set(key, "[redacted]");
     }
-    return url.toString();
+    const queryStart = value.indexOf("?");
+    if (queryStart === -1) return value.split("#", 1)[0];
+    // React Native の URL.toString は、一部の版で変更前の query も出力する。
+    return `${value.slice(0, queryStart)}?${url.searchParams.toString()}`;
   } catch {
     return "[invalid URL]";
   }

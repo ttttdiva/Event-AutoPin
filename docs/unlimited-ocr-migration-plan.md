@@ -35,8 +35,8 @@
   - `setup.sh`: OS別 Tesseract インストールブロック
   - `src/space_locator/ocr_engine.py`: 実装本体
   - `ai-rules/SPACE_LOCATOR_DESIGN.md`: 設計記述
-  - `docs/desktop/tauri-python-windows-plan.md`: 「Tesseract（OCR利用時）」「tesseractPath（任意）」
-  - ※ `desktop-app/` 内のコードに tesseract 参照は無い（確認済み）。
+  - `docs/desktop/tauri-python-windows-plan.md`: 「Tesseract（OCR利用時）」「tesseractPath（任意）」（旧Tauri計画書。Rust・GPUI版への移行で削除済み）
+  - ※ 旧 `desktop-app/` 内のコードに tesseract 参照は無かった（確認済み。移行で削除済み）。
 
 ### 2.2 実証済みのUnlimited OCR構成（別checkoutのprototype repository）
 
@@ -134,7 +134,6 @@
 | `setup.sh` | Tesseractブロック削除。Unlimited OCR は Windows運用が主のため「Windowsは setup_unlimited_ocr.bat 参照」の注記のみ |
 | `.gitignore` | `/temp/` を追加（OCR venv・HFキャッシュ・実行時出力を置くため） |
 | `ai-rules/SPACE_LOCATOR_DESIGN.md` | Step1 と実装状況の記述を Unlimited OCR に更新 |
-| `docs/desktop/tauri-python-windows-plan.md` | Tesseract / tesseractPath の記述を削除し、OCR専用venv前提に差し替え |
 
 ### 削除
 

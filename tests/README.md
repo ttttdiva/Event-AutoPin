@@ -24,7 +24,7 @@ tests/
   fixtures/              # テスト用固定データ（今後追加予定）
   unit/
     test_date_utils.py       # 日付整形（6件）
-    test_desktop_bridge.py   # Tauri橋渡し（78件）
+    test_desktop_bridge.py   # デスクトップ橋渡し（78件）
     test_circle_master.py    # circle_master.json管理（19件）
     test_json_formatter.py   # event.json整形（12件）
 ```

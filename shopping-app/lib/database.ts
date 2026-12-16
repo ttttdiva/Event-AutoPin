@@ -721,6 +721,20 @@ export async function getEvent(id: number): Promise<Event | null> {
   return row ? mapEvent(row) : null;
 }
 
+export async function readEventSyncIdentity(eventId: number): Promise<{
+  syncUid: string | null;
+  name: string;
+  date: string | null;
+}> {
+  const row = await measuredGetFirst<{ sync_uid: string | null; name: string; date: string | null }>(
+    await getDatabase(),
+    "SELECT sync_uid, name, date FROM events WHERE id = ?",
+    eventId,
+  );
+  if (!row) throw new Error("選択したイベントが見つかりません");
+  return { syncUid: row.sync_uid, name: row.name, date: row.date };
+}
+
 /** Link one explicitly selected legacy event to the UID advertised by the PC QR.
  * This writes only `events.sync_uid`; event contents remain untouched. */
 export async function linkEventSyncUidForPairing(

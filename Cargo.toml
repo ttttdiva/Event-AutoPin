@@ -1,0 +1,61 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/store",
+    "apps/cli",
+    "crates/pipeline",
+    "apps/desktop",
+]
+
+[workspace.package]
+# 現行の公開版（desktop-v0.1.54）。次の配布で release_desktop.cjs が上げる。
+version = "0.1.55"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+eap-core = { path = "crates/core" }
+eap-store = { path = "crates/store" }
+eap-pipeline = { path = "crates/pipeline" }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "webp", "png"] }
+smallvec = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
+serde_norway = "0.9.42"
+thiserror = "2.0.21"
+sha2 = "0.11.3"
+uuid = { version = "1.29.3", features = ["v5"] }
+unicode-normalization = "0.1.26"
+indexmap = { version = "2.15.0", features = ["serde"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6.10", features = ["derive"] }
+tempfile = "3.27.0"
+proptest = "1.12"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+# 依存クレートだけ最適化する。大量のJSON・画像処理がデバッグビルドでも実用速度になる。
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
