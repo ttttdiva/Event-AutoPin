@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.54",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.54/EventAutoPin.exe",
-    "notes": "Gemini API選択時の既定値をGemini 4 Neon Mediumにし、画像入力とMedium指定に対応",
-    "date": "2026-12-12"
+    "version": "0.1.55",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.55/EventAutoPin.exe",
+    "notes": "デスクトップをRust・GPUIに移行し、サークル・購入管理、比較同期、巡回キュー、終了時の編集保護を更新しました。",
+    "date": "2026-12-16"
   },
   "mobile": {
     "version": "1.4.94",
