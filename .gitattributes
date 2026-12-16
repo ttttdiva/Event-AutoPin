@@ -1,2 +1,6 @@
 # 公開manifestはOSによらず1行1パスのLF形式に統一する。
 scripts/public-sync-manifest.txt text eol=lf
+
+# 既存のCRLFを公開同期時にもそのまま保持し、配布元と同じGit blobにする。
+crates/core/src/fingerprint.rs -text whitespace=cr-at-eol
+crates/pipeline/Cargo.toml -text whitespace=cr-at-eol
