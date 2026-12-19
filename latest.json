@@ -6,9 +6,10 @@
     "date": "2026-12-16"
   },
   "mobile": {
-    "version": "1.4.95",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.95/EventAutoPin.apk",
-    "notes": "v1.4.95 リリース",
-    "date": "2026-12-16"
+    "version": "1.4.96",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.4.96/EventAutoPin.apk",
+    "notes": "v1.4.96 release",
+    "date": "2026-12-19",
+    "bytes": 115920939
   }
 }
