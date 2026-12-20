@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.55",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.55/EventAutoPin.exe",
-    "notes": "デスクトップをRust・GPUIに移行し、サークル・購入管理、比較同期、巡回キュー、終了時の編集保護を更新しました。",
-    "date": "2026-12-16"
+    "version": "0.1.56",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.56/EventAutoPin.exe",
+    "notes": "巡回設定の検証、サイト別の処理計画、再解析結果の反映とOCR環境診断をRustへ移行しました。イベントの編集中に再処理が競合した場合、代用カットの登録も見送ります。",
+    "date": "2026-12-20"
   },
   "mobile": {
     "version": "1.4.96",
