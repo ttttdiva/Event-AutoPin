@@ -28,6 +28,7 @@ tests/vomas_output/
 tests/vomas_sample.html
 cookies/
 desktop.config.json
+decision.config.json
 *.apk
 *.exe
 mobile_full_sync*.zip

@@ -5,7 +5,8 @@
 //! （`validate_crawl` は `require_event_date=True`、`run_main_pipeline` は
 //! `url`/`urls` または `reprocess: true` と `output_dir` が必須、`extract_twitter_catalogs` は
 //! `event_file` と `event_date` が必須）。ここで先に検査するのは画面で理由を出すためで、
-//! 実行直前の最終検証は Python 側が行う。外部サービスへは何も送らない。
+//! 通常の GUI 入力は実行時にも `validate_crawl` で検証する。旧形式・明示 Cookie などは
+//! Python の検証に委ねる。検証で外部サービスへは何も送らない。
 
 use std::path::{Path, PathBuf};
 

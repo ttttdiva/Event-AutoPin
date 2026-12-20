@@ -6,9 +6,8 @@ const path = require("node:path");
 const test = require("node:test");
 const ts = require("typescript");
 
-function loadUpdateService(expoVersion = "1.0.0") {
-  const filename = path.join(__dirname, "update-service.ts");
-  const transpiled = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+function transpile(filename) {
+  return ts.transpileModule(fs.readFileSync(filename, "utf8"), {
     compilerOptions: {
       esModuleInterop: true,
       module: ts.ModuleKind.CommonJS,
@@ -16,11 +15,30 @@ function loadUpdateService(expoVersion = "1.0.0") {
     },
     fileName: filename,
   }).outputText;
+}
 
-  const alerts = [];
-  const installedUrls = [];
+function loadModule(filename, mockRequire) {
   const moduleRecord = { exports: {} };
-  const mockRequire = (request) => {
+  const execute = new Function(
+    "exports",
+    "require",
+    "module",
+    "__filename",
+    "__dirname",
+    transpile(filename),
+  );
+  execute(moduleRecord.exports, mockRequire, moduleRecord, filename, path.dirname(filename));
+  return moduleRecord.exports;
+}
+
+function loadUpdateService(expoVersion = "1.0.0") {
+  const alerts = [];
+  const downloads = [];
+  const dismissed = [];
+  const core = loadModule(path.join(__dirname, "update-core.ts"), (request) => {
+    throw new Error(`予期しない import: ${request}`);
+  });
+  const service = loadModule(path.join(__dirname, "update-service.ts"), (request) => {
     if (request === "expo-constants") {
       return { expoConfig: { version: expoVersion } };
     }
@@ -28,30 +46,33 @@ function loadUpdateService(expoVersion = "1.0.0") {
       return {
         Alert: { alert: (...args) => alerts.push(args) },
         Linking: { openURL: async () => undefined },
+        PermissionsAndroid: {
+          PERMISSIONS: { POST_NOTIFICATIONS: "android.permission.POST_NOTIFICATIONS" },
+          check: async () => true,
+          request: async () => "granted",
+        },
+        Platform: { OS: "android", Version: 35 },
       };
     }
     if (request === "../modules/apk-installer") {
-      return { installApk: async (url) => installedUrls.push(url) };
+      return {
+        __esModule: true,
+        default: {
+          checkUpdate: async () => null,
+          startUpdateDownload: async (update) => downloads.push(update),
+          updateDownloadState: async () => ({
+            enabled: true, state: "none", version: null, url: null,
+            bytes: null, dismissed: false, installedVersion: expoVersion, installedCode: 1,
+          }),
+          installDownloadedUpdate: async () => true,
+          dismissUpdate: async (version) => dismissed.push(version),
+        },
+      };
     }
+    if (request === "./update-core") return core;
     throw new Error(`予期しない import: ${request}`);
-  };
-
-  const execute = new Function(
-    "exports",
-    "require",
-    "module",
-    "__filename",
-    "__dirname",
-    transpiled,
-  );
-  execute(
-    moduleRecord.exports,
-    mockRequire,
-    moduleRecord,
-    filename,
-    __dirname,
-  );
-  return { service: moduleRecord.exports, alerts, installedUrls };
+  });
+  return { service, core, alerts, downloads, dismissed };
 }
 
 function responseJson(value, status = 200) {
@@ -61,7 +82,7 @@ function responseJson(value, status = 200) {
   });
 }
 
-function validLatest(mobileVersion = "1.2.0") {
+function validLatest(mobileVersion = "1.2.0", mobileExtra = {}) {
   return {
     desktop: {
       version: "0.1.11",
@@ -74,9 +95,89 @@ function validLatest(mobileVersion = "1.2.0") {
       url: `https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v${mobileVersion}/EventAutoPin.apk`,
       notes: "mobile",
       date: "2026-08-14",
+      ...mobileExtra,
     },
   };
 }
+
+test("latest.json は desktop と mobile の完全な trusted schema を必須にする", () => {
+  const { service } = loadUpdateService();
+  assert.equal(service.parseLatestJson(validLatest()).mobile.version, "1.2.0");
+  assert.throws(
+    () => service.parseLatestJson({ mobile: validLatest().mobile }),
+    /desktop invalid/,
+  );
+  assert.throws(
+    () =>
+      service.parseLatestJson({
+        ...validLatest(),
+        mobile: {
+          ...validLatest().mobile,
+          url: "https://github.com/attacker/repo/releases/download/mobile-v1.2.0/EventAutoPin.apk",
+        },
+      }),
+    /mobile invalid/,
+  );
+  assert.throws(
+    () =>
+      service.parseLatestJson({
+        ...validLatest(),
+        mobile: { ...validLatest().mobile, version: "1.2.0-rc.1" },
+      }),
+    /mobile invalid/,
+  );
+});
+
+test("bytes は追加フィールドとして許容し、サイズ表示に使う", async () => {
+  const { service, core } = loadUpdateService();
+  // 旧クライアント互換: bytes 付き latest.json を厳密パーサが受け付ける
+  assert.equal(service.parseLatestJson(validLatest("1.2.0", { bytes: 42424242 })).mobile.bytes, 42424242);
+  const result = await service.checkForUpdateWithDependencies("1.0.0", {
+    fetch: async () => responseJson(validLatest("1.2.0", { bytes: 42424242 })),
+  });
+  assert.equal(result.available, true);
+  assert.equal(result.bytes, 42424242);
+  assert.match(result.description, /約 43 MB/);
+  // bytes 欠落・不正でも更新は隠れない
+  for (const bad of [undefined, 0, -1, 0.5, "1000"]) {
+    const r = await service.checkForUpdateWithDependencies("1.0.0", {
+      fetch: async () => responseJson(validLatest("1.2.0", { bytes: bad })),
+    });
+    assert.equal(r.available, true);
+    assert.equal(r.bytes, null);
+    assert.doesNotMatch(r.description, /MB/);
+  }
+  assert.equal(core.updateSizeLabel(1000000), "約 1 MB");
+  assert.equal(core.sanitizeBytes(9007199254740992), null);
+});
+
+test("更新取得は React Native 対応の no-store 指定を付ける", async () => {
+  const { service } = loadUpdateService();
+  const calls = [];
+  const result = await service.checkForUpdateWithDependencies("1.0.0", {
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      return responseJson(validLatest("1.2.0"));
+    },
+  });
+
+  assert.equal(result.available, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://raw.githubusercontent.com/ttttdiva/Event-AutoPin/main/latest.json");
+  assert.equal(calls[0].init.cache, "no-store");
+  assert.match(calls[0].init.headers["Cache-Control"], /no-store/);
+  assert.equal(calls[0].init.headers.Pragma, "no-cache");
+});
+
+test("同梱 React Native fetch polyfill が no-store を cache busting に変換する", () => {
+  const reactNativePackage = require.resolve("react-native/package.json");
+  const polyfillPath = require.resolve("whatwg-fetch/fetch.js", {
+    paths: [path.dirname(reactNativePackage)],
+  });
+  const source = fs.readFileSync(polyfillPath, "utf8");
+  assert.match(source, /options\.cache === ['"]no-store['"]/);
+  assert.match(source, /this\.url \+= .*new Date\(\)\.getTime\(\)/);
+});
 
 function normalizeScriptLineEndings(source) {
   return source.replace(/\r\n?/g, "\n");
@@ -134,62 +235,6 @@ test("release validator loader は CRLF の build script からも抽出でき�
   );
 });
 
-test("latest.json は desktop と mobile の完全な trusted schema を必須にする", () => {
-  const { service } = loadUpdateService();
-  assert.equal(service.parseLatestJson(validLatest()).mobile.version, "1.2.0");
-  assert.throws(
-    () => service.parseLatestJson({ mobile: validLatest().mobile }),
-    /desktop invalid/,
-  );
-  assert.throws(
-    () =>
-      service.parseLatestJson({
-        ...validLatest(),
-        mobile: {
-          ...validLatest().mobile,
-          url: "https://github.com/attacker/repo/releases/download/mobile-v1.2.0/EventAutoPin.apk",
-        },
-      }),
-    /mobile invalid/,
-  );
-  assert.throws(
-    () =>
-      service.parseLatestJson({
-        ...validLatest(),
-        mobile: { ...validLatest().mobile, version: "1.2.0-rc.1" },
-      }),
-    /mobile invalid/,
-  );
-});
-
-test("更新取得は React Native 対応の no-store 指定を付ける", async () => {
-  const { service } = loadUpdateService();
-  const calls = [];
-  const result = await service.checkForUpdateWithDependencies("1.0.0", {
-    fetch: async (url, init) => {
-      calls.push({ url, init });
-      return responseJson(validLatest("1.2.0"));
-    },
-  });
-
-  assert.equal(result.available, true);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://raw.githubusercontent.com/ttttdiva/Event-AutoPin/main/latest.json");
-  assert.equal(calls[0].init.cache, "no-store");
-  assert.match(calls[0].init.headers["Cache-Control"], /no-store/);
-  assert.equal(calls[0].init.headers.Pragma, "no-cache");
-});
-
-test("同梱 React Native fetch polyfill が no-store を cache busting に変換する", () => {
-  const reactNativePackage = require.resolve("react-native/package.json");
-  const polyfillPath = require.resolve("whatwg-fetch/fetch.js", {
-    paths: [path.dirname(reactNativePackage)],
-  });
-  const source = fs.readFileSync(polyfillPath, "utf8");
-  assert.match(source, /options\.cache === ['"]no-store['"]/);
-  assert.match(source, /this\.url \+= .*new Date\(\)\.getTime\(\)/);
-});
-
 test("release validator は malformed metadata、digest不一致、post-write改変を拒否する", () => {
   for (const [index, source] of loadEmbeddedReleaseValidators().entries()) {
     const work = fs.mkdtempSync(
@@ -220,8 +265,12 @@ test("release validator は malformed metadata、digest不一致、post-write改
         "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.3.0/EventAutoPin.apk",
         "notes",
         "2026-08-14",
+        "424242",
       ]);
-      assert.deepEqual(JSON.parse(fs.readFileSync(nextPath, "utf8")).desktop, latest.desktop);
+      const next = JSON.parse(fs.readFileSync(nextPath, "utf8"));
+      assert.deepEqual(next.desktop, latest.desktop);
+      assert.equal(next.mobile.bytes, 424242);
+      assert.equal(next.mobile.version, "1.3.0");
 
       const malformedPath = path.join(work, "malformed.json");
       fs.writeFileSync(
@@ -242,6 +291,7 @@ test("release validator は malformed metadata、digest不一致、post-write改
         "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.3.0/EventAutoPin.apk",
         "notes",
         "2026-08-14",
+        "424242",
       ]);
       assert.notEqual(malformed.status, 0);
 
@@ -326,69 +376,45 @@ test("release validator は malformed metadata、digest不一致、post-write改
   }
 });
 
-test("不正な latest.json は trusted GitHub Release API のみへフォールバックする", async () => {
+test("不正な latest.json では Releases API へフォールバックせず fail closed にする", async () => {
   const { service } = loadUpdateService();
   const calls = [];
   const result = await service.checkForUpdateWithDependencies("1.0.0", {
     fetch: async (url, init) => {
       calls.push({ url, init });
-      if (url.includes("raw.githubusercontent.com")) {
-        return responseJson({ mobile: validLatest("1.3.0").mobile });
-      }
-      return responseJson([
-        {
-          tag_name: "mobile-v1.3.0",
-          draft: false,
-          prerelease: false,
-          assets: [
-            {
-              name: "EventAutoPin.apk",
-              browser_download_url:
-                "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v1.3.0/EventAutoPin.apk",
-            },
-          ],
-        },
-      ]);
-    },
-    now: () => new Date("2026-08-14T00:00:00.000Z"),
-  });
-
-  assert.equal(result.available, true);
-  assert.equal(result.latestVersion, "1.3.0");
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every((call) => call.init.cache === "no-store"));
-});
-
-test("untrusted release asset しかない場合は更新なしで fail closed にする", async () => {
-  const { service } = loadUpdateService();
-  const result = await service.checkForUpdateWithDependencies("1.0.0", {
-    fetch: async (url) => {
-      if (url.includes("raw.githubusercontent.com")) {
-        return responseJson({}, 404);
-      }
-      return responseJson([
-        {
-          tag_name: "mobile-v9.9.9",
-          draft: false,
-          prerelease: false,
-          assets: [
-            {
-              name: "EventAutoPin.apk",
-              browser_download_url:
-                "https://github.com/attacker/repo/releases/download/mobile-v9.9.9/EventAutoPin.apk",
-            },
-          ],
-        },
-      ]);
+      return responseJson({ mobile: validLatest("1.3.0").mobile });
     },
   });
 
   assert.equal(result.available, false);
-  assert.match(result.errorMessage, /mobile release not found/);
+  assert.match(result.errorMessage, /desktop invalid/);
+  assert.equal(calls.length, 1);
+  assert.ok(!calls[0].url.includes("api.github.com"));
+});
+
+test("release.json が版の正本で app.json と同期している", () => {
+  const release = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "release.json"), "utf8"),
+  );
+  const app = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "app.json"), "utf8"),
+  ).expo;
+  assert.equal(release.applicationId, "com.eventtrail.go");
+  assert.equal(release.updateAssetName, "EventAutoPin.apk");
+  assert.equal(
+    release.updateMetadataUrl,
+    "https://raw.githubusercontent.com/ttttdiva/Event-AutoPin/main/latest.json",
+  );
+  assert.equal(release.certificateSha256, "");
+  assert.equal(app.version, release.versionName);
+  assert.equal(app.android.versionCode, release.versionCode);
+  assert.equal(app.android.package, release.applicationId);
+  assert.ok(app.android.permissions.includes("android.permission.POST_NOTIFICATIONS"));
+  assert.ok(app.android.permissions.includes("android.permission.REQUEST_INSTALL_PACKAGES"));
 });
 
 test("外部から渡された untrusted URL は Alert と installer に到達しない", () => {
-  const { service, alerts, installedUrls } = loadUpdateService();
+  const { service, alerts, downloads } = loadUpdateService();
   service.showUpdateAlert({
     available: true,
     currentVersion: "1.0.0",
@@ -396,11 +422,11 @@ test("外部から渡された untrusted URL は Alert と installer に到達�
     downloadUrl: "https://example.com/malware.apk",
   });
   assert.equal(alerts.length, 0);
-  assert.equal(installedUrls.length, 0);
+  assert.equal(downloads.length, 0);
 });
 
 test("検証後に結果objectが変更されても installer は検証済みURLだけを使う", async () => {
-  const { service, alerts, installedUrls } = loadUpdateService();
+  const { service, alerts, downloads } = loadUpdateService();
   const trustedUrl =
     "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v2.0.0/EventAutoPin.apk";
   const result = {
@@ -413,5 +439,22 @@ test("検証後に結果objectが変更されても installer は検証済みURL
   result.downloadUrl = "https://example.com/malware.apk";
 
   await alerts[0][2][1].onPress();
-  assert.deepEqual(installedUrls, [trustedUrl]);
+  // beginDownload は非同期（通知権限確認を挟む）
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].url, trustedUrl);
+  assert.equal(downloads[0].version, "2.0.0");
+});
+
+test("後で を選ぶと dismissUpdate でその版を抑制する", async () => {
+  const { service, alerts, dismissed } = loadUpdateService();
+  service.showUpdateAlert({
+    available: true,
+    currentVersion: "1.0.0",
+    latestVersion: "2.0.0",
+    downloadUrl:
+      "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v2.0.0/EventAutoPin.apk",
+  });
+  await alerts[0][2][0].onPress();
+  assert.deepEqual(dismissed, ["2.0.0"]);
 });

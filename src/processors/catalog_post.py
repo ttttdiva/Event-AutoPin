@@ -252,7 +252,10 @@ async def process_candidates(processor: Any, circle: Any, candidates: List[Dict[
     fallback = None
     last_error = None
     failed_ids = set()
+    retained_failed_ids = set()
     ordered = [best] + [tweet for tweet in candidates if tweet is not best]
+    # 本文由来の候補があるときだけ、画像保持候補の失敗を切り離して本文の結果を守る。
+    has_text_candidate = any(tweet.get("candidate_source") != "image_retained" for tweet in ordered)
 
     def candidate_id(tweet):
         value = str(tweet.get("id") or processor._extract_tweet_id_from_url(tweet.get("url", "")) or "")
@@ -277,8 +280,17 @@ async def process_candidates(processor: Any, circle: Any, candidates: List[Dict[
                 "cancelled",
             }:
                 raise
-            last_error = exc
             tweet_id = candidate_id(tweet)
+            if has_text_candidate and tweet.get("candidate_source") == "image_retained":
+                # 画像保持候補の失敗は本文候補の確定・予告を壊さない。この候補だけ再確認に回す。
+                if tweet_id is not None:
+                    retained_failed_ids.add(tweet_id)
+                logger.warning(
+                    "保持した画像候補の同時解析に失敗しました。本文の判定を維持します: %s",
+                    type(exc).__name__,
+                )
+                continue
+            last_error = exc
             if tweet_id is not None:
                 failed_ids.add(tweet_id)
             logger.warning("候補投稿の同時解析に失敗しました。別候補を確認します: %s", type(exc).__name__)
@@ -287,11 +299,11 @@ async def process_candidates(processor: Any, circle: Any, candidates: List[Dict[
             _apply(processor, circle, staged._joint_partial_state, url)
             # タイムラインの検索段が既読にした候補のうち、同時解析が残るものを再試行できるようにする。
             pending_ids = {tweet_id for candidate in ordered[index:] if (tweet_id := candidate_id(candidate)) is not None}
-            _hold_for_recheck(circle, failed_ids | pending_ids)
+            _hold_for_recheck(circle, failed_ids | pending_ids | retained_failed_ids)
             return circle
         if status == "confirmed" and staged.items:
             _apply(processor, circle, _snapshot(staged), url)
-            _hold_for_recheck(circle, failed_ids)
+            _hold_for_recheck(circle, failed_ids | retained_failed_ids)
             return circle
         if status and (fallback is None or status == "confirmed"):
             fallback = (status, _snapshot(staged), url)
@@ -305,6 +317,7 @@ async def process_candidates(processor: Any, circle: Any, candidates: List[Dict[
         elif status == "absence":
             state = {"absence_status": "欠席"}
         _apply(processor, circle, state, url)
+    _hold_for_recheck(circle, retained_failed_ids)
     return circle
 
 

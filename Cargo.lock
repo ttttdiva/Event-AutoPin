@@ -1277,7 +1277,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "eap-cli"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "clap",
  "eap-store",
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "eap-core"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "indexmap",
  "proptest",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "eap-desktop"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "anyhow",
  "axum",
@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "eap-pipeline"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "anyhow",
  "axum",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "eap-store"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "chrono",
  "eap-core",

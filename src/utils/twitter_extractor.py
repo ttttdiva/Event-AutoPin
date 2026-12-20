@@ -297,6 +297,13 @@ class TwitterExtractor:
             raise
 
         self.downloader = Downloader()
+        # 共通判断クライアントによる候補ゲート。未設定・無効・導入不可の場合は None（従来のキーワード判定）。
+        try:
+            from .catalog_decision_client import create_catalog_post_gate
+            self.decision_gate = create_catalog_post_gate(self.project_root)
+        except Exception as exc:  # 補助機能の初期化失敗でクロール自体を止めない。
+            logger.warning("投稿の判定ゲートを初期化できません: %s", type(exc).__name__)
+            self.decision_gate = None
         self._initialized = False
         self.all_accounts = []  # 全アカウント情報を保持
         self.current_account_index = 0  # 現在使用しているアカウントのインデックス
@@ -619,7 +626,10 @@ class TwitterExtractor:
         days_before: int = 30,
         days_after: int = 7,
         event_name: str = None,
-        skip_tweet_ids: List[int] = None
+        skip_tweet_ids: List[int] = None,
+        *,
+        use_decision_gate: bool = False,
+        image_candidates: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         指定ユーザーのタイムラインからお品書きツイートを抽出
@@ -631,6 +641,9 @@ class TwitterExtractor:
             days_after: イベント後何日分のツイートを取得するか
             event_name: イベント名
             skip_tweet_ids: スキップするツイートIDのリスト（再処理時に既チェック済みをスキップ）
+            use_decision_gate: 共通判断クライアントの分類で本文判定へ渡す候補を決める
+            image_candidates: 本文判定が拾わなかった画像付き投稿を `candidate_source=image_retained` で
+                最大 image_only_limit 件、既存の画像解析用に末尾へ保持する（use_decision_gate が前提）
 
         Returns:
             お品書きツイートのリスト
@@ -920,17 +933,45 @@ class TwitterExtractor:
         # お品書き関連ツイートをフィルタリング
         logger.info(f"Processing {len(original_tweets)} original tweets from @{username} (after retweet filtering)")
 
-        # キーワードフィルタで候補を絞る
-        keyword_candidates = []
-        for tweet in original_tweets:
-            logger.debug(f"Checking tweet: ID={tweet.id}, date={tweet.date}, text={tweet.rawContent[:50]}...")
-            if self._is_catalog_tweet(tweet) or self._is_absence_tweet(tweet):
-                keyword_candidates.append(tweet)
+        # キーワードフィルタで候補を絞る。判定ゲートが使える場合は、共通判断クライアントの分類で
+        # 本文判定へ渡す候補を決める（障害・不明・画像付きは落とさない）。
+        def is_keyword_post(tweet) -> bool:
+            return bool(self._is_catalog_tweet(tweet) or self._is_absence_tweet(tweet))
+
+        selection = None
+        gate = getattr(self, "decision_gate", None) if use_decision_gate else None
+        if gate is not None:
+            try:
+                selection = await gate.select(
+                    original_tweets,
+                    is_keyword=is_keyword_post,
+                    event_name=event_name or "",
+                    event_date=event_date.strftime('%Y-%m-%d'),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("投稿の候補判定に失敗したためキーワード判定へ戻します: %s", type(exc).__name__)
+                selection = None
+        if selection is not None:
+            keyword_candidates = list(selection.pool)
+            stats["decision_gate"] = dict(selection.counts)
+        else:
+            keyword_candidates = []
+            for tweet in original_tweets:
+                logger.debug(f"Checking tweet: ID={tweet.id}, date={tweet.date}, text={tweet.rawContent[:50]}...")
+                if is_keyword_post(tweet):
+                    keyword_candidates.append(tweet)
 
         stats["keyword_candidate_count"] = len(keyword_candidates)
         checked_tweet_ids = [tweet.id for tweet in original_tweets]
+        image_limit = gate.image_only_limit if (gate is not None and image_candidates) else 0
+        has_image_candidates = (
+            selection is not None and image_limit > 0
+            and bool(selection.image_only((), image_limit))
+        )
 
-        if not keyword_candidates:
+        if not keyword_candidates and not has_image_candidates:
             logger.info(f"No keyword-matched tweets for @{username}")
             catalog_tweets.checked_tweet_ids = checked_tweet_ids
             self._last_checked_tweet_ids = checked_tweet_ids
@@ -1026,6 +1067,26 @@ class TwitterExtractor:
             catalog_tweet_count=len(catalog_tweets),
             catalog_detected_count=detected_count if stats["ai_filter_call_count"] else 0,
         )
+
+        # 本文判定の結果にかかわらず、画像付き投稿は既存の画像解析へ回す候補として末尾に保持する。
+        # 本文判定で確定した件数・outcomeには含めず、画像解析が採用した場合だけ呼び出し側が更新する。
+        if selection is not None and image_limit > 0:
+            chosen_ids = {tweet["id"] for tweet in catalog_tweets}
+            retained = selection.image_only(chosen_ids, image_limit)
+            for tweet in retained:
+                catalog_tweets.append({
+                    'id': tweet.id,
+                    'text': tweet.rawContent,
+                    'date': tweet.date,
+                    'media': [media.url for media in tweet.media.photos] if tweet.media else [],
+                    'is_absence': False,
+                    'is_best': False,
+                    'candidate_source': 'image_retained',
+                    'url': f"https://twitter.com/{tweet.user.username}/status/{tweet.id}"
+                })
+            stats["decision_image_candidate_count"] = len(retained)
+            if retained:
+                logger.info("画像付き投稿%d件を既存の画像解析用に保持しました", len(retained))
 
         return catalog_tweets
 

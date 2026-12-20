@@ -188,7 +188,7 @@ function apkDigest(filePath) {
 }
 
 function stageApk(args) {
-  const [sourcePath, outputPath, configPath] = args;
+  const [sourcePath, outputPath, configPath, releasePath] = args;
   const source = path.resolve(sourcePath);
   const output = path.resolve(outputPath);
   assert(source !== output, "生成 APK と配置先は別のパスである必要があります");
@@ -197,6 +197,15 @@ function stageApk(args) {
   assert(isRecord(expo) && typeof expo.version === "string" && VERSION_RE.test(expo.version), "app.json のバージョンが不正です");
   assert(isRecord(expo.android) && typeof expo.android.package === "string" && expo.android.package.length > 0, "app.json の Android package が不正です");
   assert(Number.isSafeInteger(expo.android.versionCode) && expo.android.versionCode > 0, "app.json の versionCode が不正です");
+  // release.json が版の正本。app.json と一致しない状態では公開しない。
+  const release = readJson(releasePath, "release.json");
+  assert(isRecord(release), "release.json が不正です");
+  assert(release.applicationId === expo.android.package, "release.json の applicationId が app.json と一致しません");
+  assert(release.versionName === expo.version, "release.json の versionName が app.json と一致しません");
+  assert(release.versionCode === expo.android.versionCode, "release.json の versionCode が app.json と一致しません");
+  assert(release.updateAssetName === ASSETS.mobile, "release.json の updateAssetName が不正です");
+  assert(release.updateMetadataUrl === `https://raw.githubusercontent.com/${REPOSITORY}/main/latest.json`, "release.json の updateMetadataUrl が不正です");
+  assert(release.certificateSha256 === "", "release.json の certificateSha256 は空である必要があります（署名は固定しない）");
 
   // 同じ clean build から生成された Gradle metadata と app.json を照合する。
   const metadata = readJson(path.join(path.dirname(source), "output-metadata.json"), "APK output metadata");
@@ -236,6 +245,9 @@ function validateSection(value, channel) {
   assert(value.url === expectedUrl(channel, value.version), `${channel}.url が version/tag/asset と一致しません`);
   assert(typeof value.notes === "string", `${channel}.notes が不正です`);
   assert(validDate(value.date), `${channel}.date が不正です`);
+  if (value.bytes !== undefined) {
+    assert(Number.isSafeInteger(value.bytes) && value.bytes > 0, `${channel}.bytes が不正です`);
+  }
 }
 
 function validateLatest(value) {
@@ -264,15 +276,17 @@ function decodeContentsResponse(path) {
 }
 
 function prepareLatest(args) {
-  const [responsePath, outputPath, contextPath, version, url, notes, date] = args;
+  const [responsePath, outputPath, contextPath, version, url, notes, date, bytesText] = args;
   assert(VERSION_RE.test(version), "mobile.version が不正です");
   assert(url === expectedUrl("mobile", version), "mobile URL/tag/asset が不正です");
   assert(validDate(date), "mobile.date が不正です");
+  const bytes = Number(bytesText);
+  assert(Number.isSafeInteger(bytes) && bytes > 0, "mobile.bytes が不正です");
   const current = decodeContentsResponse(responsePath);
   validateLatest(current.json);
   const next = {
     desktop: current.json.desktop,
-    mobile: { version, url, notes, date },
+    mobile: { version, url, notes, date, bytes },
   };
   validateLatest(next);
   fs.writeFileSync(outputPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
@@ -346,7 +360,8 @@ NODE
 # BAT と同じ検証を通過した今回の生成物だけを配置する。
 if ! node "$VALIDATOR_JS" stage-apk \
     "app/build/outputs/apk/release/app-release.apk" \
-    "$PROJECT_ROOT/$APP_NAME.apk" "$PROJECT_ROOT/$MOBILE_DIR/app.json"; then
+    "$PROJECT_ROOT/$APP_NAME.apk" "$PROJECT_ROOT/$MOBILE_DIR/app.json" \
+    "$PROJECT_ROOT/$MOBILE_DIR/release.json"; then
     echo "[ERROR] 生成 APK の検証または配置に失敗したためリリースを中止します。"
     exit 1
 fi
@@ -380,6 +395,12 @@ if ! [[ "$APK_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
     exit 1
 fi
 
+APK_BYTES=$(wc -c < "$APK_PATH" | tr -d '[:space:]')
+if ! [[ "$APK_BYTES" =~ ^[0-9]+$ ]] || [ "$APK_BYTES" -le 0 ]; then
+    echo "[ERROR] APK のバイト数を計算できませんでした"
+    exit 1
+fi
+
 EXPECTED_TAG="mobile-v${VERSION}"
 EXPECTED_APK_URL="https://github.com/${RELEASE_REPO}/releases/download/${EXPECTED_TAG}/${APP_NAME}.apk"
 DATE=$(date +%Y-%m-%d)
@@ -397,7 +418,7 @@ if ! gh api "repos/$RELEASE_REPO/contents/latest.json" > "$LATEST_RESPONSE"; the
 fi
 if ! node "$VALIDATOR_JS" prepare-latest \
     "$LATEST_RESPONSE" "$LATEST_JSON" "$LATEST_CONTEXT" \
-    "$VERSION" "$EXPECTED_APK_URL" "v${VERSION} リリース" "$DATE"; then
+    "$VERSION" "$EXPECTED_APK_URL" "v${VERSION} リリース" "$DATE" "$APK_BYTES"; then
     echo "[ERROR] 既存 latest.json を安全に更新できないため中止します。"
     exit 1
 fi

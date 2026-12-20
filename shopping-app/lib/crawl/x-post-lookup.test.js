@@ -101,5 +101,34 @@ test("HTTP 429後の公開取得は即時再試行しない", async () => {
  const lookup = load(async () => { requests++; return { ok: false, status: 429 }; });
  await assert.rejects(lookup("123"), /HTTP 429/);
  await assert.rejects(lookup("124"), /待機中/);
- assert.equal(requests, 1);
+ assert.equal(requests, 2);
+});
+
+test("syndication 403時はFxTwitterへフォールバック", async () => {
+ const calls = [];
+ const lookup = load(async url => {
+   calls.push(url);
+   if (url.includes("cdn.syndication")) return { ok: false, status: 403 };
+   assert.match(url, /api\.fxtwitter\.com\/i\/status\/123/);
+   return { ok: true, json: async () => ({ code: 200, tweet: {
+     id: "123", text: "お品書き本文", replying_to_status: "100",
+     author: { screen_name: "circle", name: "サークル", id: "42" },
+     media: { all: [
+       { type: "photo", url: "https://pbs.twimg.com/media/abc.jpg?name=orig" },
+       { type: "video", url: "https://video.twimg.com/ext_tw_video/1.mp4" },
+     ] },
+     quote: { id: "999", text: "引用本文", author: { screen_name: "other", id: "99" }, media: { all: [] } },
+   } }) };
+ });
+ const post = await lookup("123");
+ assert.equal(calls.length, 2);
+ assert.equal(post.source, "fxtwitter");
+ assert.equal(post.author, "circle");
+ assert.equal(post.authorId, "42");
+ assert.equal(post.parentId, "100");
+ assert.equal(post.text, "お品書き本文");
+ assert.deepEqual(post.imageUrls, ["https://pbs.twimg.com/media/abc.jpg"]);
+ assert.equal(post.quotedPost.id, "999");
+ assert.equal(post.quotedPost.author, "other");
+ assert.deepEqual(post.selfReplies, []);
 });

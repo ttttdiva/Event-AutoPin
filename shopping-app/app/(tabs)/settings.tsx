@@ -272,7 +272,7 @@ export default function SettingsScreen() {
   };
 
   const handleCheckUpdate = async () => {
-    const result = await checkForUpdate();
+    const result = await checkForUpdate(true);
     if (result.available) {
       showUpdateAlert(result);
     } else if (result.errorMessage) {

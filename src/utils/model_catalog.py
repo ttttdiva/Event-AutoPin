@@ -12,6 +12,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 TIMEOUT_SECONDS = 8
@@ -112,25 +113,26 @@ def _fetch_openai(api_key: str, get_json: GetJson) -> List[Dict[str, Any]]:
     models = []
     for item in data.get("data") or []:
         model_id = item.get("id") if isinstance(item, dict) else None
-        if not isinstance(model_id, str) or not _is_text_model(model_id):
+        if not isinstance(model_id, str):
             continue
-        shutdown = item.get("shutdown_date")
-        availability = "available"
-        if isinstance(shutdown, str) and shutdown:
-            from datetime import date
-
-            availability = (
-                "retired" if shutdown <= date.today().isoformat() else "scheduled_retirement"
-            )
         efforts = item.get("reasoning_efforts")
-        models.append(
-            _model(
-                "openai",
-                model_id,
-                availability=availability,
-                efforts=efforts if isinstance(efforts, list) else None,
-            )
+        entry = _model(
+            "openai",
+            model_id,
+            efforts=efforts if isinstance(efforts, list) else None,
         )
+        shutdown = item.get("shutdown_date")
+        if isinstance(shutdown, str) and shutdown:
+            # 正規の日付だけを渡す。形式外の値は従来の比較結果だけを残す。
+            try:
+                parsed = date.fromisoformat(shutdown)
+            except ValueError:
+                parsed = None
+            if parsed and parsed.isoformat() == shutdown:
+                entry["shutdown_date"] = parsed.isoformat()
+            else:
+                entry["availability"] = _retirement_status(shutdown)
+        models.append(entry)
     return models
 
 
@@ -150,8 +152,6 @@ def _fetch_gemini(api_key: str, get_json: GetJson) -> List[Dict[str, Any]]:
             if "generateContent" not in methods or not isinstance(name, str):
                 continue
             model_id = name[len("models/") :] if name.startswith("models/") else name
-            if not _is_text_model(model_id):
-                continue
             label = item.get("displayName")
             models.append(
                 _model("gemini", model_id, label if isinstance(label, str) else "")
@@ -242,10 +242,29 @@ def _error_status(message: str) -> str:
     return "transport_error"
 
 
+def _retirement_status(shutdown: str) -> str:
+    return "retired" if shutdown <= date.today().isoformat() else "scheduled_retirement"
+
+
+def _legacy_models(fetched: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Python 単体・旧 EXE 向けに従来の一覧を組み立てる。"""
+    models = []
+    for model in fetched:
+        if model["provider"] in ("openai", "gemini") and not _is_text_model(model["id"]):
+            continue
+        shutdown = model.pop("shutdown_date", None)
+        if shutdown:
+            model["availability"] = _retirement_status(shutdown)
+        models.append(model)
+    return sorted(models, key=lambda m: m["id"])
+
+
 def list_model_catalog(
     env: Optional[Mapping[str, str]] = None,
     providers: Optional[List[str]] = None,
     get_json: GetJson = _http_get_json,
+    *,
+    native_catalog: bool = False,
 ) -> Dict[str, Any]:
     """キーが設定されている provider ごとに一覧を取得する。1 つの失敗が他を止めない。"""
     environment = os.environ if env is None else env
@@ -262,12 +281,14 @@ def list_model_catalog(
             fetched = _FETCHERS[provider](key, get_json)
         except CatalogError as exc:
             message = str(exc)
-            errors.append(
-                {"provider": provider, "status": _error_status(message), "message": message}
-            )
+            error = {"provider": provider, "message": message}
+            if not native_catalog:
+                error["status"] = _error_status(message)
+            errors.append(error)
             continue
-        models.extend(sorted(fetched, key=lambda m: m["id"]))
+        models.extend(fetched if native_catalog else _legacy_models(fetched))
     return {
+        **({"catalog_format": "candidates_v1"} if native_catalog else {}),
         "models": models,
         "errors": errors,
         "providers_queried": queried,

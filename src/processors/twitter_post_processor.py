@@ -27,6 +27,7 @@ from ..utils.logger import setup_logger
 from ..utils.progress_logger import ProgressLogger
 from ..utils.catalog_image_analyzer import CatalogImageAnalyzer
 from ..utils.catalog_post_analyzer import CatalogPostAnalyzer
+from ..utils.catalog_post_gate import CatalogPostGate
 from . import catalog_post
 from ..utils.reprocess_deadline import ReprocessDeadline, ReprocessDeadlineExceeded
 from ..utils.reprocess_trace import (
@@ -1526,14 +1527,25 @@ class TwitterPostProcessor:
         run_skip_ids = list(getattr(circle, '_run_skip_tweet_ids', []) or [])
         skip_tweet_ids = sorted(set(existing_ids + run_skip_ids))
 
-        # お品書きツイートを抽出
-        catalog_tweets = await self.twitter_extractor.extract_catalog_tweets(
+        # お品書きツイートを抽出。共通判断クライアントが使える場合は分類で候補を決め、
+        # 本文判定に拾われなかった画像付き投稿は本文+全画像の同時解析（既存の画像解析）へ保持する。
+        extract = self.twitter_extractor.extract_catalog_tweets
+        gate_kwargs: Dict[str, Any] = {}
+        if (
+            isinstance(getattr(self.twitter_extractor, "decision_gate", None), CatalogPostGate)
+            and supports_keyword(extract, "use_decision_gate")
+        ):
+            gate_kwargs["use_decision_gate"] = True
+            if catalog_post.enabled(self) and supports_keyword(extract, "image_candidates"):
+                gate_kwargs["image_candidates"] = True
+        catalog_tweets = await extract(
             username=username,
             event_date=event_date,
             days_before=self.config.days_before_event,
             days_after=self.config.days_after_event,
             event_name=event_name,
-            skip_tweet_ids=skip_tweet_ids
+            skip_tweet_ids=skip_tweet_ids,
+            **gate_kwargs,
         )
 
         # タイムラインが未解決でも、成功したユーザー取得の観測値は保持する。
@@ -1554,9 +1566,13 @@ class TwitterPostProcessor:
         # おしながきツイートと欠席ツイートを分離
         absence_tweets = [t for t in catalog_tweets if t.get('is_absence', False)]
         catalog_only_tweets = [t for t in catalog_tweets if not t.get('is_absence', False)]
+        # 本文判定で確定したおしながきと、画像解析だけに回す保持候補（候補は末尾）を区別する。
+        text_confirmed_tweets = [
+            t for t in catalog_only_tweets if t.get('candidate_source') != 'image_retained'
+        ]
 
         # おしながきツイートが一切見つからず、欠席ツイートのみの場合
-        if not catalog_only_tweets and absence_tweets:
+        if not text_confirmed_tweets and absence_tweets:
             # 欠席ツイートがイベント関連か判定（イベント名が含まれるか）
             event_related_absence = False
             for tweet in absence_tweets:
@@ -1588,13 +1604,24 @@ class TwitterPostProcessor:
 
         # API設定では本文と全画像を一緒に見てから分類・抽出する。
         if catalog_post.enabled(self):
+            before = (len(circle.items), circle.catalog_status, circle.absence_status)
             try:
-                return await catalog_post.process_candidates(
+                result = await catalog_post.process_candidates(
                     self, circle, catalog_only_tweets, best_tweet, event_name, event_date,
                 )
             except Exception:
                 circle._checked_tweet_ids = existing_ids
                 raise
+            if not text_confirmed_tweets and isinstance(stats, dict):
+                # 画像解析だけで採用された場合に限り、本文判定前の outcome を実結果へ更新する。
+                if len(result.items) > before[0] or (
+                    result.catalog_status != before[1]
+                    and result.catalog_status in {"confirmed", "needs_recheck", "preview"}
+                ):
+                    stats.update(outcome="catalog_found", catalog_detected_count=1)
+                elif result.absence_status != before[2] and result.absence_status:
+                    stats.update(outcome="absence_found")
+            return result
 
         # 統合LLM判定: 分類（確定/予告）+ 既刊のみ + 頒布物種別を1回で判定
         loop = asyncio.get_event_loop()

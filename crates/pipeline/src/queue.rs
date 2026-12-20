@@ -356,6 +356,17 @@ impl Queue {
 }
 
 pub fn execute(job: Job, root: &Path, python: &Path, timeout: Option<Duration>) -> Result<Value> {
+    execute_inner(job, root, python, timeout, &mut None)
+}
+
+fn execute_inner(
+    mut job: Job,
+    root: &Path,
+    python: &Path,
+    timeout: Option<Duration>,
+    pending_cut: &mut Option<Job>,
+) -> Result<Value> {
+    let started = std::time::Instant::now();
     match job.kind {
         Kind::Thumbnail => {
             #[derive(Deserialize)]
@@ -378,20 +389,83 @@ pub fn execute(job: Job, root: &Path, python: &Path, timeout: Option<Duration>) 
             let report = crate::export::create_mobile_full_sync_zip(&params)?;
             return Ok(serde_json::to_value(report)?);
         }
-        _ => {}
+        Kind::ExtractTwitterCatalogs => {
+            return crate::extract_catalogs::execute(&job.payload, root, python, timeout);
+        }
+        Kind::ValidateCrawl => {
+            if let Some(result) = crate::validate_crawl::validate(&job.payload)? {
+                return Ok(result);
+            }
+        }
+        Kind::RunMainPipeline => crate::main_pipeline::prepare(&mut job.payload)?,
+        Kind::ParseSitePreview | Kind::ReparseWithFeedback => {
+            crate::preview_bridge::prepare(job.kind, &mut job.payload)?;
+        }
+        Kind::ReprocessCircleFromPost | Kind::ReprocessCircleFromImage => {
+            crate::reprocess::prepare(job.kind, &mut job.payload, root)?;
+        }
+        Kind::UnlimitedOcrDoctor => {
+            if let Some(result) = crate::ocr_doctor::diagnose(&job.payload, root, timeout)? {
+                return Ok(result);
+            }
+        }
+        Kind::Ping | Kind::AutoPlaceMapPins => {}
     }
     let kind = serde_json::to_value(job.kind)?;
-    let result = call_bridge(
+    // 投稿の期限は Python 内の処理だけでなく、Rust に移した前後処理にも適用する。
+    let limit = if job.kind == Kind::ReprocessCircleFromPost {
+        let ms = &job.payload["reprocess_deadline_ms"];
+        let ms = ms
+            .as_f64()
+            .or_else(|| ms.as_str()?.trim().parse().ok())
+            .unwrap_or(600_000.);
+        ensure!(
+            ms.is_finite() && ms >= 0.,
+            "reprocess_deadline_ms が不正です"
+        );
+        let budget = Duration::from_secs_f64(ms.min(600_000.) / 1000.);
+        Some(timeout.map_or(budget, |t| t.min(budget)))
+    } else {
+        timeout
+    };
+    let remaining = if job.kind == Kind::ReprocessCircleFromPost {
+        limit.map(|t| t.saturating_sub(started.elapsed()))
+    } else {
+        timeout
+    };
+    ensure!(
+        remaining != Some(Duration::ZERO),
+        "ジョブの実行期限を過ぎました"
+    );
+    let mut result = invoke_bridge(
         kind.as_str().unwrap_or_default(),
         &job.payload,
         root,
         python,
-        timeout,
+        remaining,
+        Some(job.kind),
     )?;
     if result["status"] != "ok" {
         anyhow::bail!("{}", crate::crawl::failure_reason(&result));
     }
-    Ok(result)
+    match job.kind {
+        Kind::RunMainPipeline => crate::main_pipeline::finish(result),
+        Kind::ParseSitePreview | Kind::ReparseWithFeedback => {
+            crate::preview_bridge::finish(job.kind, result)
+        }
+        Kind::ReprocessCircleFromPost | Kind::ReprocessCircleFromImage => {
+            let register = crate::reprocess::finish(job.kind, &job.payload, &mut result, root)?;
+            ensure!(
+                limit.is_none_or(|t| started.elapsed() < t),
+                "再処理の実行期限を過ぎました"
+            );
+            if register {
+                *pending_cut = Some(job);
+            }
+            Ok(result)
+        }
+        _ => Ok(result),
+    }
 }
 
 /// `src.commands.desktop_bridge` を 1 回呼び、最後の JSON 行を返す（再試行はしない）。
@@ -404,16 +478,40 @@ pub fn call_bridge(
     python: &Path,
     timeout: Option<Duration>,
 ) -> Result<Value> {
-    use std::io::Read;
-    use std::process::Stdio;
+    invoke_bridge(job_name, payload, root, python, timeout, None)
+}
+
+fn invoke_bridge(
+    job_name: &str,
+    payload: &Value,
+    root: &Path,
+    python: &Path,
+    timeout: Option<Duration>,
+    prepared: Option<Kind>,
+) -> Result<Value> {
     let mut cmd = Command::new(python);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
     let mut payload_file = tempfile::NamedTempFile::new()?;
-    serde_json::to_writer(&mut payload_file, payload)?;
+    // 保存済みの入力や親の環境変数だけでブリッジの検証を省略させない。
+    cmd.env_remove("EAP_NATIVE_REPROCESS")
+        .env_remove("EAP_NATIVE_CRAWL");
+    match prepared {
+        Some(Kind::ReprocessCircleFromPost | Kind::ReprocessCircleFromImage)
+            if payload.get("_native_reprocess").is_some() =>
+        {
+            cmd.env("EAP_NATIVE_REPROCESS", "1");
+            // イベントの照合・保存用スナップショットは Rust 内に保持する。
+            let request = crate::reprocess::bridge_request(
+                payload,
+                prepared == Some(Kind::ReprocessCircleFromPost),
+            );
+            serde_json::to_writer(&mut payload_file, &request)?;
+        }
+        Some(Kind::RunMainPipeline) if payload["_native_normalized"] == true => {
+            cmd.env("EAP_NATIVE_CRAWL", "1");
+            serde_json::to_writer(&mut payload_file, payload)?;
+        }
+        _ => serde_json::to_writer(&mut payload_file, payload)?,
+    }
     cmd.current_dir(root)
         .args([
             "-B",
@@ -424,6 +522,48 @@ pub fn call_bridge(
             "--payload",
         ])
         .arg(payload_file.path());
+    let (status, stdout, stderr) = run_python(cmd, timeout)?;
+    let last_line = stdout
+        .split(|b| *b == b'\n')
+        .rev()
+        .find(|l| !l.iter().all(u8::is_ascii_whitespace))
+        .unwrap_or_default();
+    let Ok(result) = serde_json::from_slice::<Value>(last_line) else {
+        // ブリッジが JSON を返す前に落ちた（依存不足・構文エラーなど）。最後の 1 行だけ理由として残す。
+        let stderr = String::from_utf8_lossy(&stderr);
+        let reason: String = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect();
+        anyhow::bail!(
+            "Pythonジョブが結果を返しませんでした（終了コード {:?}）: {reason}",
+            status.code()
+        );
+    };
+    ensure!(
+        status.success(),
+        "{}",
+        crate::crawl::failure_reason(&result)
+    );
+    Ok(result)
+}
+
+/// ブリッジと単体の抽出コマンドで、非表示起動と子孫を含めた期限管理を共有する。
+pub(crate) fn run_python(
+    mut cmd: Command,
+    timeout: Option<Duration>,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
     let (status, stdout, stderr) = match timeout {
         None => {
             let output = cmd.output()?;
@@ -490,33 +630,7 @@ pub fn call_bridge(
             )
         }
     };
-    let last_line = stdout
-        .split(|b| *b == b'\n')
-        .rev()
-        .find(|l| !l.iter().all(u8::is_ascii_whitespace))
-        .unwrap_or_default();
-    let Ok(result) = serde_json::from_slice::<Value>(last_line) else {
-        // ブリッジが JSON を返す前に落ちた（依存不足・構文エラーなど）。最後の 1 行だけ理由として残す。
-        let stderr = String::from_utf8_lossy(&stderr);
-        let reason: String = stderr
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or_default()
-            .chars()
-            .take(200)
-            .collect();
-        anyhow::bail!(
-            "Pythonジョブが結果を返しませんでした（終了コード {:?}）: {reason}",
-            status.code()
-        );
-    };
-    ensure!(
-        status.success(),
-        "{}",
-        crate::crawl::failure_reason(&result)
-    );
-    Ok(result)
+    Ok((status, stdout, stderr))
 }
 
 /// 再解析中に対象サークルが編集された場合は適用しない。他サークルの変更は取り込む。
@@ -650,13 +764,15 @@ pub fn run_job(job: Job, root: &Path, python: &Path, timeout: Option<Duration>) 
     } else {
         None
     };
-    let response = execute(job, root, python, timeout).map_err(|error| {
-        if path.is_some() {
-            anyhow::anyhow!("外部再処理の結果を確認できません。再送信していません: {error}")
-        } else {
-            error
-        }
-    })?;
+    let mut pending_cut = None;
+    let response =
+        execute_inner(job, root, python, timeout, &mut pending_cut).map_err(|error| {
+            if path.is_some() {
+                anyhow::anyhow!("外部再処理の結果を確認できません。再送信していません: {error}")
+            } else {
+                error
+            }
+        })?;
     if let Some(path) = path {
         apply_patch(
             &path,
@@ -666,6 +782,9 @@ pub fn run_job(job: Job, root: &Path, python: &Path, timeout: Option<Duration>) 
         .map_err(|error| {
             anyhow::anyhow!("解析結果の取得後にイベントへの反映が失敗しました: {error}")
         })?;
+        if let Some(job) = pending_cut {
+            crate::reprocess::register_cut(job.kind, &job.payload, &response, root);
+        }
     }
     Ok(response)
 }

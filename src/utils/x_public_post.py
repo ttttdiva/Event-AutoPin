@@ -14,6 +14,7 @@ import httpx
 from .url_validation import normalize_twitter_profile_url
 
 _CDN = "https://cdn.syndication.twimg.com"
+_FX = "https://api.fxtwitter.com"
 _X = "https://x.com"
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -168,6 +169,35 @@ def _shape(data: dict, post_id: str) -> dict:
     }
 
 
+def _fx_id(value: Any) -> str:
+    return _id(str(value)) if isinstance(value, int) else _id(value)
+
+
+def _fx_embedded(tweet: dict, depth: int = 0) -> dict:
+    """FxTwitter応答を埋め込み応答の形へ寄せ、既存の検証・整形を再利用する。"""
+    author = _obj(tweet.get("author"))
+    media = []
+    for entry in _list(_obj(tweet.get("media")).get("all")):
+        item = _obj(entry)
+        if item.get("type") == "photo":
+            media.append({"type": "photo", "media_url_https": _text(item.get("url"))})
+    quote = _obj(tweet.get("quote"))
+    article = _obj(tweet.get("article"))
+    embedded = {
+        "id_str": _fx_id(tweet.get("id")),
+        "text": tweet.get("text") if isinstance(tweet.get("text"), str) else "",
+        "user": {"screen_name": _name(author.get("screen_name")), "id_str": _fx_id(author.get("id"))},
+        "in_reply_to_status_id_str": _fx_id(tweet.get("replying_to_status")),
+        "quoted_tweet": _fx_embedded(quote, depth + 1) if quote and depth < 2 else {},
+        "mediaDetails": media,
+        "conversation_count": tweet.get("replies") if isinstance(tweet.get("replies"), int) else None,
+    }
+    if article:
+        # Article本文は公開HTML補完に回す。IDが取れない場合は不完全として扱われる。
+        embedded["article"] = {"rest_id": _fx_id(article.get("id")), "id": _text(article.get("id"))}
+    return embedded
+
+
 def _page_payloads(page: str):
     # X配信の引用符付きJSONを2回デコードする。スクリプトそのものは実行しない。
     decoder = json.JSONDecoder()
@@ -270,6 +300,35 @@ async def _syndication(client: httpx.AsyncClient, post_id: str) -> dict:
     return _obj(json.loads(raw))
 
 
+async def _fxtwitter(client: httpx.AsyncClient, post_id: str) -> dict:
+    raw = await _get(client, _FX, f"/i/status/{post_id}", 512_000)
+    payload = _obj(json.loads(raw))
+    tweet = _obj(payload.get("tweet"))
+    if payload.get("code") != 200 or not tweet:
+        raise PublicPostError("FxTwitter応答に投稿なし")
+    return _fx_embedded(tweet)
+
+
+async def _embedded(client: httpx.AsyncClient, post_id: str, timeout: float) -> tuple[dict, dict]:
+    """syndicationを主とし、失敗時はFxTwitterへフォールバックする。"""
+    deadline = time.monotonic() + timeout
+    try:
+        embedded = await asyncio.wait_for(
+            _syndication(client, post_id), timeout=max(0.1, min(2.5, deadline - time.monotonic())),
+        )
+        return embedded, _shape(embedded, post_id)
+    except (PublicPostError, ValueError, httpx.HTTPError, asyncio.TimeoutError) as original:
+        try:
+            embedded = await asyncio.wait_for(
+                _fxtwitter(client, post_id), timeout=max(0.1, deadline - time.monotonic()),
+            )
+            post = _shape(embedded, post_id)
+        except (PublicPostError, ValueError, httpx.HTTPError, asyncio.TimeoutError):
+            raise original
+        post["source"] = "fxtwitter"
+        return embedded, post
+
+
 async def _omit_cookies(request: httpx.Request) -> None:
     request.headers.pop("cookie", None)
 
@@ -278,8 +337,7 @@ async def _fetch(post_id: str, include_replies: bool) -> dict:
     start = time.monotonic()
     async with httpx.AsyncClient(headers={"User-Agent": _USER_AGENT}, timeout=2.5,
                                  event_hooks={"request": [_omit_cookies]}) as client:
-        embedded = await asyncio.wait_for(_syndication(client, post_id), timeout=3.0)
-        post = _shape(embedded, post_id)
+        embedded, post = await _embedded(client, post_id, 4.5)
         thread = bool(include_replies and (
             _CONTINUATION.search(post["text"])
             or (isinstance(embedded.get("conversation_count"), int)
@@ -294,7 +352,7 @@ async def _fetch(post_id: str, include_replies: bool) -> dict:
                 )
                 full, ids = _read_page(page, post, embedded, thread)
                 if full:
-                    post.update(text=full, needs_full_text=False, source="syndication+html")
+                    post.update(text=full, needs_full_text=False, source=f"{post['source']}+html")
                 known = {post_id}
                 for candidate_id in sorted(set(ids) - known, key=lambda value: (len(value), value))[:_MAX_REPLIES]:
                     remaining = 7.5 - (time.monotonic() - start)
@@ -302,10 +360,7 @@ async def _fetch(post_id: str, include_replies: bool) -> dict:
                         post["related_lookup_error"] = "返信取得のタイムアウト"
                         break
                     try:
-                        embedded_reply = await asyncio.wait_for(
-                            _syndication(client, candidate_id), timeout=min(1.5, remaining),
-                        )
-                        detail = _shape(embedded_reply, candidate_id)
+                        _, detail = await _embedded(client, candidate_id, min(1.5, remaining))
                     except (PublicPostError, ValueError, httpx.HTTPError, asyncio.TimeoutError) as exc:
                         if str(exc).startswith("HTTP 429"):
                             raise

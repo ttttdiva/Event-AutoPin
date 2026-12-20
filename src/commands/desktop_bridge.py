@@ -1469,6 +1469,7 @@ def _job_list_model_catalog(payload: Dict[str, Any]) -> Dict[str, Any]:
     result = list_model_catalog(
         env=env,
         providers=providers if isinstance(providers, list) else None,
+        **({"native_catalog": True} if payload.get("catalog_format") == "candidates_v1" else {}),
     )
     return {
         "status": "ok",
@@ -2133,6 +2134,30 @@ def _merge_multi_event_outputs(
     return merged_data
 
 
+def _validated_source_runs(
+    payload: Dict[str, Any], urls: List[str]
+) -> Optional[List[Dict[str, Any]]]:
+    """Rustの実行計画は検証済み入力と同じサイト・設定に限り利用する。"""
+    runs = payload.pop("_native_source_runs", None)
+    if not isinstance(runs, list) or len(runs) != len(urls) or payload.get("reprocess"):
+        return None
+    sources = {item["url"]: item for item in payload.get("event_sources") or []}
+    if set(sources) != set(urls):
+        return None
+    for url, run in zip(urls, runs):
+        if not isinstance(run, dict) or run.get("url") != url:
+            return None
+        if run.keys() - {"url", "map_url", "map_urls", "catalog_additional_prompt"}:
+            return None
+        source = sources[url]
+        maps = source.get("map_urls")
+        if run.get("map_urls") != maps or run.get("map_url") != (maps[0] if maps else None):
+            return None
+        if run.get("catalog_additional_prompt") != source.get("catalog_additional_prompt"):
+            return None
+    return runs
+
+
 def _job_run_multi_main_pipeline(
     payload: Dict[str, Any], project_root: Path, main_py: Path, urls: List[str]
 ) -> Dict[str, Any]:
@@ -2140,7 +2165,8 @@ def _job_run_multi_main_pipeline(
     final_output_dir = Path(base_config["output_dir"])
     run_results: List[Dict[str, Any]] = []
     source_outputs: List[Dict[str, Any]] = []
-    source_settings = _payload_event_source_settings(payload)
+    source_runs = _validated_source_runs(payload, urls)
+    source_settings = {} if source_runs else _payload_event_source_settings(payload)
     has_event_sources = isinstance(payload.get("event_sources"), list)
 
     def failure_result() -> Dict[str, Any]:
@@ -2211,21 +2237,18 @@ def _job_run_multi_main_pipeline(
             source_outputs.append({"url": existing_url, "output_dir": str(existing_output)})
             urls_to_crawl = [url for url in urls if url not in existing_urls]
 
+        common = dict(payload)
+        for key in ("urls", "event_urls", "event_sources", "event_name", "map_url", "map_urls"):
+            common.pop(key, None)
+        if has_event_sources:
+            common.pop("catalog_additional_prompt", None)
+        common["reprocess"] = False
         for index, url in enumerate(urls_to_crawl, start=1):
             source_output = temp_dir_path / f"source_{index:02d}" / "output"
-            source_payload = dict(payload)
-            source_payload["url"] = url
-            source_payload.pop("urls", None)
-            source_payload.pop("event_urls", None)
-            source_payload.pop("event_sources", None)
-            source_payload.pop("event_name", None)
-            source_payload.pop("map_url", None)
-            source_payload.pop("map_urls", None)
-            if has_event_sources:
-                source_payload.pop("catalog_additional_prompt", None)
-            source_payload["reprocess"] = False
-            settings = source_settings.get(url)
-            if settings:
+            source_payload = dict(common, url=url)
+            if source_runs:
+                source_payload.update(source_runs[index - 1])
+            elif settings := source_settings.get(url):
                 map_urls = settings.get("map_urls")
                 if isinstance(map_urls, list) and map_urls:
                     source_payload["map_urls"] = map_urls
@@ -2290,9 +2313,13 @@ def _job_run_multi_main_pipeline(
         "coordinate_generation": coordinate_generation,
         "merged_circle_count": len(merged.get("circles") or []),
         "merged_source_count": len(merged.get("event", {}).get("source_events") or []),
-        "stdout": "\n".join(str(r.get("stdout", "")) for r in run_results),
-        "stderr": "\n".join(str(r.get("stderr", "")) for r in run_results),
     }
+    # 非0終了時は Rust で finish を通らないので、従来通り診断を返す。
+    if source_runs and result["status"] == "ok":
+        result["_native_join_logs"] = True
+    else:
+        for key in ("stdout", "stderr"):
+            result[key] = "\n".join(str(r.get(key, "")) for r in run_results)
     if twitter_processing:
         result["twitter_processing"] = twitter_processing
     return result
@@ -2302,6 +2329,7 @@ def _job_run_main_pipeline(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Validate, lock, backup, and run the crawl subprocess."""
 
     execution_input = dict(payload)
+    native_normalized = execution_input.pop("_native_normalized", None) is True
     if execution_input.get("reprocess") and not execution_input.get("event_sources"):
         output_dir_value = execution_input.get("output_dir")
         if output_dir_value:
@@ -2317,13 +2345,30 @@ def _job_run_main_pipeline(payload: Dict[str, Any]) -> Dict[str, Any]:
                 pass
 
     try:
-        execution_payload = normalize_crawl_payload(
-            execution_input,
-            require_output_dir=True,
-            # 旧CLIはサイトから開催日を取得できるため、未指定を許可。
-            # 明示されたevent_dateの形式はnormalize側で必ず検証する。
-            require_event_date=False,
-        )
+        if (
+            native_normalized
+            and os.environ.get("EAP_NATIVE_CRAWL") == "1"
+            and execution_input.get("reprocess") is False
+            and isinstance(execution_input.get("output_dir"), str)
+            and execution_input["output_dir"].strip()
+            and isinstance(execution_input.get("event_date"), str)
+            and execution_input["event_date"].strip()
+            and isinstance(execution_input.get("execution_plan"), dict)
+            and isinstance(execution_input.get("crawl_settings"), dict)
+            and isinstance(execution_input.get("validation_warnings"), list)
+            and isinstance(execution_input.get("event_sources"), list)
+            and execution_input["event_sources"]
+            and execution_input["event_sources"] == execution_input["execution_plan"].get("event_sources")
+        ):
+            execution_payload = execution_input
+        else:
+            execution_payload = normalize_crawl_payload(
+                execution_input,
+                require_output_dir=True,
+                # 旧CLIはサイトから開催日を取得できるため、未指定を許可。
+                # 明示されたevent_dateの形式はnormalize側で必ず検証する。
+                require_event_date=False,
+            )
     except CrawlValidationError as exc:
         return {
             "status": "error",
@@ -2506,6 +2551,33 @@ def _job_run_main_pipeline_impl(
         return result
 
 
+def _standalone_reprocess_target(payload: Dict[str, Any], json_path: Path) -> Dict[str, Any]:
+    """単体 CLI の従来入力を読み込んで照合する。"""
+    if not json_path.exists():
+        raise FileNotFoundError(f"event.json not found: {json_path}")
+    data, fingerprint = _load_event_json_snapshot(json_path)
+    circles = data.get("circles", [])
+    idx = int(payload["circle_index"])
+    if idx < 0 or idx >= len(circles):
+        raise ValueError(f"circle_index out of range: {idx} (circles={len(circles)})")
+    identity = payload.get("circle_identity") or {}
+    if not any(
+        str(identity.get(key) or "").strip()
+        for key in ("name", "penname", "space", "hall")
+    ):
+        identity = {}
+    if identity and not _matches_circle_identity(circles[idx], identity):
+        raise ValueError(
+            f"circle_identity does not match requested circle_index: index={idx}"
+        )
+    return {
+        "circle": circles[idx],
+        "identity": identity,
+        "fingerprint": fingerprint,
+        "event_name": (data.get("event") or {}).get("name", ""),
+    }
+
+
 def _deadline_error_response(
     payload: Dict[str, Any],
     exc: ReprocessDeadlineExceeded,
@@ -2589,11 +2661,12 @@ def _job_reprocess_circle_from_post_impl(
     if circle_index is None:
         raise ValueError("Missing required payload field: circle_index")
 
-    # ポストURLからtweet_idを抽出
-    match = re.search(r"(?:twitter\.com|x\.com)/[^/]+/status(?:es)?/(\d+)", str(post_url))
-    if not match:
-        raise ValueError(f"Invalid post URL (tweet_id not found): {post_url}")
-    tweet_id = match.group(1)
+    native = os.environ.get("EAP_NATIVE_REPROCESS") == "1"
+    if not native:
+        match = re.search(r"(?:twitter\.com|x\.com)/[^/]+/status(?:es)?/(\d+)", str(post_url))
+        if not match:
+            raise ValueError(f"Invalid post URL (tweet_id not found): {post_url}")
+        tweet_id = match.group(1)
 
     project_root = Path(payload.get("project_root") or Path.cwd()).resolve()
     proj_str = str(project_root)
@@ -2608,28 +2681,13 @@ def _job_reprocess_circle_from_post_impl(
         pass
 
     json_path = Path(event_json)
-    if not json_path.exists():
-        raise FileNotFoundError(f"event.json not found: {json_path}")
-
-    data, base_fingerprint = _load_event_json_snapshot(json_path)
-
-    circles = data.get("circles", [])
+    target = payload["_native_reprocess"] if native else _standalone_reprocess_target(
+        payload, json_path
+    )
     idx = int(circle_index)
-    if idx < 0 or idx >= len(circles):
-        raise ValueError(f"circle_index out of range: {idx} (circles={len(circles)})")
-
-    circle_identity = payload.get("circle_identity") or {}
-    if not any(
-        str(circle_identity.get(key) or "").strip()
-        for key in ("name", "penname", "space", "hall")
-    ):
-        circle_identity = {}
-    circle_dict = circles[idx]
-    if circle_identity and not _matches_circle_identity(circle_dict, circle_identity):
-        raise ValueError(
-            f"circle_identity does not match requested circle_index: index={idx}"
-        )
-    base_circle = deepcopy(circle_dict)
+    circle_dict = target["circle"]
+    if not native:
+        base_circle = deepcopy(circle_dict)
 
     # Circleオブジェクト構築（更新対象フィールドのみ）
     from src.models import Circle, ItemImage
@@ -2710,7 +2768,7 @@ def _job_reprocess_circle_from_post_impl(
     })
     processor = TwitterPostProcessor(twitter_config)
 
-    event_name = data.get("event", {}).get("name", "")
+    event_name = target["event_name"]
 
     async def _run() -> Dict[str, bool]:
         before_images = [
@@ -2773,6 +2831,28 @@ def _job_reprocess_circle_from_post_impl(
             response["run_id"] = run_id
         return response
 
+    if native:
+        with trace_stage(run_id, "python.return", trace):
+            if deadline is not None:
+                deadline.require_time(stage="python.return")
+            return {
+                "status": "ok",
+                "job": "reprocess_circle_from_post",
+                "timestamp": _utc_now_iso(),
+                "_native_result": {
+                    "items": list(circle_obj.items),
+                    "item_images": [
+                        {"path": img.path, "source": img.source}
+                        for img in circle_obj.item_images
+                    ],
+                    "catalog_status": circle_obj.catalog_status,
+                    "existing_only_status": circle_obj.existing_only_status,
+                    "absence_status": circle_obj.absence_status,
+                    "memo": circle_obj.memo,
+                    "image_updated": run_result["image_updated"],
+                },
+            }
+
     # 更新結果だけを返す。desktop sessionが最新event.jsonへidentity patchを
     # native atomic saveするため、このworkerはlive event.jsonを書き換えない。
     circle_patch: Dict[str, Any] = {}
@@ -2823,9 +2903,9 @@ def _job_reprocess_circle_from_post_impl(
             "event_json": str(json_path),
             "circle_index": idx,
             "requested_circle_index": idx,
-            "circle_identity": circle_identity,
+            "circle_identity": target["identity"],
             "base_circle": base_circle,
-            "base_fingerprint": base_fingerprint,
+            "base_fingerprint": target["fingerprint"],
             "circle_patch": circle_patch,
             "circle_name": updated_circle.get("name", ""),
             "tweet_id": tweet_id,
@@ -2846,6 +2926,7 @@ def _job_reprocess_circle_from_image(payload: Dict[str, Any]) -> Dict[str, Any]:
     circle_index = payload.get("circle_index")
     image_path = payload.get("image_path")
     image_filename = payload.get("image_filename")
+    native = os.environ.get("EAP_NATIVE_REPROCESS") == "1"
 
     for key, val in [
         ("event_json", event_json),
@@ -2868,46 +2949,17 @@ def _job_reprocess_circle_from_image(payload: Dict[str, Any]) -> Dict[str, Any]:
         pass
 
     json_path = Path(event_json)
-    if not json_path.exists():
-        raise FileNotFoundError(f"event.json not found: {json_path}")
-
     local_image_path = Path(str(image_path))
-    if not local_image_path.exists():
-        raise FileNotFoundError(f"image file not found: {local_image_path}")
-    if not image_filename:
-        image_filename = local_image_path.name
-
-    data, base_fingerprint = _load_event_json_snapshot(json_path)
-
-    circles = data.get("circles", [])
-    idx = int(circle_index)
-    if idx < 0 or idx >= len(circles):
-        raise ValueError(f"circle_index out of range: {idx} (circles={len(circles)})")
-
-    circle_identity = payload.get("circle_identity") or {}
-    if not any(
-        str(circle_identity.get(key) or "").strip()
-        for key in ("name", "penname", "space", "hall")
-    ):
-        circle_identity = {}
-    circle_dict = circles[idx]
-    if circle_identity and not _matches_circle_identity(circle_dict, circle_identity):
-        raise ValueError(
-            f"circle_identity does not match requested circle_index: index={idx}"
-        )
-    base_circle = deepcopy(circle_dict)
-    existing_items = list(circle_dict.get("items", []) or [])
-    previous_images = list(circle_dict.get("item_images", []) or [])
+    if not native:
+        if not local_image_path.exists():
+            raise FileNotFoundError(f"image file not found: {local_image_path}")
+        if not image_filename:
+            image_filename = local_image_path.name
+        target = _standalone_reprocess_target(payload, json_path)
 
     from src.utils.catalog_image_analyzer import CatalogImageAnalyzer
     from src.utils.llm_attempts import api_models_from_attempts, build_image_llm_attempts
 
-    raw_model = payload.get("model") or DEFAULT_TEXT_PRIMARY_MODEL
-    primary_model = (
-        [m.strip() for m in raw_model.split(",") if m.strip()][0]
-        if isinstance(raw_model, str) and "," in raw_model
-        else raw_model
-    )
     image_attempts = build_image_llm_attempts(
         payload.get("image_llm_provider") or DEFAULT_IMAGE_PRIMARY_PROVIDER,
         payload.get("image_llm_model") or DEFAULT_IMAGE_PRIMARY_MODEL,
@@ -2928,6 +2980,19 @@ def _job_reprocess_circle_from_image(payload: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     detected_items = analyzer.analyze_catalog_items(local_image_path) or []
+    if native:
+        return {
+            "status": "ok",
+            "job": "reprocess_circle_from_image",
+            "timestamp": _utc_now_iso(),
+            "_native_result": {"detected_items": detected_items},
+        }
+
+    idx = int(circle_index)
+    circle_dict = target["circle"]
+    base_circle = deepcopy(circle_dict)
+    existing_items = list(circle_dict.get("items", []) or [])
+    previous_images = list(circle_dict.get("item_images", []) or [])
     for item in detected_items:
         if isinstance(item, dict) and not item.get("image"):
             item["image"] = image_filename
@@ -2956,9 +3021,9 @@ def _job_reprocess_circle_from_image(payload: Dict[str, Any]) -> Dict[str, Any]:
         "event_json": str(json_path),
         "circle_index": idx,
         "requested_circle_index": idx,
-        "circle_identity": circle_identity,
+        "circle_identity": target["identity"],
         "base_circle": base_circle,
-        "base_fingerprint": base_fingerprint,
+        "base_fingerprint": target["fingerprint"],
         "circle_patch": circle_patch,
         "circle_name": updated_circle.get("name", ""),
         "image_filename": image_filename,
@@ -5169,46 +5234,12 @@ def _job_create_mobile_full_sync_zip(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _job_parse_site_preview(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """HTML取得+サークル抽出のみ実行（画像DLなし）。プレビュー用。"""
-    url = payload.get("url")
-    if not url:
-        raise ValueError("Missing required field: url")
-
-    project_root = Path(payload.get("project_root") or Path.cwd()).resolve()
-
-    # プロジェクトルートをPYTHONPATHに追加
-    proj_str = str(project_root)
-    if proj_str not in sys.path:
-        sys.path.insert(0, proj_str)
-
-    # .envをロード（APIキー用）
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(project_root / ".env")
-    except ImportError:
-        pass
-
-    from src.models import SiteConfig, SiteType, ExtractorConfig
+def _preview_site_parsing(payload: Dict[str, Any]):
     from src.models.config import SiteParsingConfig
-    from src.adapters import AdapterFactory
-    from src.utils.llm_client import LLMClient
-    from src.utils.llm_attempts import api_models_from_attempts, build_text_llm_attempts
-    from src.utils.pattern_manager import PatternManager
-    from src.utils.downloader import Downloader
-    from src.utils.cookie_loader import load_cookies_for_url
-    from bs4 import BeautifulSoup
 
-    site_type = AdapterFactory.detect_site_type(url)
-
-    # モデル設定
-    raw_model = payload.get("model", "gpt-5-mini")
-    models = (
-        [m.strip() for m in raw_model.split(",") if m.strip()]
-        if isinstance(raw_model, str)
-        else [raw_model]
-    )
+    if "_preview_v1" in payload:
+        settings = payload["_preview_v1"]["site"]
+        return SiteParsingConfig(**settings) if settings else None
 
     # サイトパース専用モデル
     sp_raw = payload.get("site_parsing")
@@ -5241,6 +5272,121 @@ def _job_parse_site_preview(payload: Dict[str, Any]) -> Dict[str, Any]:
                 payload.get("text_fallback_llm_enabled", True),
             ),
         )
+    return site_parsing_config
+
+
+def _preview_model(payload: Dict[str, Any], default: str):
+    if "_preview_v1" in payload:
+        return payload["_preview_v1"]["model"]
+    # モデル設定
+    raw_model = payload.get("model", default)
+    models = (
+        [m.strip() for m in raw_model.split(",") if m.strip()]
+        if isinstance(raw_model, str)
+        else [raw_model]
+    )
+    return models[0] if models else None
+
+
+def _preview_client(payload: Dict[str, Any], model: str, project_root: Path):
+    from src.utils.llm_client import LLMClient
+    from src.utils.llm_attempts import api_models_from_attempts, build_text_llm_attempts
+
+    text_attempts = build_text_llm_attempts(
+        payload.get("text_llm_provider", "api"),
+        model,
+        payload.get("text_llm_cli_models", {}),
+        payload.get("text_llm_cli_efforts", {}),
+        payload.get("text_fallback_llm_provider", "cli:codex"),
+        payload.get("text_fallback_llm_model", "gpt-5.5"),
+        payload.get("text_fallback_llm_effort", "medium"),
+        fallback_enabled=payload.get("text_fallback_llm_enabled", True),
+    )
+    return LLMClient(
+        model=api_models_from_attempts(text_attempts),
+        attempts=text_attempts,
+        cli_model_map=payload.get("text_llm_cli_models", {}),
+        cli_effort_map=payload.get("text_llm_cli_efforts", {}),
+        cli_timeout=payload.get("text_llm_cli_timeout", 900),
+        cli_cwd=str(project_root),
+        reasoning_effort=payload.get("api_reasoning_effort", "medium"),
+        api_reasoning_effort_map=payload.get("api_reasoning_effort_map", {}),
+    )
+
+
+def _standalone_reparse_prompt(payload: Dict[str, Any]) -> str:
+    """Rust 経由でない Python 単体呼び出し用。"""
+    html_context = payload["html_context"]
+    feedback = payload["feedback"]
+    # 前回の結果をプロンプトに含める
+    previous_result = payload.get("previous_result", [])
+    prev_sample = ""
+    if previous_result:
+        import json as _json
+
+        prev_sample = f"\n\n前回の抽出結果（最初の5件）:\n```json\n{_json.dumps(previous_result[:5], ensure_ascii=False, indent=2)}\n```\n"
+
+    return f"""以下のHTMLからサークルリストの情報を抽出してください。
+
+前回の抽出結果にユーザーから以下の修正指示がありました:
+{feedback}
+{prev_sample}
+このフィードバックを反映して、正しく抽出し直してください。
+
+HTML:
+{html_context}
+
+以下のJSON形式で返してください:
+{{
+    "circles": [
+        {{
+            "name": "サークル名",
+            "penname": "ペンネーム（作者名）",
+            "space": "スペース番号",
+            "hall": "ホール名",
+            "twitter_url": "Twitter/X URL",
+            "website_url": "WebサイトURL"
+        }}
+    ]
+}}
+
+可能な限り多くのサークル情報を抽出してください。
+JSONのみを返してください。
+"""
+
+
+def _job_parse_site_preview(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """HTML取得+サークル抽出のみ実行（画像DLなし）。プレビュー用。"""
+    url = payload.get("url")
+    if not url:
+        raise ValueError("Missing required field: url")
+
+    project_root = Path(payload.get("project_root") or Path.cwd()).resolve()
+
+    # プロジェクトルートをPYTHONPATHに追加
+    proj_str = str(project_root)
+    if proj_str not in sys.path:
+        sys.path.insert(0, proj_str)
+
+    # .envをロード（APIキー用）
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(project_root / ".env")
+    except ImportError:
+        pass
+
+    from src.models import SiteConfig, ExtractorConfig
+    from src.adapters import AdapterFactory
+    from src.utils.pattern_manager import PatternManager
+    from src.utils.downloader import Downloader
+    from src.utils.cookie_loader import load_cookies_for_url
+    from bs4 import BeautifulSoup
+
+    site_type = AdapterFactory.detect_site_type(url)
+
+    model = _preview_model(payload, "gpt-5-mini")
+    site_parsing_config = _preview_site_parsing(payload)
 
     site_config = SiteConfig(
         site_type=site_type,
@@ -5248,7 +5394,7 @@ def _job_parse_site_preview(payload: Dict[str, Any]) -> Dict[str, Any]:
         event_name=str(payload.get("event_name") or ""),
         extractor_config=ExtractorConfig(),
         use_llm=True,
-        llm_model=models[0] if models else "gpt-5.6-sol",
+        llm_model=model or "gpt-5.6-sol",
         text_llm_provider=payload.get("text_llm_provider", "api"),
         text_llm_cli_models=payload.get("text_llm_cli_models", {}),
         text_llm_cli_efforts=payload.get("text_llm_cli_efforts", {}),
@@ -5270,7 +5416,7 @@ def _job_parse_site_preview(payload: Dict[str, Any]) -> Dict[str, Any]:
         image_llm_provider=payload.get("image_llm_provider")
         or DEFAULT_IMAGE_PRIMARY_PROVIDER,
         image_llm_model=payload.get("image_llm_model")
-        or (models[0] if models else DEFAULT_IMAGE_PRIMARY_MODEL),
+        or model or DEFAULT_IMAGE_PRIMARY_MODEL,
         image_llm_effort=payload.get("image_llm_effort")
         or DEFAULT_IMAGE_PRIMARY_EFFORT,
         image_fallback_llm_provider=payload.get(
@@ -5308,26 +5454,7 @@ def _job_parse_site_preview(payload: Dict[str, Any]) -> Dict[str, Any]:
     soup = BeautifulSoup(html_content or "", "html.parser")
 
     # アダプター作成・サークル抽出
-    text_attempts = build_text_llm_attempts(
-        payload.get("text_llm_provider", "api"),
-        site_config.llm_model,
-        payload.get("text_llm_cli_models", {}),
-        payload.get("text_llm_cli_efforts", {}),
-        payload.get("text_fallback_llm_provider", "cli:codex"),
-        payload.get("text_fallback_llm_model", "gpt-5.5"),
-        payload.get("text_fallback_llm_effort", "medium"),
-        fallback_enabled=payload.get("text_fallback_llm_enabled", True),
-    )
-    llm_client = LLMClient(
-        model=api_models_from_attempts(text_attempts),
-        attempts=text_attempts,
-        cli_model_map=payload.get("text_llm_cli_models", {}),
-        cli_effort_map=payload.get("text_llm_cli_efforts", {}),
-        cli_timeout=payload.get("text_llm_cli_timeout", 900),
-        cli_cwd=str(project_root),
-        reasoning_effort=payload.get("api_reasoning_effort", "medium"),
-        api_reasoning_effort_map=payload.get("api_reasoning_effort_map", {}),
-    )
+    llm_client = _preview_client(payload, site_config.llm_model, project_root)
     pattern_manager = PatternManager()
     adapter = AdapterFactory.create_adapter(
         site_config, llm_client, pattern_manager, session=downloader.session
@@ -5340,12 +5467,8 @@ def _job_parse_site_preview(payload: Dict[str, Any]) -> Dict[str, Any]:
     if hasattr(adapter, "_get_circle_context"):
         html_context = adapter._get_circle_context(soup)
 
-    adapter_type = type(adapter).__name__
-
-    return {
+    result = {
         "status": "ok",
-        "job": "parse_site_preview",
-        "timestamp": _utc_now_iso(),
         "event": event.to_dict() if hasattr(event, "to_dict") else {},
         "circles": [
             {
@@ -5358,10 +5481,14 @@ def _job_parse_site_preview(payload: Dict[str, Any]) -> Dict[str, Any]:
             }
             for c in circles
         ],
-        "circle_count": len(circles),
         "html_context": html_context,
-        "adapter_type": adapter_type,
+        "adapter_type": type(adapter).__name__,
     }
+    if "_preview_v1" in payload:
+        result["_preview_v1"] = True
+    else:
+        result.update(job="parse_site_preview", timestamp=_utc_now_iso(), circle_count=len(circles))
+    return result
 
 
 def _job_reparse_with_feedback(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -5386,127 +5513,37 @@ def _job_reparse_with_feedback(payload: Dict[str, Any]) -> Dict[str, Any]:
     except ImportError:
         pass
 
-    from src.models.config import SiteParsingConfig
     from src.utils.site_parsing_llm import parse_with_high_end_model
-    from src.utils.llm_client import LLMClient
-    from src.utils.llm_attempts import api_models_from_attempts, build_text_llm_attempts
 
-    # 前回の結果をプロンプトに含める
-    previous_result = payload.get("previous_result", [])
-    prev_sample = ""
-    if previous_result:
-        import json as _json
-
-        prev_sample = f"\n\n前回の抽出結果（最初の5件）:\n```json\n{_json.dumps(previous_result[:5], ensure_ascii=False, indent=2)}\n```\n"
-
-    prompt = f"""以下のHTMLからサークルリストの情報を抽出してください。
-
-前回の抽出結果にユーザーから以下の修正指示がありました:
-{feedback}
-{prev_sample}
-このフィードバックを反映して、正しく抽出し直してください。
-
-HTML:
-{html_context}
-
-以下のJSON形式で返してください:
-{{
-    "circles": [
-        {{
-            "name": "サークル名",
-            "penname": "ペンネーム（作者名）",
-            "space": "スペース番号",
-            "hall": "ホール名",
-            "twitter_url": "Twitter/X URL",
-            "website_url": "WebサイトURL"
-        }}
-    ]
-}}
-
-可能な限り多くのサークル情報を抽出してください。
-JSONのみを返してください。
-"""
-
-    # サイトパース専用モデル設定
-    sp_raw = payload.get("site_parsing")
+    native = payload.get("_preview_v1")
+    prompt = native["prompt"] if native else _standalone_reparse_prompt(payload)
+    spc = _preview_site_parsing(payload)
     circles = []
 
-    if sp_raw and isinstance(sp_raw, dict):
-        site_reasoning_effort = sp_raw.get(
-            "reasoning_effort",
-            sp_raw.get("api_reasoning_effort", "medium"),
-        )
-        spc = SiteParsingConfig(
-            codex_model=sp_raw.get("codex_model", "gpt-5.4"),
-            api_model=sp_raw.get("api_model", "gpt-5.6-sol"),
-            reasoning_effort=site_reasoning_effort,
-            api_reasoning_effort=site_reasoning_effort,
-            prefer_cli=sp_raw.get("prefer_cli", True),
-            cli_timeout=sp_raw.get(
-                "cli_timeout",
-                payload.get("text_llm_cli_timeout", 900),
-            ),
-            provider=sp_raw.get("provider"),
-            model=sp_raw.get("model"),
-            effort=sp_raw.get("effort"),
-            cli_model_map=sp_raw.get("cli_model_map", {}),
-            cli_effort_map=sp_raw.get("cli_effort_map", {}),
-            fallback_provider=sp_raw.get("fallback_provider"),
-            fallback_model=sp_raw.get("fallback_model"),
-            fallback_effort=sp_raw.get("fallback_effort"),
-            fallback_enabled=sp_raw.get(
-                "fallback_enabled",
-                payload.get("text_fallback_llm_enabled", True),
-            ),
-        )
+    # 同一プロセス・同一期限内で通常モデルへ切り替えるため、一次応答だけここで判定。
+    if spc:
         try:
             result = parse_with_high_end_model(prompt, spc)
-            import json as _json
-
-            data = _json.loads(result)
+            data = json.loads(result)
             circles = data.get("circles", [])
         except Exception as e:
             sys.stderr.write(f"高性能モデルでの再パース失敗: {e}\n")
 
     # 高性能モデルが使えない/失敗した場合は通常LLMにフォールバック
     if not circles:
-        raw_model = payload.get("model", "gpt-5.6-sol")
-        models = (
-            [m.strip() for m in raw_model.split(",") if m.strip()]
-            if isinstance(raw_model, str)
-            else [raw_model]
-        )
         try:
-            primary_model = models[0] if models else "gpt-5.6-sol"
-            text_attempts = build_text_llm_attempts(
-                payload.get("text_llm_provider", "api"),
-                primary_model,
-                payload.get("text_llm_cli_models", {}),
-                payload.get("text_llm_cli_efforts", {}),
-                payload.get("text_fallback_llm_provider", "cli:codex"),
-                payload.get("text_fallback_llm_model", "gpt-5.5"),
-                payload.get("text_fallback_llm_effort", "medium"),
-                fallback_enabled=payload.get("text_fallback_llm_enabled", True),
-            )
-            client = LLMClient(
-                model=api_models_from_attempts(text_attempts),
-                attempts=text_attempts,
-                cli_model_map=payload.get("text_llm_cli_models", {}),
-                cli_effort_map=payload.get("text_llm_cli_efforts", {}),
-                cli_timeout=payload.get("text_llm_cli_timeout", 900),
-                cli_cwd=str(project_root),
-                reasoning_effort=payload.get("api_reasoning_effort", "medium"),
-                api_reasoning_effort_map=payload.get(
-                    "api_reasoning_effort_map", {}
-                ),
-            )
+            model = _preview_model(payload, "gpt-5.6-sol") or "gpt-5.6-sol"
+            client = _preview_client(payload, model, project_root)
             result = client.extract_data(prompt)
-            import json as _json
-
-            data = _json.loads(result)
+            if native:
+                return {"status": "ok", "_preview_v1": True, "response": result, "html_context": html_context}
+            data = json.loads(result)
             circles = data.get("circles", [])
         except Exception as e:
             sys.stderr.write(f"通常LLMでの再パース失敗: {e}\n")
+
+    if native:
+        return {"status": "ok", "_preview_v1": True, "circles": circles, "html_context": html_context}
 
     return {
         "status": "ok" if circles else "error",

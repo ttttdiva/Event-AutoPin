@@ -3,7 +3,7 @@
 //!
 //! 外部サイト・AI・有料 API へは何も送らない。ブリッジは実物を使い、ブリッジが起動する
 //! `main.py` と `extract_twitter_catalogs` だけを、受け取った設定・引数を書き出す代役にする。
-//! 実行には `yaml` と `dotenv` を入れた Python が要る（`LOCAL_CHECK_PYTHON`、無ければ `python`）。
+//! 実行には `yaml`・`dotenv`・`requests` を入れた Python が要る（`LOCAL_CHECK_PYTHON`、無ければ `python`）。
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs;
@@ -251,6 +251,99 @@ fn form_payloads_run_through_queue_and_real_bridge() {
         assert_eq!(args[at + 1], pair[1]);
     }
     assert!(!args.contains(&"--backup"));
+}
+
+#[test]
+fn validate_crawl_resumes_the_same_job_only_until_success() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let ws = workspace();
+    let mut state = AppState::load(ws.path().to_path_buf());
+    let mut form = state.crawl_form(
+        "https://example.invalid/event",
+        &state.crawl_defaults().output_dir,
+        "2099-05-01",
+        "12",
+        "3",
+    );
+    form.options.collect_catalogs = false;
+    form.options.skip_circle_images = true;
+    let mut payload = form.validate_payload(None)?;
+    // 実データに依存せず、保存済みの入力を一切変えずに失敗から復旧させる。
+    let fixture = ws.path().join("synthetic.txt");
+    payload["cookie_file"] = json!(fixture);
+    let id = state.enqueue_job(Kind::ValidateCrawl, payload.clone(), 1)?;
+    let path = state.queue_path.clone();
+    drop(state);
+
+    let calls = AtomicUsize::new(0);
+    let run = |actual_id, job: Job| {
+        assert_eq!(actual_id, id);
+        assert_eq!(job.kind, Kind::ValidateCrawl);
+        assert_eq!(job.payload, payload);
+        calls.fetch_add(1, Ordering::SeqCst);
+        let result = run_job(job, &repo_root(), &python(), None)?;
+        assert_eq!(result["job"], "validate_crawl");
+        assert_eq!(result["status"], "ok");
+        assert_eq!(result["valid"], true);
+        assert_eq!(result["errors"], json!([]));
+        let normalized = &result["normalized"];
+        assert_eq!(normalized["event_date"], "2099-05-01");
+        assert_eq!(
+            normalized["event_urls"],
+            json!(["https://example.invalid/event"])
+        );
+        for (key, expected) in [
+            ("days_before", json!(12)),
+            ("days_after", json!(3)),
+            ("collect_catalogs", json!(false)),
+            ("skip_circle_images", json!(true)),
+        ] {
+            assert_eq!(payload[key], expected);
+            assert_eq!(normalized[key], expected);
+            assert_eq!(result["plan"][key], expected);
+        }
+        assert_eq!(result["plan"]["effective_stages"], json!(["site_catalog"]));
+        Ok(())
+    };
+
+    Queue::open(&path)?.drain(1, run)?;
+    let queue = Queue::open(&path)?;
+    assert_eq!(last_state(&queue, id), "failed");
+    assert!(queue.logs(Some(id))?.iter().any(|(_, _, level, message)| {
+        level == "error" && message.contains("Cookieファイルが見つかりません")
+    }));
+    fs::write(
+        fixture,
+        "# Netscape HTTP Cookie File\nexample.invalid\tFALSE\t/\tFALSE\t0\ttest\tvalue\n",
+    )?;
+    assert!(queue.retry(id)?);
+    assert!(!queue.retry(id)?);
+    Queue::open(&path)?.drain(1, run)?;
+
+    let finished = Queue::open(&path)?;
+    assert_eq!(last_state(&finished, id), "done");
+    assert!(!finished.retry(id)?);
+    finished.drain(1, run)?;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(finished.jobs()?.len(), 1);
+    let history = finished.history()?;
+    let transitions: Vec<_> = history
+        .iter()
+        .map(|(job_id, _, state, attempt)| (*job_id, state.as_str(), *attempt))
+        .collect();
+    assert_eq!(
+        transitions,
+        [
+            (id, "queued", 0),
+            (id, "running", 1),
+            (id, "failed", 1),
+            (id, "retry", 1),
+            (id, "running", 2),
+            (id, "done", 2),
+        ]
+    );
+    Ok(())
 }
 
 #[test]

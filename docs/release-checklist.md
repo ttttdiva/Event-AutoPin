@@ -14,10 +14,10 @@ Event AutoPin の APK、EXE、installer、GitHub Release asset など公開用 a
 
 - `scripts/check_mobile_release_gate.ps1` がある場合は先に実行し、`RELEASE_REQUIRED=True` なら release 対応を完了条件に含める。
 - `app.json`、`mobile/app.json`、`android/`、`modules/*/android/` など mobile 関連差分を確認する。
-- release version と versionCode を更新する。
+- `shopping-app/release.json`（版の正本）の versionName / versionCode を更新し、`shopping-app/app.json` と同期する。生成済み `shopping-app/android/` の版が再同期されない場合があるため、生成物の versionName / versionCode も確認する。
 - APK / AAB をビルドし、成果物のパスと version を確認する。
 - GitHub Release に asset を upload する運用の場合は、公開先と tag を確認して upload する。
-- 自動更新を使う場合は、公開用 `latest.json` を同じ version、APK URL、notes、date に更新する。
+- 自動更新は41_AoiTalk方式（[mobile-auto-update-standard.md](mobile-auto-update-standard.md)）。公開用 `latest.json` の mobile を同じ version、正規APK URL、notes、date、bytes に更新する。APKアップロード・照合後にだけ更新し、desktop section は変更しない。
 
 ## EXE / Desktop
 

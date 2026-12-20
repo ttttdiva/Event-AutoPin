@@ -1,46 +1,41 @@
+/**
+ * 自動更新サービス（41_AoiTalk方式・標準方式）。
+ *
+ * Android ではネイティブ（MobileUpdater.kt）が公開リポジトリの
+ * latest.json を読み、DownloadManager でダウンロードし、アプリ自身の
+ * 完了通知タップで検証済みインストーラーを開く。JS側は結果を
+ * update-core の基準で再検証してから Alert を出す。
+ * ネイティブが無い環境（Web等）では latest.json を直接読んで
+ * ブラウザで開くフォールバックになる。
+ * Releases API へのフォールバックは標準方式では使わない。
+ */
 import Constants from "expo-constants";
-import { Alert, Linking } from "react-native";
-import ApkInstaller from "../modules/apk-installer";
+import { Alert, Linking, PermissionsAndroid, Platform } from "react-native";
+import ApkInstaller, {
+  type UpdateDownloadState,
+} from "../modules/apk-installer";
+import {
+  isCanonicalUpdateUrl,
+  isValidSemver,
+  mobileUpdateFromLatest,
+  UPDATE_CHECK_URL,
+  updateDescription,
+  validateNativeUpdate,
+  type MobileUpdateInfo,
+} from "./update-core";
 
-const TRUSTED_REPOSITORY = "ttttdiva/Event-AutoPin";
-const UPDATE_CHECK_URL =
-  `https://raw.githubusercontent.com/${TRUSTED_REPOSITORY}/main/latest.json`;
-const RELEASES_URL =
-  `https://api.github.com/repos/${TRUSTED_REPOSITORY}/releases?per_page=10`;
-const MOBILE_ASSET_NAME = "EventAutoPin.apk";
-const DESKTOP_ASSET_NAME = "EventAutoPin.exe";
-const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+export {
+  isNewerVersion,
+  isTrustedMobileDownloadUrl,
+  parseLatestJson,
+} from "./update-core";
 
-interface UpdateInfo {
-  version: string;
-  url: string;
-  notes: string;
-  date: string;
-}
-
-interface LatestJson {
-  desktop: UpdateInfo;
-  mobile: UpdateInfo;
-}
-
-interface GitHubReleaseAsset {
-  name: string;
-  browser_download_url: string;
-}
-
-interface GitHubRelease {
-  tag_name: string;
-  draft: boolean;
-  prerelease: boolean;
-  assets: GitHubReleaseAsset[];
-}
+export type UpdateCheckState = "update" | "ready" | "running" | "failed";
 
 type UpdateFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface UpdateServiceDependencies {
   fetch?: UpdateFetch;
-  now?: () => Date;
 }
 
 export interface UpdateCheckResult {
@@ -50,102 +45,159 @@ export interface UpdateCheckResult {
   downloadUrl?: string;
   releaseNotes?: string;
   errorMessage?: string;
+  version?: string;
+  url?: string;
+  notes?: string;
+  bytes?: number | null;
+  description?: string;
+  state?: UpdateCheckState;
+  /** 手動チェックで取得に失敗した場合だけ true。自動チェックは無言。 */
+  error?: boolean;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isValidSemver(version: string): boolean {
-  return SEMVER_PATTERN.test(version);
-}
-
-function isValidIsoDate(date: string): boolean {
-  if (!ISO_DATE_PATTERN.test(date)) return false;
-  const parsed = new Date(`${date}T00:00:00.000Z`);
-  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date;
-}
-
-function expectedDownloadUrl(
-  channel: "desktop" | "mobile",
-  version: string,
-): string {
-  const asset = channel === "mobile" ? MOBILE_ASSET_NAME : DESKTOP_ASSET_NAME;
-  return `https://github.com/${TRUSTED_REPOSITORY}/releases/download/${channel}-v${version}/${asset}`;
-}
-
-function parseUpdateInfo(
-  value: unknown,
-  channel: "desktop" | "mobile",
-): UpdateInfo {
-  if (!isRecord(value)) {
-    throw new Error(`latest.json ${channel} invalid`);
-  }
-
-  const { version, url, notes, date } = value;
-  if (
-    typeof version !== "string" ||
-    !isValidSemver(version) ||
-    typeof url !== "string" ||
-    url !== expectedDownloadUrl(channel, version) ||
-    typeof notes !== "string" ||
-    typeof date !== "string" ||
-    !isValidIsoDate(date)
-  ) {
-    throw new Error(`latest.json ${channel} invalid`);
-  }
-
-  return { version, url, notes, date };
-}
-
-export function parseLatestJson(value: unknown): LatestJson {
-  if (!isRecord(value)) {
-    throw new Error("latest.json invalid");
-  }
-  return {
-    desktop: parseUpdateInfo(value.desktop, "desktop"),
-    mobile: parseUpdateInfo(value.mobile, "mobile"),
-  };
-}
-
-export function isTrustedMobileDownloadUrl(
-  url: string,
-  version: string,
-): boolean {
-  return isValidSemver(version) && url === expectedDownloadUrl("mobile", version);
-}
-
-export function isNewerVersion(current: string, latest: string): boolean {
-  if (!isValidSemver(current) || !isValidSemver(latest)) return false;
-  const cur = current.split(".").map(Number);
-  const lat = latest.split(".").map(Number);
-  for (let i = 0; i < 3; i++) {
-    const currentPart = cur[i] ?? 0;
-    const latestPart = lat[i] ?? 0;
-    if (latestPart > currentPart) return true;
-    if (latestPart < currentPart) return false;
-  }
-  return false;
-}
+const nativeAvailable =
+  Platform.OS === "android" && typeof ApkInstaller?.checkUpdate === "function";
 
 export function getCurrentVersion(): string {
   return Constants.expoConfig?.version ?? "0.0.0";
 }
 
+let busy = false;
+let watching: string | null = null;
+
+function failedDialog(update: { version: string; url: string }, retry?: () => void) {
+  const buttons: { text: string; style?: "cancel"; onPress?: () => void }[] = [
+    { text: "閉じる", style: "cancel" },
+  ];
+  if (retry) buttons.push({ text: "再試行", onPress: retry });
+  buttons.push({
+    text: "ブラウザで開く",
+    onPress: () => void Linking.openURL(update.url).catch(() => {}),
+  });
+  Alert.alert(
+    "ダウンロードに失敗",
+    "バージョン " + update.version + " を取得できませんでした。",
+    buttons,
+  );
+}
+
+function readyDialog(version: string) {
+  Alert.alert(
+    "更新のダウンロードが完了しました",
+    "バージョン " + version + " をインストールできます。",
+    [
+      {
+        text: "後で",
+        style: "cancel",
+        onPress: () => void ApkInstaller.dismissUpdate(version).catch(() => {}),
+      },
+      {
+        text: "インストール",
+        onPress: () =>
+          void ApkInstaller.installDownloadedUpdate()
+            .then((opened) => {
+              if (!opened) {
+                Alert.alert(
+                  "更新APKを確認できません",
+                  "設定からもう一度更新を確認してください。",
+                );
+              }
+            })
+            .catch(() =>
+              Alert.alert(
+                "インストーラを開けませんでした",
+                "設定からもう一度お試しください。",
+              ),
+            ),
+      },
+    ],
+  );
+}
+
+// アプリを開いたままダウンロードが終わった場合も、完了通知が出せない
+// 環境ではアプリ内ダイアログでインストールを案内する。
+function watchDownload(version: string, url: string) {
+  if (watching === version) return;
+  watching = version;
+  let attempts = 0;
+  const timer = setInterval(() => {
+    attempts++;
+    void ApkInstaller.updateDownloadState()
+      .then((state: UpdateDownloadState) => {
+        if (state.version !== version || attempts >= 900) {
+          clearInterval(timer);
+          if (watching === version) watching = null;
+          return;
+        }
+        if (state.state === "ready") {
+          clearInterval(timer);
+          watching = null;
+          if (!state.dismissed) readyDialog(version);
+        } else if (state.state === "failed" || state.state === "none") {
+          clearInterval(timer);
+          watching = null;
+          if (state.state === "failed") failedDialog({ version, url });
+        }
+      })
+      .catch(() => {});
+  }, 2000);
+}
+
+async function beginDownload(update: MobileUpdateInfo) {
+  // 完了通知はアプリ自身が出すため、Android 13+ では通知権限が要る。
+  // 許可されなくてもダウンロードは進み、アプリ内ダイアログが案内する。
+  if (
+    Number(Platform.Version) >= 33 &&
+    !(await PermissionsAndroid.check(
+      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+    ))
+  ) {
+    try {
+      await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+      );
+    } catch {
+      // 設定画面から確認できるので、そのまま進める。
+    }
+  }
+  try {
+    await ApkInstaller.startUpdateDownload(update);
+  } catch {
+    failedDialog(update, () => void beginDownload(update));
+    return;
+  }
+  watchDownload(update.version, update.url);
+}
+
+function toResult(
+  currentVersion: string,
+  update: MobileUpdateInfo,
+  state: UpdateCheckState,
+): UpdateCheckResult {
+  return {
+    available: true,
+    currentVersion,
+    latestVersion: update.version,
+    downloadUrl: update.url,
+    releaseNotes: update.notes || undefined,
+    version: update.version,
+    url: update.url,
+    notes: update.notes,
+    bytes: update.bytes,
+    description: update.description,
+    state,
+  };
+}
+
 async function fetchWithTimeout(
-  url: string,
   fetchImpl: UpdateFetch,
 ): Promise<Response> {
-  if (url !== UPDATE_CHECK_URL && url !== RELEASES_URL) {
-    throw new Error("untrusted update endpoint");
-  }
-
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
   try {
     // React Native 0.81 uses whatwg-fetch, which supports cache: "no-store"
     // for GET by adding a cache-busting query parameter before native dispatch.
-    return await fetchImpl(url, {
+    return await fetchImpl(UPDATE_CHECK_URL, {
       cache: "no-store",
       headers: {
         "Cache-Control": "no-cache, no-store, max-age=0",
@@ -158,100 +210,7 @@ async function fetchWithTimeout(
   }
 }
 
-async function fetchLatestJsonInfo(fetchImpl: UpdateFetch): Promise<UpdateInfo> {
-  const resp = await fetchWithTimeout(UPDATE_CHECK_URL, fetchImpl);
-  if (!resp.ok) {
-    throw new Error(`latest.json HTTP ${resp.status}`);
-  }
-  const data = parseLatestJson(await resp.json());
-  return data.mobile;
-}
-
-function parseGitHubRelease(value: unknown): GitHubRelease | null {
-  if (!isRecord(value)) return null;
-  if (
-    typeof value.tag_name !== "string" ||
-    value.draft !== false ||
-    value.prerelease !== false ||
-    !Array.isArray(value.assets)
-  ) {
-    return null;
-  }
-  const assets: GitHubReleaseAsset[] = [];
-  for (const asset of value.assets) {
-    if (
-      !isRecord(asset) ||
-      typeof asset.name !== "string" ||
-      typeof asset.browser_download_url !== "string"
-    ) {
-      return null;
-    }
-    assets.push({
-      name: asset.name,
-      browser_download_url: asset.browser_download_url,
-    });
-  }
-  return {
-    tag_name: value.tag_name,
-    draft: false,
-    prerelease: false,
-    assets,
-  };
-}
-
-async function fetchLatestReleaseInfo(
-  fetchImpl: UpdateFetch,
-  now: () => Date,
-): Promise<UpdateInfo> {
-  const resp = await fetchWithTimeout(RELEASES_URL, fetchImpl);
-  if (!resp.ok) {
-    throw new Error(`releases HTTP ${resp.status}`);
-  }
-  const values: unknown = await resp.json();
-  if (!Array.isArray(values)) {
-    throw new Error("releases invalid");
-  }
-  for (const value of values) {
-    const release = parseGitHubRelease(value);
-    if (!release) continue;
-    const match = /^mobile-v(.+)$/.exec(release.tag_name);
-    const version = match?.[1];
-    if (!version || !isValidSemver(version)) continue;
-    const expectedUrl = expectedDownloadUrl("mobile", version);
-    const asset = release.assets.find(
-      (candidate) =>
-        candidate.name === MOBILE_ASSET_NAME &&
-        candidate.browser_download_url === expectedUrl,
-    );
-    if (!asset) continue;
-    return {
-      version,
-      url: expectedUrl,
-      notes: `v${version} リリース`,
-      date: now().toISOString().slice(0, 10),
-    };
-  }
-  throw new Error("mobile release not found");
-}
-
-async function getLatestMobileInfo(
-  fetchImpl: UpdateFetch,
-  now: () => Date,
-): Promise<UpdateInfo> {
-  const errors: string[] = [];
-  try {
-    return await fetchLatestJsonInfo(fetchImpl);
-  } catch (e) {
-    errors.push(e instanceof Error ? e.message : String(e));
-  }
-  try {
-    return await fetchLatestReleaseInfo(fetchImpl, now);
-  } catch (e) {
-    errors.push(e instanceof Error ? e.message : String(e));
-  }
-  throw new Error(errors.join(" / "));
-}
-
+/** ネイティブ無し環境・テスト用の latest.json 直接取得経路。 */
 export async function checkForUpdateWithDependencies(
   currentVersion: string,
   dependencies: UpdateServiceDependencies = {},
@@ -263,73 +222,156 @@ export async function checkForUpdateWithDependencies(
       errorMessage: "current version invalid",
     };
   }
-
   try {
-    const mobile = await getLatestMobileInfo(
-      dependencies.fetch ?? fetch,
-      dependencies.now ?? (() => new Date()),
-    );
-
-    if (!isNewerVersion(currentVersion, mobile.version)) {
-      return { available: false, currentVersion };
+    const resp = await fetchWithTimeout(dependencies.fetch ?? fetch);
+    if (!resp.ok) {
+      throw new Error(`latest.json HTTP ${resp.status}`);
     }
-
-    return {
-      available: true,
-      currentVersion,
-      latestVersion: mobile.version,
-      downloadUrl: mobile.url,
-      releaseNotes: mobile.notes || undefined,
-    };
+    const update = mobileUpdateFromLatest(await resp.json(), currentVersion);
+    if (!update) return { available: false, currentVersion };
+    return toResult(currentVersion, update, "update");
   } catch (e) {
     const errorMessage = e instanceof Error ? e.message : String(e);
     return { available: false, currentVersion, errorMessage };
   }
 }
 
-export async function checkForUpdate(): Promise<UpdateCheckResult> {
-  return checkForUpdateWithDependencies(getCurrentVersion());
+/**
+ * 更新チェック。manual=true は設定画面からの手動確認で、
+ * 「後で」した版やダウンロード済み・失敗状態も提示対象になる。
+ * 自動チェック（起動時）の失敗は無言で available:false。
+ */
+export async function checkForUpdate(
+  manual = false,
+): Promise<UpdateCheckResult> {
+  const current = getCurrentVersion();
+  if (busy) return { available: false, currentVersion: current };
+  busy = true;
+  try {
+    if (nativeAvailable) {
+      const state = await ApkInstaller.updateDownloadState();
+      if (!state.enabled) return { available: false, currentVersion: current };
+      if (state.state === "ready" && state.version && (manual || !state.dismissed)) {
+        return toResult(
+          current,
+          {
+            version: state.version,
+            url: state.url ?? "",
+            notes: "",
+            bytes: state.bytes,
+            description: updateDescription(state.version, state.bytes, ""),
+          },
+          "ready",
+        );
+      }
+      if (state.state === "running" && state.version) {
+        if (manual) {
+          return toResult(
+            current,
+            {
+              version: state.version,
+              url: state.url ?? "",
+              notes: "",
+              bytes: state.bytes,
+              description: updateDescription(state.version, state.bytes, ""),
+            },
+            "running",
+          );
+        }
+        watchDownload(state.version, state.url ?? "");
+        return { available: false, currentVersion: current };
+      }
+      if (state.state === "failed" && state.version && state.url && manual) {
+        return toResult(
+          current,
+          {
+            version: state.version,
+            url: state.url,
+            notes: "",
+            bytes: state.bytes,
+            description: updateDescription(state.version, state.bytes, ""),
+          },
+          "failed",
+        );
+      }
+      const update = validateNativeUpdate(
+        await ApkInstaller.checkUpdate(manual),
+        current,
+      );
+      if (!update) return { available: false, currentVersion: current };
+      return toResult(current, update, "update");
+    }
+
+    const result = await checkForUpdateWithDependencies(current);
+    if (result.errorMessage && !manual) {
+      return { available: false, currentVersion: current };
+    }
+    return { ...result, error: manual && !!result.errorMessage };
+  } catch (e) {
+    const errorMessage = e instanceof Error ? e.message : String(e);
+    return {
+      available: false,
+      currentVersion: current,
+      error: manual,
+      errorMessage: manual ? errorMessage : undefined,
+    };
+  } finally {
+    busy = false;
+  }
 }
 
 export function showUpdateAlert(result: UpdateCheckResult): void {
-  if (
-    !result.available ||
-    !result.downloadUrl ||
-    !result.latestVersion ||
-    !isTrustedMobileDownloadUrl(result.downloadUrl, result.latestVersion)
-  ) {
+  if (!result.available) return;
+  const version = result.version ?? result.latestVersion;
+  const url = result.url ?? result.downloadUrl ?? "";
+  if (!version) return;
+
+  if (result.state === "ready") {
+    readyDialog(version);
+    return;
+  }
+  if (result.state === "running") {
+    Alert.alert(
+      "ダウンロード中です",
+      "完了後、通知をタップしてインストールしてください。",
+    );
+    return;
+  }
+  // 外部から渡された結果でも、正規URLでなければ Alert に到達させない。
+  // 検証済みの値をコピーして使うので、後から結果objectが
+  // 変更されても installer には検証済みURLだけが渡る。
+  if (!isCanonicalUpdateUrl(url, version)) return;
+  const update: MobileUpdateInfo = {
+    version,
+    url,
+    notes: result.notes ?? result.releaseNotes ?? "",
+    bytes: result.bytes ?? null,
+    description:
+      result.description ??
+      updateDescription(version, result.bytes ?? null, result.notes ?? result.releaseNotes ?? ""),
+  };
+  if (result.state === "failed") {
+    failedDialog(update, () => void beginDownload(update));
     return;
   }
 
-  const downloadUrl = result.downloadUrl;
-  const latestVersion = result.latestVersion;
-  const notes = result.releaseNotes ? `\n\n${result.releaseNotes}` : "";
-  const message = `v${result.currentVersion} → v${latestVersion}${notes}`;
-
-  Alert.alert("アプリの更新があります", message, [
-    { text: "後で", style: "cancel" },
+  Alert.alert("アプリの更新があります", update.description, [
+    {
+      text: "後で",
+      style: "cancel",
+      onPress: () => {
+        if (nativeAvailable) {
+          void ApkInstaller.dismissUpdate(version).catch(() => {});
+        }
+      },
+    },
     {
       text: "更新する",
-      onPress: async () => {
-        try {
-          await ApkInstaller.installApk(downloadUrl);
-          Alert.alert(
-            "ダウンロード開始",
-            "通知バーにダウンロードの進捗が表示されます。\n完了後、通知をタップしてインストールしてください。",
-          );
-        } catch (e) {
-          const errMsg = e instanceof Error ? e.message : JSON.stringify(e);
-          Alert.alert(
-            "ダウンロードに失敗",
-            `${errMsg}\n\nブラウザからダウンロードしますか？`,
-            [
-              { text: "キャンセル", style: "cancel" },
-              {
-                text: "ブラウザで開く",
-                onPress: () => Linking.openURL(downloadUrl),
-              },
-            ],
-          );
+      onPress: () => {
+        if (nativeAvailable) {
+          void beginDownload(update);
+        } else {
+          void Linking.openURL(url).catch(() => {});
         }
       },
     },

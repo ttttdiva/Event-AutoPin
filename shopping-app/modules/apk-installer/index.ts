@@ -1,1 +1,5 @@
-export { default } from "./src/ApkInstallerModule";
+export {
+  default,
+  type NativeMobileUpdate,
+  type UpdateDownloadState,
+} from "./src/ApkInstallerModule";
