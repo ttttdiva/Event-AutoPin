@@ -1,22 +1,70 @@
-//! タブ 6: 設定画面。desktop.config.json、LLM の role（プロバイダー・モデル・推論強度・予備）、
-//! Grok 検索の方式と疎通確認、`.env` の API キーと EventMonitor の場所、X Cookie の簡易確認、
-//! circle_master。保存は `config.yaml` / `.env` の現行と同じキーへ、他の項目を残して書く。
+//! タブ 6: 設定画面（旧 UI のセクション構成 + 優先度カラー + キーボードショートカット表 +
+//! ? ヘルプ整理 + 直接編集/即時保存）。`config.yaml` / `desktop.config.json` / `.env` の既存形式を保持する。
 
 use eap_core::llm_settings::{
     GROK_SEARCH_MODES, PROVIDERS, ROLES, Slot, Which, efforts_for, model_suggestions, role_label,
 };
+use eap_core::row_theme::{PRIORITY_OPTIONS, to_hex};
 use eap_pipeline::model_catalog::CatalogModel;
+use eap_store::config_store::save_desktop_config;
 use eap_store::env_file::EnvKeys;
 use gpui::{Context, Div, IntoElement, Window, div, prelude::*, px, rgb};
+use serde_json::Value;
 
 use crate::app::EventAutoPinApp;
 use crate::features::{CatalogState, UpdateState};
 use crate::settings_model::ProbeState;
 use crate::theme::{
-    ACCENT, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, DANGER, SUCCESS, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_primary, choice_chip, panel,
-    toggle_chip,
+    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE,
+    DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_primary,
+    choice_chip, panel, row_gradient, toggle_chip,
 };
+
+const HELP_DESKTOP_CFG: &str =
+    "desktop.config.json に保存される基本設定です。\n既存の未知キーを保持したまま更新します。";
+const HELP_OCR: &str = "マップ画像からスペース番号を自動検出する Unlimited OCR の設定です。\n「OCR環境を診断」は保存済みの設定で専用環境（venv・モデル・CUDA）を読み取り専用で確認し、結果をログへ出力します。";
+const HELP_FOAM: &str =
+    "Foam の Inbox フォルダを指定します。頒布物の「感想」ボタンからここへノートを作成します。";
+const HELP_PRIORITY_COLORS: &str = "サークルリスト行・マップピンで使う優先度カラー（4 段階）です。\nデスクトップとモバイルアプリで共通の配色契約を使用します。サークル編集時は 1〜4 キーで即座に優先度を変更できます。";
+const HELP_ENV_KEYS: &str = "プロジェクト直下の .env に API キーを保存します。\n他のキーやコメントを保持したまま安全に更新します。";
+const HELP_CATALOG: &str = ".env に設定済みの API キーで各プロバイダーのモデル一覧を 1 回だけ取得します（モデル推論は実行しません）。\n取得できた一覧は AI 設定の「取得済み」候補に表示されます。";
+const HELP_AI_ROLES: &str = "config.yaml の各用途（画像解析・投稿解析等）で使う LLM プロバイダー・モデル・推論強度を設定します。\n予備候補をオンにすると主候補失敗時にフォールバックします。";
+const HELP_GROK: &str = "config.yaml の use_grok_search / grok_search_mode を設定します。\nON/OFF や方式を切り替えると即時保存されます。「疎通確認」は送信せずに利用可否だけを確認します。";
+const HELP_CONFIG_YAML: &str = "フォームに無い config.yaml のキーを直接追記・更新します。\n既存の未知キーと順序を保持したまま安全にマージ保存します。";
+const HELP_EVENT_MONITOR: &str = ".env の EVENT_AUTOPIN_EVENT_MONITOR_PATH を設定します。\nEventMonitor チェックアウトの絶対パス（配下に venv の Python と src/event_post_candidates.py が必要）を指定してください。空にして保存すると連携を無効化します。";
+const HELP_COOKIE: &str = "プロジェクトの cookies/ フォルダに Netscape 形式の .txt（最大 2MB）を置くと実行時に自動検出します。\n実際のログインは行わず、ファイル名・Cookie 値は画面にもログにも出力しません。\n取得コマンドはブラウザの Console で実行して保存します（HttpOnly Cookie は取得対象外）。";
+const HELP_UPDATE: &str = "公開リポジトリの latest.json を 1 回だけ確認し、新しい版があればダウンロードして終了後に差し替えます。\n更新は配布版（EventAutoPin.exe）でのみ利用可能です。";
+
+fn help_btn(
+    id: &'static str,
+    help_text: &'static str,
+    cx: &mut Context<EventAutoPinApp>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px(20.0))
+        .h(px(20.0))
+        .rounded_full()
+        .bg(rgb(BG_ELEVATED))
+        .border_1()
+        .border_color(rgb(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(TEXT_SECONDARY))
+        .cursor_pointer()
+        .hover(|s| {
+            s.bg(rgb(BG_HOVER))
+                .border_color(rgb(BORDER_STRONG))
+                .text_color(rgb(TEXT_PRIMARY))
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_help_popover(help_text, cx);
+        }))
+        .child("?")
+}
 
 fn section_title(text: &'static str) -> Div {
     div()
@@ -24,6 +72,20 @@ fn section_title(text: &'static str) -> Div {
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(TEXT_PRIMARY))
         .child(text)
+}
+
+fn section_header_with_help(
+    title: &'static str,
+    help_id: &'static str,
+    help_text: &'static str,
+    cx: &mut Context<EventAutoPinApp>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(section_title(title))
+        .child(help_btn(help_id, help_text, cx))
 }
 
 fn caption(text: impl Into<gpui::SharedString>) -> Div {
@@ -45,11 +107,19 @@ pub fn render(
 ) -> impl IntoElement {
     let cm = app.state.circle_master_stats.clone();
     let configured_keys = app.state.env_keys.configured_names();
+    let global_search_enabled = app
+        .state
+        .desktop_config
+        .extra
+        .get("globalSearchEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ocr_mode_current = app.cfg_ocr_mode_input.read(cx).text().trim().to_string();
     let yaml_preview: String = app
         .state
         .config_yaml_raw
         .lines()
-        .take(36)
+        .take(28)
         .collect::<Vec<_>>()
         .join("\n");
     let role_cards: Vec<gpui::AnyElement> = (0..ROLES.len())
@@ -60,6 +130,9 @@ pub fn render(
     let monitor = event_monitor_panel(app, cx);
     let catalog = catalog_panel(app, cx);
     let updater = update_panel(app, cx);
+    let priority_colors = priority_colors_panel(cx);
+    let shortcuts = shortcuts_table_panel();
+    let root_path_display = app.state.root.path().display().to_string();
 
     div()
         .id("settings-tab-scroll")
@@ -71,37 +144,63 @@ pub fn render(
         .flex_col()
         .gap_4()
         .child(
-            // 1. desktop.config.json 設定
+            // 1. 基本設定・マップOCR・Foam・全体検索（desktop.config.json）
             panel()
                 .p_4()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child("デスクトップ動作設定（desktop.config.json）"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child(format!("データルート: {}", app.state.root.path().display())),
-                )
+                .child(section_header_with_help(
+                    "設定（desktop.config.json）",
+                    "help-desktop-cfg",
+                    HELP_DESKTOP_CFG,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_2()
                         .child(
                             div()
                                 .flex_1()
+                                .min_w(px(200.0))
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("Python 実行ファイル"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .child("Python 実行ファイル"),
+                                )
                                 .child(app.cfg_python_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(200.0))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .child("プロジェクトルート"),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .bg(rgb(BG_INPUT))
+                                        .border_1()
+                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(root_path_display),
+                                ),
                         )
                         .child(
                             div()
@@ -109,144 +208,243 @@ pub fn render(
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("タイムアウト (ms)"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .child("タイムアウト (ms)"),
+                                )
                                 .child(app.cfg_timeout_input.clone()),
+                        ),
+                )
+                .child(
+                    // マップOCR（Unlimited OCR）
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .bg(rgb(BG_ELEVATED))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .child("マップOCR（Unlimited OCR）"),
+                                        )
+                                        .child(help_btn("help-ocr", HELP_OCR, cx)),
+                                )
+                                .child(btn("btn-ocr-doctor", "OCR環境を診断").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        let job = this.state.enqueue_ocr_doctor();
+                                        this.after_enqueue("Unlimited OCR の診断", job, cx);
+                                    }),
+                                )),
                         )
                         .child(
                             div()
-                                .w(px(140.0))
                                 .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("Unlimited OCR モード"))
-                                .child(app.cfg_ocr_mode_input.clone()),
-                        )
+                                .flex_wrap()
+                                .gap_2()
+                                .items_end()
+                                .child(
+                                    div()
+                                        .w(px(180.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(TEXT_SECONDARY))
+                                                        .child("画像モード"),
+                                                )
+                                                .child(
+                                                    choice_chip(
+                                                        "ocr-mode-gundam",
+                                                        "gundam",
+                                                        ocr_mode_current == "gundam",
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.cfg_ocr_mode_input.update(
+                                                            cx,
+                                                            |i, cx| {
+                                                                i.set_text("gundam".to_string(), cx)
+                                                            },
+                                                        );
+                                                        save_desktop_from_inputs(this, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    choice_chip(
+                                                        "ocr-mode-base",
+                                                        "base",
+                                                        ocr_mode_current == "base",
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.cfg_ocr_mode_input.update(
+                                                            cx,
+                                                            |i, cx| {
+                                                                i.set_text("base".to_string(), cx)
+                                                            },
+                                                        );
+                                                        save_desktop_from_inputs(this, cx);
+                                                    })),
+                                                ),
+                                        )
+                                        .child(app.cfg_ocr_mode_input.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_SECONDARY))
+                                                .child("モデル名（Hub ID）"),
+                                        )
+                                        .child(app.cfg_ocr_model_input.clone()),
+                                ),
+                        ),
+                )
+                .child(
+                    // 感想フォルダ（Foam） + 全体検索トグル
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap_3()
                         .child(
                             div()
                                 .flex_1()
+                                .min_w(px(260.0))
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("Unlimited OCR モデル"))
-                                .child(app.cfg_ocr_model_input.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("感想フォルダ（Foam の Inbox。頒布物の「感想」ボタンがここへノートを作ります）"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_SECONDARY))
+                                                .child("感想フォルダ（Foam）"),
+                                        )
+                                        .child(help_btn("help-foam", HELP_FOAM, cx)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().flex_1().child(app.cfg_foam_input.clone()))
+                                        .child(btn("btn-save-foam", "保存").on_click(cx.listener(
+                                            |this, _, _, cx| {
+                                                let dir =
+                                                    this.cfg_foam_input.read(cx).text().to_string();
+                                                match this.state.save_foam_dir(&dir) {
+                                                    Ok(()) => this
+                                                        .state
+                                                        .set_info("感想フォルダを保存しました"),
+                                                    Err(e) => this.state.set_error(format!("{e}")),
+                                                }
+                                                cx.notify();
+                                            },
+                                        ))),
+                                ),
+                        )
                         .child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().flex_1().child(app.cfg_foam_input.clone()))
-                                .child(btn("btn-save-foam", "感想フォルダを保存").on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        let dir = this.cfg_foam_input.read(cx).text().to_string();
-                                        match this.state.save_foam_dir(&dir) {
-                                            Ok(()) => this
-                                                .state
-                                                .set_info("感想フォルダを保存しました（desktop.config.json）"),
-                                            Err(e) => this.state.set_error(format!("{e}")),
-                                        }
-                                        cx.notify();
-                                    },
-                                ))),
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .child("全体検索（横断検索）"),
+                                )
+                                .child(
+                                    toggle_chip(
+                                        "toggle-global-search",
+                                        "サークルリストに全体検索バーを表示",
+                                        global_search_enabled,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            let next = !global_search_enabled;
+                                            let mut cfg = this.state.desktop_config.clone();
+                                            cfg.extra.insert(
+                                                "globalSearchEnabled".to_string(),
+                                                Value::Bool(next),
+                                            );
+                                            match save_desktop_config(
+                                                &this.state.desktop_config_path,
+                                                &cfg,
+                                            ) {
+                                                Ok(()) => {
+                                                    this.state.desktop_config = cfg;
+                                                    this.state.set_info(if next {
+                                                        "全体検索バーを表示に設定しました"
+                                                    } else {
+                                                        "全体検索バーを非表示に設定しました"
+                                                    });
+                                                }
+                                                Err(e) => this.state.set_error(format!("{e}")),
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
                         ),
                 )
                 .child(
                     div()
                         .flex()
-                        .items_center()
+                        .flex_wrap()
                         .gap_2()
-                        .child(btn("btn-ocr-doctor", "Unlimited OCR の環境を診断").on_click(
+                        .child(btn_primary("btn-save-desktop-cfg", "設定保存").on_click(
                             cx.listener(|this, _, _, cx| {
-                                let job = this.state.enqueue_ocr_doctor();
-                                this.after_enqueue("Unlimited OCR の診断", job, cx);
+                                save_desktop_from_inputs(this, cx);
                             }),
                         ))
-                        .child(caption(
-                            "保存済みの設定で、専用環境（venv・モデル・CUDA）を読み取りだけで確認します。結果は「収集・解析キュー」のログに出ます",
-                        )),
-                )
-                .child(
-                    div().child(btn_primary("btn-save-desktop-cfg", "desktop.config.json を保存").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            let py = this.cfg_python_input.read(cx).text().to_string();
-                            let timeout = this.cfg_timeout_input.read(cx).text().to_string();
-                            let ocr_mode = this.cfg_ocr_mode_input.read(cx).text().to_string();
-                            let ocr_model = this.cfg_ocr_model_input.read(cx).text().to_string();
-                            match this
-                                .state
-                                .save_desktop_settings(&py, &timeout, &ocr_mode, &ocr_model)
-                            {
-                                Ok(()) => this
-                                    .state
-                                    .set_info("desktop.config.json を保存しました（未知キー保持）"),
-                                Err(e) => this.state.set_error(format!("{e}")),
-                            }
-                            cx.notify();
-                        }),
-                    )),
-                ),
-        )
-        .child(catalog)
-        .children(role_cards)
-        .child(grok)
-        .child(
-            // config.yaml の直接編集（上のフォームに無いキーの追記・更新用）と現在の内容
-            panel()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(section_title("config.yaml の直接編集（未知キー・順序を保持してマージ保存）"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().child(app.cfg_yaml_patch_input.clone()))
-                        .child(btn_primary("btn-merge-yaml", "config.yaml へマージ保存").on_click(
+                        .child(btn("btn-reload-desktop-cfg", "設定読み込み").on_click(
                             cx.listener(|this, _, _, cx| {
-                                let patch = this.cfg_yaml_patch_input.read(cx).text().to_string();
-                                if patch.trim().is_empty() {
-                                    this.state.set_error("更新する YAML キーを入力してください");
-                                    cx.notify();
-                                    return;
-                                }
-                                match this.state.save_config_yaml_patch(&patch) {
-                                    Ok(()) => {
-                                        this.cfg_yaml_patch_input.update(cx, |i, cx| i.clear(cx));
-                                        this.state.set_info(
-                                            "config.yaml へ安全にマージ保存しました（未知キー保持）",
-                                        );
-                                    }
-                                    Err(e) => this.state.set_error(format!("YAML 保存エラー: {e}")),
-                                }
+                                this.state.reload_settings();
+                                this.sync_settings_inputs(cx);
+                                this.state.set_info("設定を再読み込みしました");
                                 cx.notify();
                             }),
                         )),
-                )
-                .when(!yaml_preview.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .p_2()
-                            .rounded_sm()
-                            .bg(rgb(BG_SURFACE))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(yaml_preview),
-                    )
-                }),
+                ),
         )
+        .child(priority_colors)
         .child(
-            // 3. .env API キー管理（マスク表示・未知キー保持）
+            // 3. API キー（.env / 未知キー・コメント保持）
             panel()
                 .p_4()
                 .flex()
@@ -255,15 +453,16 @@ pub fn render(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child("API キー管理（.env / 未知キー・コメント保持）"),
-                        )
+                        .gap_2()
+                        .child(section_header_with_help(
+                            "API キー（.env）",
+                            "help-env-keys",
+                            HELP_ENV_KEYS,
+                            cx,
+                        ))
                         .child(badge(
                             if configured_keys.is_empty() {
                                 "設定済みキーなし".to_string()
@@ -285,46 +484,72 @@ pub fn render(
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .gap_2()
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w(px(220.0))
                                         .flex()
                                         .flex_col()
                                         .gap_1()
-                                        .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("OPENAI_API_KEY"))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_SECONDARY))
+                                                .child("OpenAI API Key"),
+                                        )
                                         .child(app.env_openai_input.clone()),
                                 )
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w(px(220.0))
                                         .flex()
                                         .flex_col()
                                         .gap_1()
-                                        .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("GEMINI_API_KEY"))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_SECONDARY))
+                                                .child("Gemini API Key"),
+                                        )
                                         .child(app.env_gemini_input.clone()),
                                 ),
                         )
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .gap_2()
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w(px(220.0))
                                         .flex()
                                         .flex_col()
                                         .gap_1()
-                                        .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("ANTHROPIC_API_KEY"))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_SECONDARY))
+                                                .child("Anthropic API Key"),
+                                        )
                                         .child(app.env_anthropic_input.clone()),
                                 )
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w(px(220.0))
                                         .flex()
                                         .flex_col()
                                         .gap_1()
-                                        .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child("XAI_API_KEY"))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_SECONDARY))
+                                                .child("xAI (Grok) API Key"),
+                                        )
                                         .child(app.env_xai_input.clone()),
                                 ),
                         ),
@@ -333,44 +558,44 @@ pub fn render(
                     div()
                         .flex()
                         .gap_2()
-                        .child(btn_primary("btn-save-env", ".env を保存").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let keys = EnvKeys {
-                                    openai_api_key: this
-                                        .env_openai_input
-                                        .read(cx)
-                                        .text()
-                                        .trim()
-                                        .to_string(),
-                                    gemini_api_key: this
-                                        .env_gemini_input
-                                        .read(cx)
-                                        .text()
-                                        .trim()
-                                        .to_string(),
-                                    anthropic_api_key: this
-                                        .env_anthropic_input
-                                        .read(cx)
-                                        .text()
-                                        .trim()
-                                        .to_string(),
-                                    xai_api_key: this
-                                        .env_xai_input
-                                        .read(cx)
-                                        .text()
-                                        .trim()
-                                        .to_string(),
-                                };
-                                match this.state.save_env_api_keys(keys) {
-                                    Ok(true) => this
-                                        .state
-                                        .set_info(".env を安全に更新しました（他キー・コメント保持）"),
-                                    Ok(false) => this.state.set_info(".env に変更はありません"),
-                                    Err(e) => this.state.set_error(format!("{e}")),
-                                }
-                                cx.notify();
-                            },
-                        )))
+                        .child(
+                            btn_primary("btn-save-env", ".env を保存").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let keys = EnvKeys {
+                                        openai_api_key: this
+                                            .env_openai_input
+                                            .read(cx)
+                                            .text()
+                                            .trim()
+                                            .to_string(),
+                                        gemini_api_key: this
+                                            .env_gemini_input
+                                            .read(cx)
+                                            .text()
+                                            .trim()
+                                            .to_string(),
+                                        anthropic_api_key: this
+                                            .env_anthropic_input
+                                            .read(cx)
+                                            .text()
+                                            .trim()
+                                            .to_string(),
+                                        xai_api_key: this
+                                            .env_xai_input
+                                            .read(cx)
+                                            .text()
+                                            .trim()
+                                            .to_string(),
+                                    };
+                                    match this.state.save_env_api_keys(keys) {
+                                        Ok(true) => this.state.set_info(".env を更新しました"),
+                                        Ok(false) => this.state.set_info(".env に変更はありません"),
+                                        Err(e) => this.state.set_error(format!("{e}")),
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
                         .child(btn("btn-reload-settings", "再読込").on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.state.reload_settings();
@@ -381,43 +606,317 @@ pub fn render(
                         ))),
                 ),
         )
+        .child(shortcuts)
+        .child(updater)
+        .child(catalog)
+        .children(role_cards)
+        .child(grok)
         .child(monitor)
         .child(cookie)
-        .child(updater)
         .child(
-            // 4. circle_master.json / default_cuts 統計
+            // config.yaml 直接編集（未知キー・順序保持）
             panel()
                 .p_4()
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
+                .gap_3()
+                .child(section_header_with_help(
+                    "config.yaml 直接編集",
+                    "help-config-yaml",
+                    HELP_CONFIG_YAML,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child("サークルマスター（circle_master.json / default_cuts）"),
+                                .flex_1()
+                                .min_w(px(240.0))
+                                .child(app.cfg_yaml_patch_input.clone()),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(format!(
-                                    "状態: {} | 登録サークル: {} 件 | 標準カット紐付: {} 件 | default_cuts ファイル: {} 件",
-                                    if cm.existed { "存在" } else { "未作成" },
-                                    cm.total_circles,
-                                    cm.default_cuts_registered,
-                                    cm.default_cut_files
-                                )),
+                            btn_primary("btn-merge-yaml", "マージ保存").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let patch =
+                                        this.cfg_yaml_patch_input.read(cx).text().to_string();
+                                    if patch.trim().is_empty() {
+                                        this.state
+                                            .set_error("更新する YAML キーを入力してください");
+                                        cx.notify();
+                                        return;
+                                    }
+                                    match this.state.save_config_yaml_patch(&patch) {
+                                        Ok(()) => {
+                                            this.cfg_yaml_patch_input
+                                                .update(cx, |i, cx| i.clear(cx));
+                                            this.state.set_info("config.yaml へマージ保存しました");
+                                        }
+                                        Err(e) => {
+                                            this.state.set_error(format!("YAML 保存エラー: {e}"))
+                                        }
+                                    }
+                                    cx.notify();
+                                },
+                            )),
                         ),
+                )
+                .when(!yaml_preview.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .p_2()
+                            .rounded_sm()
+                            .bg(rgb(BG_SURFACE))
+                            .border_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(yaml_preview),
+                    )
+                }),
+        )
+        .child(
+            // circle_master.json / default_cuts 統計
+            panel()
+                .p_3()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("サークルマスター（circle_master.json / default_cuts）"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(format!(
+                            "{} | 登録サークル {} 件 | 標準カット {} 件 | default_cuts {} 件",
+                            if cm.existed { "読込済" } else { "未作成" },
+                            cm.total_circles,
+                            cm.default_cuts_registered,
+                            cm.default_cut_files
+                        )),
                 ),
         )
         .into_any_element()
+}
+
+fn save_desktop_from_inputs(this: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) {
+    let py = this.cfg_python_input.read(cx).text().to_string();
+    let timeout = this.cfg_timeout_input.read(cx).text().to_string();
+    let ocr_mode = this.cfg_ocr_mode_input.read(cx).text().to_string();
+    let ocr_model = this.cfg_ocr_model_input.read(cx).text().to_string();
+    match this
+        .state
+        .save_desktop_settings(&py, &timeout, &ocr_mode, &ocr_model)
+    {
+        Ok(()) => this.state.set_info("desktop.config.json を保存しました"),
+        Err(e) => this.state.set_error(format!("{e}")),
+    }
+    cx.notify();
+}
+
+/// 旧 UI の「優先度カラー」セクション（4 段階の配色・ショートカットキー・行プレビュー）。
+fn priority_colors_panel(cx: &mut Context<EventAutoPinApp>) -> Div {
+    panel()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_header_with_help(
+            "優先度カラー",
+            "help-priority-colors",
+            HELP_PRIORITY_COLORS,
+            cx,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(PRIORITY_OPTIONS.iter().enumerate().map(|(i, opt)| {
+                    let hex = to_hex(opt.color);
+                    let row_start = eap_core::row_theme::mix(opt.color, 0.24, BG_SURFACE);
+                    let row_end = eap_core::row_theme::mix(opt.color, 0.08, BG_SURFACE);
+                    div()
+                        .min_w(px(150.0))
+                        .flex_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .bg(row_gradient(row_start, row_end))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .child(div().w(px(5.0)).h_full().bg(rgb(opt.color)))
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .flex_1()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(12.0))
+                                                .h(px(12.0))
+                                                .rounded_sm()
+                                                .bg(rgb(opt.color)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .child(opt.label),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .px_1()
+                                                .rounded_sm()
+                                                .bg(rgb(BG_ELEVATED))
+                                                .border_1()
+                                                .border_color(rgb(BORDER_STRONG))
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .child(format!("{}", i + 1)),
+                                        )
+                                        .child(
+                                            div().text_xs().text_color(rgb(TEXT_MUTED)).child(hex),
+                                        ),
+                                ),
+                        )
+                })),
+        )
+}
+
+/// 旧 UI の「キーボードショートカット」一覧表（Wave 1 実装済みショートカットを網羅）。
+fn shortcuts_table_panel() -> Div {
+    const ROWS: [(&str, &str); 19] = [
+        ("Alt + 1", "クロール実行タブ"),
+        ("Alt + 2", "サークルリスト編集タブ"),
+        ("Alt + 3", "マップ編集タブ"),
+        ("Alt + 4", "過去出展検索タブ"),
+        ("Alt + 5", "モバイル連携タブ"),
+        ("Alt + 6", "設定タブ"),
+        ("Ctrl + Tab", "次のタブへ移動"),
+        ("Ctrl + Shift + Tab", "前のタブへ移動"),
+        ("Tab / Shift + Tab", "フォーカス移動（次 / 前）"),
+        ("Ctrl + Enter", "巡回・解析を実行開始"),
+        ("↑ / ↓", "サークル行を上下移動"),
+        ("← / →", "マップ切替 / 画像ビューア前後移動"),
+        ("Enter", "サークル詳細（頒布物）を展開・折りたたみ"),
+        ("1 〜 4", "優先度ドロップダウン表示中に優先度を即決"),
+        ("F2", "選択中イベントをインライン編集"),
+        ("Delete", "選択中イベントの削除確認"),
+        ("Ctrl + S", "現在のイベントを手動保存"),
+        ("F5", "データ・設定を再読み込み"),
+        (
+            "Escape",
+            "ポップオーバー / メニュー / フォーム / ビューアを閉じる",
+        ),
+    ];
+
+    panel()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(section_title("キーボードショートカット"))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(640.0))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    // テーブルヘッダ
+                    div()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(BG_ELEVATED))
+                        .border_b_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(180.0))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child("キー"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child("操作"),
+                        ),
+                )
+                .children(ROWS.iter().enumerate().map(|(idx, (keys, desc))| {
+                    div()
+                        .px_3()
+                        .py(px(5.0))
+                        .bg(rgb(if idx % 2 == 0 { BG_SURFACE } else { BG_BASE }))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div().w(px(180.0)).flex().child(
+                                div()
+                                    .px_2()
+                                    .py(px(1.0))
+                                    .rounded_sm()
+                                    .bg(rgb(BG_ELEVATED))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_STRONG))
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(*keys),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child(*desc),
+                        )
+                })),
+        )
 }
 
 /// 主候補または予備候補 1 つの編集欄（プロバイダー・モデル・推論強度）。
@@ -608,19 +1107,26 @@ fn role_card(app: &EventAutoPinApp, index: usize, cx: &mut Context<EventAutoPinA
                 .justify_between()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child(format!("AI設定: {}", role_label(role))),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(format!("AI設定: {}", role_label(role))),
+                        )
+                        .when(index == 0, |d| {
+                            d.child(help_btn("help-ai-roles", HELP_AI_ROLES, cx))
+                        }),
                 )
                 .child(
                     div()
                         .flex()
                         .gap_2()
-                        .when(unconfigured, |d| {
-                            d.child(badge("未設定（既定値を入れて選べます）", rgb(WARNING)))
-                        })
-                        .when(dirty, |d| d.child(badge("未保存の変更あり", rgb(WARNING)))),
+                        .when(unconfigured, |d| d.child(badge("未設定", rgb(WARNING))))
+                        .when(dirty, |d| d.child(badge("未保存", rgb(WARNING)))),
                 ),
         )
         .when(unconfigured, |el| {
@@ -743,14 +1249,11 @@ fn role_card(app: &EventAutoPinApp, index: usize, cx: &mut Context<EventAutoPinA
 fn catalog_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
     let running = matches!(app.state.extras.catalog, CatalogState::Running);
     let status: gpui::AnyElement = match &app.state.extras.catalog {
-        CatalogState::Idle => caption(
-            "未取得です。「モデル一覧を更新」を押すと、.env に設定済みの API キーで各社の一覧を 1 回だけ取得します（モデルは呼び出しません）。",
-        )
-        .into_any_element(),
+        CatalogState::Idle => caption("未取得").into_any_element(),
         CatalogState::Running => div()
             .text_xs()
             .text_color(rgb(ACCENT))
-            .child("取得しています...")
+            .child("取得中…")
             .into_any_element(),
         CatalogState::Done(catalog) => div()
             .text_xs()
@@ -760,7 +1263,7 @@ fn catalog_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Di
         CatalogState::Failed(reason) => div()
             .text_xs()
             .text_color(rgb(DANGER))
-            .child(format!("取得できませんでした: {reason}"))
+            .child(format!("取得失敗: {reason}"))
             .into_any_element(),
     };
     panel()
@@ -768,22 +1271,25 @@ fn catalog_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Di
         .flex()
         .flex_col()
         .gap_2()
-        .child(section_title("モデル一覧（プロバイダー API から取得）"))
+        .child(section_header_with_help(
+            "モデル一覧（API 取得）",
+            "help-catalog",
+            HELP_CATALOG,
+            cx,
+        ))
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap_2()
+                .gap_3()
                 .child(
                     btn_primary("btn-fetch-catalog", "モデル一覧を更新")
                         .when(running, |b| b.opacity(0.5))
                         .on_click(cx.listener(|this, _, _, cx| this.run_catalog_fetch(cx))),
                 )
-                .child(caption(
-                    "取得できた一覧は、下の AI 設定の「取得済み」候補に出ます。取得できなかった provider は手入力できます。",
-                )),
+                .child(status),
         )
-        .child(status)
 }
 
 /// 自己更新。公開リポジトリの `latest.json` を確認し、新しい版を取得して、終了後に差し替える。
@@ -793,151 +1299,178 @@ fn update_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div
         app.state.extras.update,
         UpdateState::Checking | UpdateState::Downloading(_)
     );
-    let mut actions = div().flex().items_center().gap_2().child(
-        btn("btn-update-check", "更新を確認")
-            .when(busy, |b| b.opacity(0.5))
-            .on_click(cx.listener(|this, _, _, cx| this.run_update_check(cx))),
-    );
-    let status: gpui::AnyElement = match &app.state.extras.update {
-        UpdateState::Idle => caption(format!(
-            "現在の版: {version}。「更新を確認」で公開リポジトリの latest.json を 1 回だけ取得します。"
-        ))
-        .into_any_element(),
-        UpdateState::Checking => div()
-            .text_xs()
-            .text_color(rgb(ACCENT))
-            .child("確認しています...")
-            .into_any_element(),
-        UpdateState::Checked(info) if info.available => {
-            actions = actions.child(btn_primary("btn-update-download", "ダウンロード").on_click(
-                cx.listener(|this, _, _, cx| this.run_update_download(cx)),
-            ));
+    let mut actions = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .child(
             div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(badge(
-                    format!("新しい版 {} があります（現在 {}）", info.latest, info.current),
-                    rgb(WARNING),
-                ))
-                .child(caption(info.notes.clone()))
-                .into_any_element()
+                .text_sm()
+                .text_color(rgb(TEXT_SECONDARY))
+                .child(format!("バージョン: v{version}")),
+        )
+        .child(
+            btn("btn-update-check", "更新を確認")
+                .when(busy, |b| b.opacity(0.5))
+                .on_click(cx.listener(|this, _, _, cx| this.run_update_check(cx))),
+        );
+    let status: Option<gpui::AnyElement> = match &app.state.extras.update {
+        UpdateState::Idle => None,
+        UpdateState::Checking => Some(
+            div()
+                .text_xs()
+                .text_color(rgb(ACCENT))
+                .child("確認中…")
+                .into_any_element(),
+        ),
+        UpdateState::Checked(info) if info.available => {
+            actions = actions.child(
+                btn_primary("btn-update-download", "ダウンロード")
+                    .on_click(cx.listener(|this, _, _, cx| this.run_update_download(cx))),
+            );
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(badge(
+                        format!("新しい版 {} あり（現在 {}）", info.latest, info.current),
+                        rgb(WARNING),
+                    ))
+                    .child(caption(info.notes.clone()))
+                    .into_any_element(),
+            )
         }
-        UpdateState::Checked(info) => div()
-            .text_xs()
-            .text_color(rgb(SUCCESS))
-            .child(format!("最新です（現在 {}、公開されている版 {}）", info.current, info.latest))
-            .into_any_element(),
-        UpdateState::Downloading(info) => div()
-            .text_xs()
-            .text_color(rgb(ACCENT))
-            .child(format!("{} をダウンロードしています...", info.latest))
-            .into_any_element(),
-        UpdateState::Ready(info) => {
-            actions = actions.child(btn_primary("btn-update-apply", "適用して再起動").on_click(
-                cx.listener(|this, _, _, cx| this.apply_update_and_quit(cx)),
-            ));
+        UpdateState::Checked(info) => Some(
             div()
                 .text_xs()
                 .text_color(rgb(SUCCESS))
                 .child(format!(
-                    "{} をダウンロードしました。「適用して再起動」でアプリを終了し、差し替えて起動し直します（未保存の変更が無いこと）。",
-                    info.latest
+                    "最新です（現在 {} / 公開 {}）",
+                    info.current, info.latest
                 ))
-                .into_any_element()
+                .into_any_element(),
+        ),
+        UpdateState::Downloading(info) => Some(
+            div()
+                .text_xs()
+                .text_color(rgb(ACCENT))
+                .child(format!("{} をダウンロード中…", info.latest))
+                .into_any_element(),
+        ),
+        UpdateState::Ready(info) => {
+            actions = actions.child(
+                btn_primary("btn-update-apply", "適用して再起動")
+                    .on_click(cx.listener(|this, _, _, cx| this.apply_update_and_quit(cx))),
+            );
+            Some(
+                div()
+                    .text_xs()
+                    .text_color(rgb(SUCCESS))
+                    .child(format!(
+                        "{} の準備完了（「適用して再起動」で更新）",
+                        info.latest
+                    ))
+                    .into_any_element(),
+            )
         }
-        UpdateState::Failed(reason) => div()
-            .text_xs()
-            .text_color(rgb(DANGER))
-            .child(format!("更新に失敗しました: {reason}"))
-            .into_any_element(),
+        UpdateState::Failed(reason) => Some(
+            div()
+                .text_xs()
+                .text_color(rgb(DANGER))
+                .child(format!("更新失敗: {reason}"))
+                .into_any_element(),
+        ),
     };
     panel()
         .p_4()
         .flex()
         .flex_col()
         .gap_2()
-        .child(section_title("アプリの更新"))
-        .child(actions)
-        .child(status)
-        .child(caption(
-            "更新は配布版（EventAutoPin.exe）でだけ使えます。取得先は公開リポジトリのリリースに限り、取得したファイルは実行ファイルの形式を確かめてから適用します。",
+        .child(section_header_with_help(
+            "アプリ情報",
+            "help-update",
+            HELP_UPDATE,
+            cx,
         ))
+        .child(actions)
+        .when_some(status, |el, s| el.child(s))
 }
 
-/// Grok 検索の方式と、送信しない利用可否の確認。
+/// Grok 検索の方式と、送信しない利用可否の確認（トグル・方式切替で即時保存）。
 fn grok_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
     let settings = &app.state.settings;
     let enabled = settings.grok_enabled;
     let mode = settings.grok_mode.clone();
     let running = app.state.grok_probe.is_running();
 
-    let result: gpui::AnyElement = match &settings.probe {
-        ProbeState::Idle => {
-            caption("未確認（「疎通確認」を押すと、送信せずに利用可否だけを1回確認します）")
-                .into_any_element()
-        }
-        ProbeState::Running { mode } => div()
-            .text_xs()
-            .text_color(rgb(ACCENT))
-            .child(format!(
-                "Grok検索（{}）の利用可否を確認中…",
-                mode.to_uppercase()
-            ))
-            .into_any_element(),
-        ProbeState::Failed { reason, .. } => div()
-            .text_xs()
-            .text_color(rgb(DANGER))
-            .child(format!("Grok検索の確認に失敗しました: {reason}"))
-            .into_any_element(),
-        ProbeState::Done { probe, .. } => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .children(probe.modes.iter().map(|entry| {
-                let selected = entry.mode == mode;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(badge(
-                        if entry.available {
-                            "利用可能"
-                        } else {
-                            "利用不可"
-                        },
-                        if entry.available {
-                            rgb(SUCCESS)
-                        } else {
-                            rgb(WARNING)
-                        },
-                    ))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(if selected {
-                                gpui::FontWeight::BOLD
+    let result: Option<gpui::AnyElement> = match &settings.probe {
+        ProbeState::Idle => None,
+        ProbeState::Running { mode } => Some(
+            div()
+                .text_xs()
+                .text_color(rgb(ACCENT))
+                .child(format!("Grok検索（{}）を確認中…", mode.to_uppercase()))
+                .into_any_element(),
+        ),
+        ProbeState::Failed { reason, .. } => Some(
+            div()
+                .text_xs()
+                .text_color(rgb(DANGER))
+                .child(format!("確認失敗: {reason}"))
+                .into_any_element(),
+        ),
+        ProbeState::Done { probe, .. } => Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(probe.modes.iter().map(|entry| {
+                    let selected = entry.mode == mode;
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(badge(
+                            if entry.available {
+                                "利用可能"
                             } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(rgb(if selected {
-                                TEXT_PRIMARY
+                                "利用不可"
+                            },
+                            if entry.available {
+                                rgb(SUCCESS)
                             } else {
-                                TEXT_SECONDARY
-                            }))
-                            .child(format!(
-                                "{}{}{}",
-                                entry.mode.to_uppercase(),
-                                if selected { "（選択中）" } else { "" },
-                                entry
-                                    .reason
-                                    .as_deref()
-                                    .map(|reason| format!(": {reason}"))
-                                    .unwrap_or_default()
-                            )),
-                    )
-            }))
-            .into_any_element(),
+                                rgb(WARNING)
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(if selected {
+                                    gpui::FontWeight::BOLD
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if selected {
+                                    TEXT_PRIMARY
+                                } else {
+                                    TEXT_SECONDARY
+                                }))
+                                .child(format!(
+                                    "{}{}{}",
+                                    entry.mode.to_uppercase(),
+                                    if selected { "（選択中）" } else { "" },
+                                    entry
+                                        .reason
+                                        .as_deref()
+                                        .map(|reason| format!(": {reason}"))
+                                        .unwrap_or_default()
+                                )),
+                        )
+                }))
+                .into_any_element(),
+        ),
     };
 
     panel()
@@ -945,72 +1478,61 @@ fn grok_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
         .flex()
         .flex_col()
         .gap_3()
-        .child(section_title(
-            "Grok 検索（config.yaml の use_grok_search / grok_search_mode）",
+        .child(section_header_with_help(
+            "Grok 検索（config.yaml）",
+            "help-grok",
+            HELP_GROK,
+            cx,
         ))
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_1()
-                .child(
-                    toggle_chip("grok-enabled", "Grok検索を使う", enabled).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.state.settings.grok_enabled = !this.state.settings.grok_enabled;
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(div().w(px(12.0)))
-                .children(GROK_SEARCH_MODES.iter().enumerate().map(|(i, name)| {
-                    let name = *name;
-                    choice_chip(("grok-mode", i), name.to_uppercase(), mode == name).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.state.settings.grok_mode = name.to_string();
-                            cx.notify();
-                        }),
-                    )
-                })),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
                 .gap_2()
                 .child(
-                    btn_primary("btn-save-grok", "Grok設定を保存").on_click(cx.listener(
+                    toggle_chip("grok-enabled", "Grok検索", enabled).on_click(cx.listener(
                         |this, _, _, cx| {
-                            let (enabled, mode) = (
-                                this.state.settings.grok_enabled,
-                                this.state.settings.grok_mode.clone(),
-                            );
-                            match this.state.save_grok_search(enabled, &mode) {
-                                Ok(()) => this.state.set_info(
-                                    "Grok検索の設定を保存しました（config.yaml の他の項目は保持）",
-                                ),
+                            let next = !this.state.settings.grok_enabled;
+                            let mode = this.state.settings.grok_mode.clone();
+                            this.state.settings.grok_enabled = next;
+                            match this.state.save_grok_search(next, &mode) {
+                                Ok(()) => this.state.set_info("Grok検索設定を保存しました"),
                                 Err(e) => this.state.set_error(format!("{e}")),
                             }
                             cx.notify();
                         },
                     )),
                 )
+                .children(GROK_SEARCH_MODES.iter().enumerate().map(|(i, name)| {
+                    let name = *name;
+                    choice_chip(("grok-mode", i), name.to_uppercase(), mode == name).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.state.settings.grok_mode = name.to_string();
+                            let enabled = this.state.settings.grok_enabled;
+                            match this.state.save_grok_search(enabled, name) {
+                                Ok(()) => this.state.set_info("Grok検索方式を保存しました"),
+                                Err(e) => this.state.set_error(format!("{e}")),
+                            }
+                            cx.notify();
+                        }),
+                    )
+                }))
                 .child(
                     btn(
                         "btn-probe-grok",
                         if running {
                             "確認中…"
                         } else {
-                            "疎通確認（送信しません）"
+                            "疎通確認"
                         },
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        // 押すたびに 1 回だけ確認する。実行中の連打は無視する。
                         this.run_grok_probe(cx);
                     })),
                 ),
         )
-        .child(result)
+        .when_some(result, |el, r| el.child(r))
 }
 
 /// X Cookie の簡易確認（`cookies/` フォルダの集計だけ。名前・中身は出さない）。
@@ -1028,11 +1550,18 @@ fn cookie_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .child(section_title("X Cookie（cookies/ フォルダ）"))
+                .gap_2()
+                .child(section_header_with_help(
+                    "X Cookie（cookies/ フォルダ）",
+                    "help-cookie",
+                    HELP_COOKIE,
+                    cx,
+                ))
                 .child(badge(
-                    format!("正常 / 検出: {headline}"),
+                    format!("状態: {headline}"),
                     if failed {
                         rgb(DANGER)
                     } else if ready {
@@ -1042,9 +1571,6 @@ fn cookie_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div
                     },
                 )),
         )
-        .child(caption(
-            "プロジェクトの cookies/ フォルダに Netscape 形式の .txt（最大2MB）を置くと、実行時に自動検出します。実際のログインは行わず、ファイル名・Cookie の値は画面にもログにも出しません。",
-        ))
         .when(!detail.is_empty(), |el| {
             el.child(
                 div()
@@ -1059,27 +1585,29 @@ fn cookie_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(btn("btn-cookie-refresh", "Cookieフォルダを再確認").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.state.refresh_cookie_status();
-                        cx.notify();
-                    }),
-                ))
                 .child(
-                    btn("btn-cookie-copy-command", "取得コマンドをコピー（コマンド文字列のみ）")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                eap_store::cookie::CONSOLE_COMMAND.to_string(),
-                            ));
-                            this.state
-                                .set_info("Cookie取得コマンドをコピーしました（コマンド文字列のみ）");
+                    btn("btn-cookie-refresh", "Cookieフォルダを再確認").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.state.refresh_cookie_status();
                             cx.notify();
-                        })),
+                        },
+                    )),
+                )
+                .child(
+                    btn(
+                        "btn-cookie-copy-command",
+                        "取得コマンドをコピー（コマンド文字列のみ）",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            eap_store::cookie::CONSOLE_COMMAND.to_string(),
+                        ));
+                        this.state
+                            .set_info("Cookie取得コマンドをコピーしました（コマンド文字列のみ）");
+                        cx.notify();
+                    })),
                 ),
         )
-        .child(caption(
-            "ブラウザのConsoleで実行すると、そのページのCookie（HttpOnlyを除く）をNetscape形式の cookies.txt として保存します。HttpOnly Cookieは取得できないため、完全な認証Cookieの取得は保証されません。",
-        ))
 }
 
 /// EventMonitor（48）の場所。`.env` の EVENT_AUTOPIN_EVENT_MONITOR_PATH を読み書きする。
@@ -1103,29 +1631,46 @@ fn event_monitor_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .child(section_title("EventMonitor 連携（.env の EVENT_AUTOPIN_EVENT_MONITOR_PATH）"))
+                .gap_2()
+                .child(section_header_with_help(
+                    "EventMonitor 連携（.env）",
+                    "help-event-monitor",
+                    HELP_EVENT_MONITOR,
+                    cx,
+                ))
                 .child(badge(saved.label(), color(&saved))),
         )
-        .child(caption(
-            "EventMonitor のチェックアウトの絶対パス。配下に venv の Python と src/event_post_candidates.py が必要です。空にして保存すると連携を無効にし、通常の探索だけを使います。保存は .env のこのキーだけを更新します。",
-        ))
         .child(app.event_monitor_input.clone())
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(btn_primary("btn-save-event-monitor", "EventMonitor の場所を保存").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.save_event_monitor_from_input(cx);
-                    }),
-                ))
+                .child(
+                    btn_primary("btn-save-event-monitor", "保存").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.save_event_monitor_from_input(cx);
+                        },
+                    )),
+                )
                 .when(dirty, |d| {
-                    d.child(div().flex().items_center().gap_2().child(badge("未保存の変更あり", rgb(WARNING))).child(
-                        div().text_xs().text_color(color(&live)).child(format!("入力中: {}", live.label())),
-                    ))
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(badge("未保存", rgb(WARNING)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(color(&live))
+                                    .child(format!("入力中: {}", live.label())),
+                            ),
+                    )
                 }),
         )
 }

@@ -53,34 +53,143 @@ use crate::settings_model::{ProbeSlot, ProbeState, SettingsModel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
+    Queue,
     Circles,
     Map,
     History,
-    Queue,
     Mobile,
     Settings,
 }
 
 impl ActiveTab {
     pub const ALL: [Self; 6] = [
+        Self::Queue,
         Self::Circles,
         Self::Map,
         Self::History,
-        Self::Queue,
         Self::Mobile,
         Self::Settings,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Circles => "サークル・購入",
-            Self::Map => "マップ・ピン",
+            Self::Queue => "クロール実行",
+            Self::Circles => "サークルリスト編集",
+            Self::Map => "マップ編集",
             Self::History => "過去出展検索",
-            Self::Queue => "収集・解析キュー",
-            Self::Mobile => "モバイル同期",
+            Self::Mobile => "モバイル連携",
             Self::Settings => "設定",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EventSortOrder {
+    CreatedDesc,
+    #[default]
+    DateDesc,
+    DateAsc,
+    NameAsc,
+}
+
+impl EventSortOrder {
+    pub const ALL: [Self; 4] = [
+        Self::CreatedDesc,
+        Self::DateDesc,
+        Self::DateAsc,
+        Self::NameAsc,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CreatedDesc => "作成日新",
+            Self::DateDesc => "開催日新",
+            Self::DateAsc => "開催日古",
+            Self::NameAsc => "名前順",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::CreatedDesc => Self::DateDesc,
+            Self::DateDesc => Self::DateAsc,
+            Self::DateAsc => Self::NameAsc,
+            Self::NameAsc => Self::CreatedDesc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CatalogFilter {
+    #[default]
+    All,
+    HasCut,
+    NoCut,
+    NeedsRecheck,
+}
+
+impl CatalogFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::HasCut, Self::NoCut, Self::NeedsRecheck];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "カタログ: すべて",
+            Self::HasCut => "カットあり",
+            Self::NoCut => "カットなし",
+            Self::NeedsRecheck => "要再確認",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextMenuAction {
+    EventEdit(usize),
+    EventToggleCompleted(usize),
+    EventRequestDelete(usize),
+    CircleInsertAfter(usize),
+    CircleMarkNeedsRecheck(usize),
+    CircleToggleAbsent(usize),
+    CircleToggleFavorite(usize),
+    CircleRequestDelete(usize),
+    CircleOpenPriority(usize),
+    CircleExpandItems(usize),
+    MapPlacePinFor(usize),
+    MapClearPinFor(usize),
+    MapAddCalibrationFromPin(usize),
+    MapJumpToCircle(usize),
+    MapRemoveCalibration(usize),
+    Custom(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ContextMenuItem {
+    pub label: String,
+    pub action: ContextMenuAction,
+    pub danger: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContextMenuState {
+    pub x: f32,
+    pub y: f32,
+    pub title: Option<String>,
+    pub items: Vec<ContextMenuItem>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PriorityDropdownState {
+    pub circle_index: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MapPinDragState {
+    pub circle_index: usize,
+    pub start_x: f64,
+    pub start_y: f64,
+    pub current_x: f64,
+    pub current_y: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +230,26 @@ impl CircleFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapCircleFilter {
+    #[default]
+    Unplaced,
+    Placed,
+    All,
+}
+
+impl MapCircleFilter {
+    pub const ALL: [Self; 3] = [Self::Unplaced, Self::Placed, Self::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unplaced => "未配置",
+            Self::Placed => "配置済",
+            Self::All => "全て",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapMode {
     PlacePin,
@@ -144,11 +273,14 @@ pub struct EventListItem {
     pub name: String,
     pub date: String,
     pub venue: String,
+    pub created_at: String,
     pub circles_count: usize,
     pub pins_count: usize,
     pub bought_count: usize,
+    pub couldnt_buy_count: usize,
     pub not_yet_count: usize,
     pub completed: bool,
+    pub from_mobile: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -265,6 +397,7 @@ pub struct AppState {
     pub desktop_config: DesktopConfig,
     pub(crate) desktop_config_path: PathBuf,
     pub events: Vec<EventListItem>,
+    pub event_sort: EventSortOrder,
     /// イベント（フォルダ名）ごとの「買えた」頒布物の索引。他のイベントで買った記録の表示に使う。
     /// 読み込み時に作る派生値で、いつでも作り直せる。
     purchase_index: HashMap<String, HashSet<String>>,
@@ -275,7 +408,16 @@ pub struct AppState {
 
     // サークル・フィルタ
     pub circle_filter: CircleFilter,
+    pub genre_filter: Option<String>,
+    pub priority_filters: [bool; 4],
+    pub check_filters: [bool; 4],
+    pub catalog_filter: CatalogFilter,
+    pub favorite_sort: bool,
+    pub thumb_scale: u8,
     pub selected_circle_index: Option<usize>,
+    pub expanded_circle_index: Option<usize>,
+    pub event_memo_expanded: bool,
+    pub budget_panel_expanded: bool,
     /// 頒布物の編集対象（選択中サークルの `items` の添字）。
     pub selected_item_index: Option<usize>,
     pub confirm_delete_event: bool,
@@ -288,10 +430,22 @@ pub struct AppState {
     pub map_pan_x: f32,
     pub map_pan_y: f32,
     pub map_mode: MapMode,
+    pub map_color_filter: [bool; 5],
+    pub map_show_pin_labels: bool,
+    pub map_hovered_pin: Option<usize>,
+    pub map_dragging_pin: Option<MapPinDragState>,
+    pub map_pin_add_modal: Option<(f64, f64)>,
+    pub map_circle_filter: MapCircleFilter,
 
     // 過去出展検索
     pub history_result: Option<HistorySearchResponse>,
     pub history_error: Option<String>,
+    pub expanded_history_keys: HashSet<String>,
+
+    // 共通オーバーレイ
+    pub open_help_popover: Option<&'static str>,
+    pub context_menu: Option<ContextMenuState>,
+    pub priority_dropdown: Option<PriorityDropdownState>,
 
     // キュー・ログ
     pub queue_path: PathBuf,
@@ -350,13 +504,23 @@ impl AppState {
             desktop_config,
             desktop_config_path,
             events: Vec::new(),
+            event_sort: EventSortOrder::DateDesc,
             purchase_index: HashMap::new(),
             selected_event_index: None,
             current_event: None,
             dirty: false,
-            active_tab: ActiveTab::Circles,
+            active_tab: ActiveTab::Queue,
             circle_filter: CircleFilter::All,
+            genre_filter: None,
+            priority_filters: [true; 4],
+            check_filters: [true; 4],
+            catalog_filter: CatalogFilter::All,
+            favorite_sort: false,
+            thumb_scale: 1,
             selected_circle_index: None,
+            expanded_circle_index: None,
+            event_memo_expanded: false,
+            budget_panel_expanded: false,
             selected_item_index: None,
             confirm_delete_event: false,
             confirm_delete_circle: false,
@@ -365,9 +529,19 @@ impl AppState {
             map_zoom: 1.0,
             map_pan_x: 0.0,
             map_pan_y: 0.0,
-            map_mode: MapMode::PlacePin,
+            map_mode: MapMode::SelectPin,
+            map_color_filter: [true; 5],
+            map_show_pin_labels: false,
+            map_hovered_pin: None,
+            map_dragging_pin: None,
+            map_pin_add_modal: None,
+            map_circle_filter: MapCircleFilter::Unplaced,
             history_result: None,
             history_error: None,
+            expanded_history_keys: HashSet::new(),
+            open_help_popover: None,
+            context_menu: None,
+            priority_dropdown: None,
             queue_path,
             queue_jobs: Vec::new(),
             selected_job_id: None,
@@ -446,43 +620,194 @@ impl AppState {
                 };
                 let date = loaded.document.event_date().to_string();
                 let venue = loaded.document.event().text("venue").to_string();
+                let created_at = loaded.document.event().text("created_at").to_string();
                 let completed = loaded
                     .document
                     .event()
                     .get("completed")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let from_mobile = loaded
+                    .document
+                    .event()
+                    .get("from_mobile")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || loaded.document.event().text("source") == "mobile"
+                    || loaded
+                        .document
+                        .extra()
+                        .get("from_mobile")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                 items.push(EventListItem {
                     entry,
                     name,
                     date,
                     venue,
+                    created_at,
                     circles_count: summary.circles,
                     pins_count: summary.pins,
                     bought_count: summary.circle_status.get(PurchaseStatus::Bought),
+                    couldnt_buy_count: summary.circle_status.get(PurchaseStatus::CouldntBuy),
                     not_yet_count: summary.circle_status.get(PurchaseStatus::NotYet),
                     completed,
+                    from_mobile,
                 });
             }
         }
-        // 新しい開催日順（日付無しは末尾、同日はディレクトリ名順）
-        items.sort_by(|a, b| {
-            b.date
-                .cmp(&a.date)
-                .then_with(|| a.entry.dir_name.cmp(&b.entry.dir_name))
-        });
-        let prev_dir = self
-            .current_event
-            .as_ref()
-            .map(|ev| ev.entry.dir_name.clone());
         self.events = items;
         self.purchase_index = purchase_index;
-        if let Some(dir_name) = prev_dir {
+        self.sort_events();
+    }
+
+    pub fn sort_events(&mut self) {
+        let sort = self.event_sort;
+        self.events.sort_by(|a, b| match sort {
+            EventSortOrder::CreatedDesc => b
+                .created_at
+                .cmp(&a.created_at)
+                .then_with(|| b.date.cmp(&a.date))
+                .then_with(|| a.entry.dir_name.cmp(&b.entry.dir_name)),
+            EventSortOrder::DateDesc => b
+                .date
+                .cmp(&a.date)
+                .then_with(|| a.entry.dir_name.cmp(&b.entry.dir_name)),
+            EventSortOrder::DateAsc => {
+                // 空の日付は末尾へ
+                match (a.date.is_empty(), b.date.is_empty()) {
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    _ => a
+                        .date
+                        .cmp(&b.date)
+                        .then_with(|| a.entry.dir_name.cmp(&b.entry.dir_name)),
+                }
+            }
+            EventSortOrder::NameAsc => a
+                .name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.entry.dir_name.cmp(&b.entry.dir_name)),
+        });
+        if let Some(dir_name) = self
+            .current_event
+            .as_ref()
+            .map(|ev| ev.entry.dir_name.clone())
+        {
             self.selected_event_index = self
                 .events
                 .iter()
                 .position(|item| item.entry.dir_name == dir_name);
         }
+    }
+
+    pub fn set_event_sort(&mut self, sort: EventSortOrder) {
+        self.event_sort = sort;
+        self.sort_events();
+    }
+
+    /// サイドバーの完了トグル。選択中イベントならメモリ上の編集中ドキュメントを更新（呼び出し側で自動保存）、
+    /// 非選択イベントならディスク上で安全に更新して一覧を再読込する。
+    pub fn toggle_event_completed(&mut self, index: usize) -> Result<bool> {
+        if self.selected_event_index == Some(index)
+            && let Some(loaded) = self.current_event.as_mut()
+        {
+            let next = !loaded
+                .document
+                .event()
+                .get("completed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            loaded.document.event_mut().set("completed", next);
+            if let Some(item) = self.events.get_mut(index) {
+                item.completed = next;
+            }
+            self.dirty = true;
+            return Ok(next);
+        }
+        let item = self
+            .events
+            .get(index)
+            .context("対象のイベントが見つかりません")?
+            .clone();
+        let store = EventStore::new(self.root.events_dir());
+        let mut loaded = store
+            .load(&item.entry)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let next = !loaded
+            .document
+            .event()
+            .get("completed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        loaded.document.event_mut().set("completed", next);
+        let backups = self.root.generation_backups_dir();
+        let options = SaveOptions {
+            expected: ExpectedBase {
+                sha256: Some(loaded.sha256.clone()),
+                ..Default::default()
+            },
+            backup: Some(GenerationPolicy::new(&backups, 5)),
+            style: Some(loaded.style),
+        };
+        save_event(&loaded.entry.json_path, &loaded.document, &options)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.reload_events();
+        Ok(next)
+    }
+
+    /// サイドバーのインライン編集（名前・開催日・会場）。
+    pub fn update_event_inline(
+        &mut self,
+        index: usize,
+        name: &str,
+        date: &str,
+        venue: &str,
+    ) -> Result<()> {
+        let trimmed_name = name.trim();
+        ensure!(!trimmed_name.is_empty(), "イベント名を入力してください");
+        if self.selected_event_index == Some(index)
+            && let Some(loaded) = self.current_event.as_mut()
+        {
+            let ev = loaded.document.event_mut();
+            ev.set("name", trimmed_name);
+            ev.set("date", date.trim());
+            ev.set("venue", venue.trim());
+            if let Some(item) = self.events.get_mut(index) {
+                item.name = trimmed_name.to_string();
+                item.date = date.trim().to_string();
+                item.venue = venue.trim().to_string();
+            }
+            self.dirty = true;
+            return Ok(());
+        }
+        let item = self
+            .events
+            .get(index)
+            .context("対象のイベントが見つかりません")?
+            .clone();
+        let store = EventStore::new(self.root.events_dir());
+        let mut loaded = store
+            .load(&item.entry)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ev = loaded.document.event_mut();
+        ev.set("name", trimmed_name);
+        ev.set("date", date.trim());
+        ev.set("venue", venue.trim());
+        let backups = self.root.generation_backups_dir();
+        let options = SaveOptions {
+            expected: ExpectedBase {
+                sha256: Some(loaded.sha256.clone()),
+                ..Default::default()
+            },
+            backup: Some(GenerationPolicy::new(&backups, 5)),
+            style: Some(loaded.style),
+        };
+        save_event(&loaded.entry.json_path, &loaded.document, &options)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        self.reload_events();
+        Ok(())
     }
 
     pub fn select_event(&mut self, index: usize) -> Result<()> {
@@ -522,8 +847,24 @@ impl AppState {
         self.map_zoom = 1.0;
         self.map_pan_x = 0.0;
         self.map_pan_y = 0.0;
+        self.map_hovered_pin = None;
+        self.map_dragging_pin = None;
+        self.map_pin_add_modal = None;
+        let has_unplaced = loaded
+            .document
+            .circles()
+            .iter()
+            .any(|c| !c.name().trim().is_empty() && c.pin().is_none());
+        self.map_circle_filter = if has_unplaced {
+            MapCircleFilter::Unplaced
+        } else {
+            MapCircleFilter::Placed
+        };
         self.selected_circle_index = (!loaded.document.circles().is_empty()).then_some(0);
+        self.expanded_circle_index = None;
         self.selected_item_index = None;
+        self.context_menu = None;
+        self.priority_dropdown = None;
         // 同じイベントの再読込では、画面で切り替えた収集オプションを保つ。
         let event_changed = self
             .current_event
@@ -729,6 +1070,13 @@ impl AppState {
         };
         let norm_query = normalize_search_text(query);
         let raw_lower = query.trim().to_ascii_lowercase();
+        let all_priority = self.priority_filters.iter().all(|&b| b);
+        let all_check = self.check_filters.iter().all(|&b| b);
+        let genre_filter = self
+            .genre_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let mut out = Vec::with_capacity(loaded.document.circles().len());
 
         for (idx, circle) in loaded.document.circles().iter().enumerate() {
@@ -744,6 +1092,56 @@ impl AppState {
             };
             if !matches_filter {
                 continue;
+            }
+            if !all_check {
+                let slot = match circle.status() {
+                    PurchaseStatus::NotYet => 0,
+                    PurchaseStatus::Bought => 1,
+                    PurchaseStatus::CouldntBuy => 2,
+                    PurchaseStatus::Skipped => 3,
+                };
+                if !self.check_filters[slot] {
+                    continue;
+                }
+            }
+            if !all_priority {
+                let p = circle
+                    .get("priority_color")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(5);
+                let slot = match p {
+                    11 => 1,
+                    10 => 2,
+                    15 => 3,
+                    _ => 0,
+                };
+                if !self.priority_filters[slot] {
+                    continue;
+                }
+            }
+            match self.catalog_filter {
+                CatalogFilter::All => {}
+                CatalogFilter::HasCut => {
+                    if circle.text("circle_cut_filename").is_empty() {
+                        continue;
+                    }
+                }
+                CatalogFilter::NoCut => {
+                    if !circle.text("circle_cut_filename").is_empty() {
+                        continue;
+                    }
+                }
+                CatalogFilter::NeedsRecheck => {
+                    if circle.text("catalog_status") != "needs_recheck" {
+                        continue;
+                    }
+                }
+            }
+            if let Some(target_genre) = genre_filter {
+                let (_, g) = self.circle_master_flags(circle.name(), circle.penname());
+                if g.trim() != target_genre {
+                    continue;
+                }
             }
             if !norm_query.is_empty() || !raw_lower.is_empty() {
                 let mut matched = false;
@@ -782,7 +1180,26 @@ impl AppState {
             }
             out.push(idx);
         }
+        if self.favorite_sort {
+            out.sort_by_key(|&idx| {
+                let fav = loaded
+                    .document
+                    .circles()
+                    .get(idx)
+                    .is_some_and(|c| self.circle_master_flags(c.name(), c.penname()).0);
+                (!fav, idx)
+            });
+        }
         out
+    }
+
+    /// 購入状態フィルタの「見送り以外」ショートカット。すでに「見送り以外」なら全選択へ戻す。
+    pub fn set_check_filters_except_skipped(&mut self) {
+        if self.check_filters == [true, true, true, false] {
+            self.check_filters = [true; 4];
+        } else {
+            self.check_filters = [true, true, true, false];
+        }
     }
 
     pub fn budget_summary(&self) -> BudgetSummary {
@@ -864,6 +1281,89 @@ impl AppState {
         true
     }
 
+    /// サークルの購入状態を変更し、配下の全頒布物の購入状態も同じ状態へ連動させる。
+    pub fn set_circle_status_with_items(&mut self, index: usize, status: PurchaseStatus) -> bool {
+        let Some(circle) = self
+            .current_event
+            .as_mut()
+            .and_then(|ev| ev.document.circles_mut().get_mut(index))
+        else {
+            return false;
+        };
+        circle.set_status(status);
+        let item_count = circle.item_count();
+        for item_idx in 0..item_count {
+            let _ = circle.set_item_status(item_idx, status);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// サークルの購入状態を次へ進め、配下の全頒布物も連動させる。
+    pub fn cycle_circle_status_with_items(&mut self, index: usize) -> Option<PurchaseStatus> {
+        let next = self
+            .current_event
+            .as_ref()?
+            .document
+            .circles()
+            .get(index)?
+            .status()
+            .next();
+        self.set_circle_status_with_items(index, next)
+            .then_some(next)
+    }
+
+    /// サークルの「要再確認」フラグ（`catalog_status = "needs_recheck"`）をトグルする。
+    pub fn mark_circle_needs_recheck(&mut self, idx: usize) -> Result<bool> {
+        let circle = self
+            .current_event
+            .as_mut()
+            .and_then(|ev| ev.document.circles_mut().get_mut(idx))
+            .context("サークルが見つかりません")?;
+        let next = circle.text("catalog_status") != "needs_recheck";
+        if next {
+            circle.set("catalog_status", "needs_recheck");
+        } else {
+            circle.set("catalog_status", "");
+        }
+        self.dirty = true;
+        Ok(next)
+    }
+
+    /// 指定行の直後に空サークルを 1 件挿入する。
+    pub fn insert_circle_after(&mut self, idx: usize) -> Result<usize> {
+        let loaded = self
+            .current_event
+            .as_mut()
+            .context("イベントが選択されていません")?;
+        let insert_at = (idx + 1).min(loaded.document.circles().len());
+        let mut rec = Record::new();
+        rec.set("name", "");
+        rec.set("penname", "");
+        rec.set("space", "");
+        rec.set("hall", "");
+        rec.set("twitter_url", "");
+        rec.set("website_url", "");
+        rec.set("memo", "");
+        rec.set("priority_color", 5_i64);
+        rec.set("checked", 0_i64);
+        rec.set("items", Value::Array(Vec::new()));
+        rec.set("item_images", Value::Array(Vec::new()));
+        loaded
+            .document
+            .circles_mut()
+            .insert(insert_at, Circle::from(rec));
+        self.selected_circle_index = Some(insert_at);
+        if let Some(exp) = self.expanded_circle_index
+            && exp >= insert_at
+        {
+            self.expanded_circle_index = Some(exp + 1);
+        }
+        self.selected_item_index = None;
+        self.dirty = true;
+        Ok(insert_at)
+    }
+
     pub fn toggle_circle_absent(&mut self, index: usize) -> Option<bool> {
         let circle = self
             .current_event
@@ -891,6 +1391,20 @@ impl AppState {
             return false;
         };
         circle.set("priority_color", priority);
+        self.dirty = true;
+        true
+    }
+
+    /// 優先度色を未設定に戻す。
+    pub fn clear_circle_priority(&mut self, index: usize) -> bool {
+        let Some(circle) = self
+            .current_event
+            .as_mut()
+            .and_then(|ev| ev.document.circles_mut().get_mut(index))
+        else {
+            return false;
+        };
+        circle.remove("priority_color");
         self.dirty = true;
         true
     }
@@ -1277,6 +1791,24 @@ impl AppState {
         let idx = self
             .selected_circle_index
             .context("サークルが選択されていません")?;
+        self.clear_pin_for_circle(idx)
+    }
+
+    pub fn place_pin_for_circle(&mut self, idx: usize, x: f64, y: f64) -> Result<()> {
+        let map_number = self.active_map().map_or(1, |m| m.map_number);
+        let pin = Pin::new(x, y).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let circle = self
+            .current_event
+            .as_mut()
+            .and_then(|ev| ev.document.circles_mut().get_mut(idx))
+            .context("サークルが見つかりません")?;
+        circle.set_pin(pin);
+        circle.set("map_number", map_number);
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn clear_pin_for_circle(&mut self, idx: usize) -> Result<()> {
         let circle = self
             .current_event
             .as_mut()
@@ -1285,6 +1817,79 @@ impl AppState {
         circle.clear_pin();
         self.dirty = true;
         Ok(())
+    }
+
+    /// 既存ピンの座標から、そのまま校正点を追加（同一スペース・同一マップなら上書き）する。
+    pub fn add_calibration_from_pin(&mut self, idx: usize) -> Result<(String, f64, f64)> {
+        let fallback_map = self.active_map().map_or(1, |m| m.map_number);
+        let loaded = self
+            .current_event
+            .as_mut()
+            .context("イベントが選択されていません")?;
+        let circle = loaded
+            .document
+            .circles()
+            .get(idx)
+            .context("サークルが見つかりません")?;
+        let pin = circle
+            .pin()
+            .context("校正点に追加するには、先にこのサークルのピンを配置してください")?;
+        let space = circle.space().trim().to_string();
+        let circle_name = circle.name().trim().to_string();
+        let map_number = circle.map_number().unwrap_or(fallback_map);
+        let point = CalibrationPoint {
+            space: space.clone(),
+            circle_name,
+            map_number,
+            pin,
+        };
+        upsert_calibration_point(loaded.document.event_mut(), &point);
+        self.dirty = true;
+        Ok((space, pin.x, pin.y))
+    }
+
+    /// 校正点（`event.map_calibration_points[index]`）を削除する。
+    pub fn remove_calibration_point(&mut self, index: usize) -> Result<bool> {
+        let loaded = self
+            .current_event
+            .as_mut()
+            .context("イベントが選択されていません")?;
+        let mut points = loaded
+            .document
+            .event()
+            .array("map_calibration_points")
+            .cloned()
+            .unwrap_or_default();
+        if index >= points.len() {
+            return Ok(false);
+        }
+        points.remove(index);
+        loaded
+            .document
+            .event_mut()
+            .set("map_calibration_points", Value::Array(points));
+        self.dirty = true;
+        Ok(true)
+    }
+
+    /// マップを前後へ切り替える（`delta`: -1 で前、+1 で次）。切り替わったら `true`。
+    pub fn switch_map_by_offset(&mut self, delta: isize) -> bool {
+        let len = self.map_slots.len();
+        if len <= 1 || delta == 0 {
+            return false;
+        }
+        let len_isize = isize::try_from(len).unwrap_or(1);
+        let current = isize::try_from(self.active_map_index).unwrap_or(0);
+        let next = (current + delta).rem_euclid(len_isize);
+        let next_idx = usize::try_from(next).unwrap_or(0);
+        if next_idx == self.active_map_index {
+            return false;
+        }
+        self.active_map_index = next_idx;
+        self.map_hovered_pin = None;
+        self.map_dragging_pin = None;
+        self.map_pin_add_modal = None;
+        true
     }
 
     pub fn find_nearest_pin(&self, x: f64, y: f64, max_dist: f64) -> Option<usize> {

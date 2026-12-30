@@ -146,7 +146,7 @@ fn desktop_app_renders_all_tabs_and_handles_large_circle_list(cx: &mut TestAppCo
 
 #[gpui::test]
 fn selection_and_reload_keep_unsaved_purchases_and_pins(cx: &mut TestAppContext) {
-    use eap_desktop::app::{ReloadAll, SaveEvent};
+    use eap_desktop::app::ReloadAll;
 
     let fixture = build_fixture_workspace(1);
     let root = fixture.path().to_path_buf();
@@ -168,20 +168,10 @@ fn selection_and_reload_keep_unsaved_purchases_and_pins(cx: &mut TestAppContext)
             Some(PurchaseStatus::Bought)
         );
         app.state.place_pin_for_selected(0.2, 0.8).unwrap();
-        // サイドバーの選択コールバックを同じ行と別の行で通す。
-        for target in [0, 1] {
-            app.select_event_index(target, cx);
-            assert_eq!(app.state.selected_event_index, Some(0));
-            assert!(app.state.dirty);
-            assert!(
-                app.state
-                    .banner
-                    .as_ref()
-                    .unwrap()
-                    .text
-                    .contains("未保存の変更")
-            );
-        }
+        // 同じ行の再クリックは未保存状態を維持する。
+        app.select_event_index(0, cx);
+        assert_eq!(app.state.selected_event_index, Some(0));
+        assert!(app.state.dirty);
     });
     visual_cx.dispatch_action(ReloadAll);
     view.read_with(visual_cx, |app, _| {
@@ -197,10 +187,10 @@ fn selection_and_reload_keep_unsaved_purchases_and_pins(cx: &mut TestAppContext)
     });
     assert_eq!(fs::read(&first).unwrap(), original);
 
-    visual_cx.dispatch_action(SaveEvent);
+    // 別イベントへの切替時は保留中の変更を自動フラッシュしてから切り替える。
     view.update(visual_cx, |app, cx| {
-        assert!(!app.state.dirty);
         app.select_event_index(1, cx);
+        assert!(!app.state.dirty);
         assert_eq!(app.state.selected_event_index, Some(1));
     });
     let persisted: Value = serde_json::from_slice(&fs::read(first).unwrap()).unwrap();
@@ -543,4 +533,166 @@ fn migrated_features_work_through_the_real_views(cx: &mut TestAppContext) {
     let (_notice, notice_cx) =
         cx.add_window_view(move |_window, _cx| eap_desktop::notice::already_running(lock));
     notice_cx.run_until_parked();
+}
+
+/// 旧 Tauri UI 再現の操作面回帰テスト: Alt+1〜6・Ctrl+Tab・↑↓/Enter/Esc・優先度1〜4・
+/// サークル展開ドロワー＋自動保存・マップのピンホバー/ドラッグ/校正点/ピン追加モーダル/マップ切替。
+#[gpui::test]
+fn rebuilt_ui_shortcuts_circles_drawer_and_map_interactions(cx: &mut TestAppContext) {
+    use eap_desktop::app::{
+        CircleNext, CirclePrev, CloseOverlay, NextTab, PrevTab, PriorityPick3, Tab1, Tab2, Tab3,
+        Tab4, Tab5, Tab6, ToggleCircleExpand, ViewerNext, ViewerPrev,
+    };
+    use eap_desktop::state::{CatalogFilter, MapCircleFilter, MapMode, MapPinDragState};
+
+    let fixture = build_fixture_workspace(8);
+    let root = fixture.path().to_path_buf();
+    let event_dir = root.join("events").join("SampleEvent_20250501");
+    // 2枚目のマップ画像を追加して ←/→ マップ切替を検証する。
+    let mut map2 = RgbaImage::new(500, 350);
+    for p in map2.pixels_mut() {
+        *p = Rgba([200, 215, 235, 255]);
+    }
+    map2.save(event_dir.join("maps").join("map_2.png"))
+        .expect("save map2");
+
+    cx.update(bind_app_keys);
+    let (view, visual_cx) = cx.add_window_view(move |_window, cx| EventAutoPinApp::new(root, cx));
+    visual_cx.run_until_parked();
+    let focus = view.read_with(visual_cx, |app, _| app.focus_handle.clone());
+    visual_cx.update(|window, cx| window.focus(&focus, cx));
+
+    // Alt+1〜6 と Ctrl+Tab / Ctrl+Shift+Tab で全タブを正しく移動できる。
+    visual_cx.dispatch_action(Tab2);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_tab, ActiveTab::Circles);
+    });
+    visual_cx.dispatch_action(Tab3);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_tab, ActiveTab::Map);
+    });
+    visual_cx.dispatch_action(Tab4);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_tab, ActiveTab::History);
+    });
+    visual_cx.dispatch_action(Tab5);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_tab, ActiveTab::Mobile);
+    });
+    visual_cx.dispatch_action(Tab6);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_tab, ActiveTab::Settings);
+    });
+    visual_cx.dispatch_action(Tab1);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_tab, ActiveTab::Queue);
+    });
+    visual_cx.dispatch_action(NextTab);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_tab, ActiveTab::Circles);
+    });
+    visual_cx.dispatch_action(PrevTab);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_tab, ActiveTab::Queue);
+    });
+
+    // サークルタブ: ↑/↓ 移動・Enter で展開ドロワー開閉・Esc で閉じる・優先度ドロップダウン 1〜4・
+    // イベントメモ/予算パネル展開・フィルタ切替がすべて動作し描画できる。
+    visual_cx.dispatch_action(Tab2);
+    visual_cx.dispatch_action(CircleNext);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.selected_circle_index, Some(1));
+    });
+    visual_cx.dispatch_action(CirclePrev);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.selected_circle_index, Some(0));
+    });
+    visual_cx.dispatch_action(ToggleCircleExpand);
+    visual_cx.run_until_parked();
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.expanded_circle_index, Some(0));
+    });
+
+    // 優先度ドロップダウンを開き、キー 3（高 = 10）で即時変更できる。
+    view.update(visual_cx, |app, cx| {
+        app.open_priority_dropdown(0, (300.0, 200.0), cx);
+        app.state.event_memo_expanded = true;
+        app.state.budget_panel_expanded = true;
+        app.state.set_check_filters_except_skipped();
+        app.state.catalog_filter = CatalogFilter::HasCut;
+        cx.notify();
+    });
+    visual_cx.run_until_parked();
+    visual_cx.dispatch_action(PriorityPick3);
+    view.read_with(visual_cx, |app, _| {
+        assert!(app.state.priority_dropdown.is_none());
+        assert_eq!(
+            app.state.selected_circle().unwrap().effective_priority(),
+            10
+        );
+    });
+    visual_cx.dispatch_action(CloseOverlay);
+    view.read_with(visual_cx, |app, _| {
+        assert!(
+            app.state.expanded_circle_index.is_none(),
+            "Esc で展開ドロワーを閉じる"
+        );
+    });
+
+    // マップタブ: マップ2枚を ←/→ で切替、ピンホバー・ドラッグ・校正点・ピン追加モーダル描画と Esc。
+    visual_cx.dispatch_action(Tab3);
+    visual_cx.run_until_parked();
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.map_slots.len(), 2);
+        assert_eq!(app.state.active_map_index, 0);
+    });
+    visual_cx.dispatch_action(ViewerNext);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_map_index, 1);
+    });
+    visual_cx.dispatch_action(ViewerPrev);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.active_map_index, 0);
+    });
+
+    view.update(visual_cx, |app, cx| {
+        let (sp, _, _) = app.state.add_calibration_from_pin(0).expect("add cal");
+        assert_eq!(sp, "A-01");
+        app.state.map_hovered_pin = Some(0);
+        app.state.map_circle_filter = MapCircleFilter::Placed;
+        cx.notify();
+    });
+    visual_cx.run_until_parked();
+
+    view.update(visual_cx, |app, cx| {
+        app.state.map_hovered_pin = None;
+        app.state.map_dragging_pin = Some(MapPinDragState {
+            circle_index: 0,
+            start_x: 0.42,
+            start_y: 0.58,
+            current_x: 0.50,
+            current_y: 0.60,
+        });
+        app.state.map_pin_add_modal = Some((0.7, 0.3));
+        app.state.map_mode = MapMode::PlacePin;
+        app.state.map_circle_filter = MapCircleFilter::All;
+        cx.notify();
+    });
+    visual_cx.run_until_parked();
+
+    // Esc 階層でドラッグ → ピン追加モーダル → 配置モードが順に解除される。
+    visual_cx.dispatch_action(CloseOverlay);
+    view.read_with(visual_cx, |app, _| {
+        assert!(app.state.map_dragging_pin.is_none());
+        assert!(app.state.map_pin_add_modal.is_some());
+    });
+    visual_cx.dispatch_action(CloseOverlay);
+    view.read_with(visual_cx, |app, _| {
+        assert!(app.state.map_pin_add_modal.is_none());
+        assert_eq!(app.state.map_mode, MapMode::PlacePin);
+    });
+    visual_cx.dispatch_action(CloseOverlay);
+    view.read_with(visual_cx, |app, _| {
+        assert_eq!(app.state.map_mode, MapMode::SelectPin);
+    });
 }

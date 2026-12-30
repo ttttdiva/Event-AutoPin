@@ -9,7 +9,7 @@ use eap_desktop::notice;
 use eap_desktop::state::{ActiveTab, AppState, resolve_startup_paths};
 use eap_store::instance_lock::InstanceLock;
 use eap_store::{DataRoot, StoreError};
-use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -102,6 +102,10 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Event AutoPin".into()),
+                ..Default::default()
+            }),
             ..Default::default()
         };
 
@@ -116,9 +120,12 @@ fn main() {
                 }
                 app
             });
+            let initial_focus = view.read(cx).focus_handle.clone();
+            window.focus(&initial_focus, cx);
             let app = view.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
                 app.update(cx, |app, cx| {
+                    let _ = app.flush_autosave(cx);
                     let allow = app.state.prepare_to_close();
                     if !allow {
                         cx.notify();
@@ -161,7 +168,7 @@ fn main() {
                             .await;
                     }
                     app_entity.update(cx, |app, cx| {
-                        app.state.active_tab = ActiveTab::Circles;
+                        app.state.active_tab = ActiveTab::Queue;
                         cx.notify();
                     });
                 }

@@ -10,6 +10,8 @@ pub const BG_ELEVATED: u32 = 0x222634;
 pub const BG_HOVER: u32 = 0x2c3144;
 pub const BG_INPUT: u32 = 0x0d0f15;
 pub const BG_SELECTED: u32 = 0x273554;
+pub const BG_COMPLETED: u32 = 0x141720;
+pub const BG_OVERLAY_BACKDROP: u32 = 0x000000;
 
 pub const BORDER_SUBTLE: u32 = 0x2a2f42;
 pub const BORDER_STRONG: u32 = 0x3e4663;
@@ -24,6 +26,7 @@ pub const SUCCESS: u32 = 0x34c77b;
 pub const WARNING: u32 = 0xf0b429;
 pub const DANGER: u32 = 0xef5b6c;
 pub const SKIPPED: u32 = 0x7a849e;
+pub const PROGRESS_TRACK: u32 = 0x31384c;
 
 pub const FONT_UI: &str = "Yu Gothic UI";
 

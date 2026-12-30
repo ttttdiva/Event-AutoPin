@@ -4,26 +4,58 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use eap_core::reprocess_history::ReprocessState;
+use eap_core::row_theme::PRIORITY_OPTIONS;
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Pixels, Render,
-    ScrollHandle, Window, actions, div, point, prelude::*, px, rgb,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, Pixels, Render, ScrollHandle, Window, actions, div, point, prelude::*, px,
+    relative, rgb,
 };
 
 use crate::features::anchored_offset;
 
 use crate::image_cache::{DecodedImage, ImageEntry, ImageStore, decode_to_render_image};
-use crate::state::{ActiveTab, AppState, CircleFilter, ViewerImage};
+use crate::state::{
+    ActiveTab, AppState, CircleFilter, ContextMenuAction, ContextMenuItem, ContextMenuState,
+    EventSortOrder, MapMode, PriorityDropdownState, ViewerImage,
+};
 use crate::text_input::{self, TextInput, TextInputEvent};
 use crate::theme::{
-    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SELECTED, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE,
-    DANGER, FONT_UI, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn,
-    btn_danger, btn_primary,
+    ACCENT, BG_BASE, BG_COMPLETED, BG_ELEVATED, BG_HOVER, BG_OVERLAY_BACKDROP, BG_SELECTED,
+    BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER, FONT_UI, PROGRESS_TRACK, SUCCESS, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger, btn_primary,
 };
 use crate::views;
 
 actions!(
     eap_app,
-    [SaveEvent, CloseOverlay, ReloadAll, ViewerPrev, ViewerNext]
+    [
+        SaveEvent,
+        CloseOverlay,
+        ReloadAll,
+        ViewerPrev,
+        ViewerNext,
+        Tab1,
+        Tab2,
+        Tab3,
+        Tab4,
+        Tab5,
+        Tab6,
+        NextTab,
+        PrevTab,
+        FocusNext,
+        FocusPrev,
+        RunPipeline,
+        CirclePrev,
+        CircleNext,
+        ToggleCircleExpand,
+        RenameSelectedEvent,
+        DeleteSelectedEvent,
+        PriorityPick1,
+        PriorityPick2,
+        PriorityPick3,
+        PriorityPick4,
+    ]
 );
 
 /// 画像ビューアの倍率の操作。
@@ -40,9 +72,31 @@ pub fn bind_app_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", SaveEvent, None),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("f5", ReloadAll, None),
-        // 文字入力は "EapTextInput" の文脈で ←→ を使うので、ここは画像ビューアを開いているときだけ働く。
+        // 文字入力は "EapTextInput" の文脈で ←→・Delete・Enter を使うため、以下は入力欄外で働く。
         KeyBinding::new("left", ViewerPrev, None),
         KeyBinding::new("right", ViewerNext, None),
+        KeyBinding::new("up", CirclePrev, None),
+        KeyBinding::new("down", CircleNext, None),
+        KeyBinding::new("enter", ToggleCircleExpand, None),
+        KeyBinding::new("delete", DeleteSelectedEvent, None),
+        // グローバルショートカット（TextInput フォーカス中でも有効）
+        KeyBinding::new("alt-1", Tab1, None),
+        KeyBinding::new("alt-2", Tab2, None),
+        KeyBinding::new("alt-3", Tab3, None),
+        KeyBinding::new("alt-4", Tab4, None),
+        KeyBinding::new("alt-5", Tab5, None),
+        KeyBinding::new("alt-6", Tab6, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        KeyBinding::new("tab", FocusNext, None),
+        KeyBinding::new("shift-tab", FocusPrev, None),
+        KeyBinding::new("ctrl-enter", RunPipeline, None),
+        KeyBinding::new("f2", RenameSelectedEvent, None),
+        // 優先度色ドロップダウン表示中のみ 1〜4 で即決定
+        KeyBinding::new("1", PriorityPick1, Some("PriorityDropdown")),
+        KeyBinding::new("2", PriorityPick2, Some("PriorityDropdown")),
+        KeyBinding::new("3", PriorityPick3, Some("PriorityDropdown")),
+        KeyBinding::new("4", PriorityPick4, Some("PriorityDropdown")),
     ]);
 }
 
@@ -51,16 +105,27 @@ pub struct EventAutoPinApp {
     pub state: AppState,
     pub images: ImageStore,
     pub last_map_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    pub sidebar_collapsed: bool,
+    pub log_drawer_expanded: bool,
+    pub editing_sidebar_event: Option<usize>,
     pub show_new_event_form: bool,
     pub show_add_circle_form: bool,
     pub show_event_meta_form: bool,
     confirm_discard_reload: bool,
+    autosave_generation: u64,
+    pub autosave_pending: bool,
+    syncing_inputs: bool,
     pub worker_concurrency: usize,
 
     // 入力フィールド（GPUI Entity<TextInput>）
     pub event_search_input: Entity<TextInput>,
     pub circle_search_input: Entity<TextInput>,
     pub history_search_input: Entity<TextInput>,
+    pub map_circle_search_input: Entity<TextInput>,
+    pub map_pin_add_search_input: Entity<TextInput>,
+    pub sidebar_edit_name: Entity<TextInput>,
+    pub sidebar_edit_date: Entity<TextInput>,
+    pub sidebar_edit_venue: Entity<TextInput>,
 
     // 新規イベント作成 / イベント情報編集
     pub new_event_name: Entity<TextInput>,
@@ -85,6 +150,8 @@ pub struct EventAutoPinApp {
     pub circle_genre_input: Entity<TextInput>,
     /// 画像ビューアの本体のスクロール位置（拡大縮小で表示の中心を保つために使う）。
     pub viewer_scroll: ScrollHandle,
+    /// マップキャンバスのスクロール位置（サイドバー選択時のパン等に使う）。
+    pub map_scroll: ScrollHandle,
     /// サイト解析プレビューへの修正指示。
     pub preview_feedback_input: Entity<TextInput>,
     pub add_circle_name: Entity<TextInput>,
@@ -147,6 +214,11 @@ impl EventAutoPinApp {
             cx.new(|cx| TextInput::new("サークル名・作家・スペース・頒布物で検索...", cx));
         let history_search_input =
             cx.new(|cx| TextInput::new("過去出展検索（サークル名・ペンネーム・頒布物名）", cx));
+        let map_circle_search_input = cx.new(|cx| TextInput::new("サークル検索...", cx));
+        let map_pin_add_search_input = cx.new(|cx| TextInput::new("未配置サークルを検索...", cx));
+        let sidebar_edit_name = cx.new(|cx| TextInput::new("イベント名", cx));
+        let sidebar_edit_date = cx.new(|cx| TextInput::new("開催日 (YYYY-MM-DD)", cx));
+        let sidebar_edit_venue = cx.new(|cx| TextInput::new("会場", cx));
 
         // 検索入力変更時に再描画・履歴検索は Enter で即実行
         cx.subscribe(&event_search_input, |_this, _, _ev: &TextInputEvent, cx| {
@@ -155,6 +227,20 @@ impl EventAutoPinApp {
         .detach();
         cx.subscribe(
             &circle_search_input,
+            |_this, _, _ev: &TextInputEvent, cx| {
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &map_circle_search_input,
+            |_this, _, _ev: &TextInputEvent, cx| {
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &map_pin_add_search_input,
             |_this, _, _ev: &TextInputEvent, cx| {
                 cx.notify();
             },
@@ -299,14 +385,25 @@ impl EventAutoPinApp {
             state,
             images: ImageStore::new(256),
             last_map_bounds: Arc::new(Mutex::new(None)),
+            sidebar_collapsed: false,
+            log_drawer_expanded: false,
+            editing_sidebar_event: None,
             show_new_event_form: false,
             show_add_circle_form: false,
             show_event_meta_form: false,
             confirm_discard_reload: false,
+            autosave_generation: 0,
+            autosave_pending: false,
+            syncing_inputs: false,
             worker_concurrency: 2,
             event_search_input,
             circle_search_input,
             history_search_input,
+            map_circle_search_input,
+            map_pin_add_search_input,
+            sidebar_edit_name,
+            sidebar_edit_date,
+            sidebar_edit_venue,
             new_event_name,
             new_event_date,
             new_event_venue,
@@ -325,6 +422,7 @@ impl EventAutoPinApp {
             circle_memo_input,
             circle_genre_input,
             viewer_scroll: ScrollHandle::new(),
+            map_scroll: ScrollHandle::new(),
             preview_feedback_input,
             add_circle_name,
             add_circle_penname,
@@ -367,6 +465,61 @@ impl EventAutoPinApp {
             },
         )
         .detach();
+        for input in [
+            &app.circle_name_input,
+            &app.circle_penname_input,
+            &app.circle_space_input,
+            &app.circle_hall_input,
+            &app.circle_twitter_input,
+            &app.circle_website_input,
+            &app.circle_memo_input,
+        ] {
+            cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed(_)) && !this.syncing_inputs {
+                    this.apply_circle_inputs_autosave(cx);
+                }
+            })
+            .detach();
+        }
+        for input in [
+            &app.item_edit_name,
+            &app.item_edit_price,
+            &app.item_edit_type,
+            &app.item_edit_description,
+        ] {
+            cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed(_)) && !this.syncing_inputs {
+                    this.apply_item_inputs_autosave(cx);
+                }
+            })
+            .detach();
+        }
+        for input in [
+            &app.edit_event_name,
+            &app.edit_event_date,
+            &app.edit_event_venue,
+            &app.edit_event_url,
+            &app.edit_event_memo,
+        ] {
+            cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed(_)) && !this.syncing_inputs {
+                    this.apply_event_meta_inputs_autosave(cx);
+                }
+            })
+            .detach();
+        }
+        for input in [
+            &app.sidebar_edit_name,
+            &app.sidebar_edit_date,
+            &app.sidebar_edit_venue,
+        ] {
+            cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Submitted(_)) {
+                    this.commit_sidebar_inline_edit(cx);
+                }
+            })
+            .detach();
+        }
         app.sync_event_meta_inputs(cx);
         app.sync_circle_inputs(cx);
         app.check_other_instances(cx);
@@ -465,6 +618,10 @@ impl EventAutoPinApp {
     fn on_viewer_prev(&mut self, _: &ViewerPrev, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.viewer.is_some() {
             self.viewer_step(-1, cx);
+        } else if self.state.active_tab == ActiveTab::Map {
+            if self.state.switch_map_by_offset(-1) {
+                cx.notify();
+            }
         } else {
             cx.propagate();
         }
@@ -473,6 +630,10 @@ impl EventAutoPinApp {
     fn on_viewer_next(&mut self, _: &ViewerNext, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.viewer.is_some() {
             self.viewer_step(1, cx);
+        } else if self.state.active_tab == ActiveTab::Map {
+            if self.state.switch_map_by_offset(1) {
+                cx.notify();
+            }
         } else {
             cx.propagate();
         }
@@ -601,6 +762,7 @@ impl EventAutoPinApp {
     }
 
     pub fn sync_event_meta_inputs(&mut self, cx: &mut Context<Self>) {
+        self.syncing_inputs = true;
         if let Some(loaded) = &self.state.current_event {
             let ev = loaded.document.event();
             let name = ev.text("name").to_string();
@@ -618,6 +780,7 @@ impl EventAutoPinApp {
             self.edit_event_memo
                 .update(cx, |i, cx| i.set_text(memo, cx));
         }
+        self.syncing_inputs = false;
         self.sync_crawl_inputs(cx);
     }
 
@@ -665,6 +828,7 @@ impl EventAutoPinApp {
     }
 
     pub fn sync_circle_inputs(&mut self, cx: &mut Context<Self>) {
+        self.syncing_inputs = true;
         if let Some(circle) = self.state.selected_circle() {
             let name = circle.name().to_string();
             let penname = circle.penname().to_string();
@@ -700,6 +864,7 @@ impl EventAutoPinApp {
             self.reprocess_url_input
                 .update(cx, |i, cx| i.set_text(first_x_url, cx));
         }
+        self.syncing_inputs = false;
     }
 
     pub fn sync_settings_inputs(&mut self, cx: &mut Context<Self>) {
@@ -753,6 +918,7 @@ impl EventAutoPinApp {
 
     /// 選択中の頒布物の値を編集欄へ入れる。
     pub fn sync_item_inputs(&mut self, cx: &mut Context<Self>) {
+        self.syncing_inputs = true;
         let values = self.state.selected_circle().and_then(|circle| {
             let index = self.state.selected_item_index?;
             let item = circle.array("items")?.get(index)?;
@@ -781,6 +947,7 @@ impl EventAutoPinApp {
             .update(cx, |i, cx| i.set_text(item_type, cx));
         self.item_edit_description
             .update(cx, |i, cx| i.set_text(description, cx));
+        self.syncing_inputs = false;
     }
 
     /// 設定画面で provider を選ぶ。モデル欄が空なら、そのプロバイダーの候補の先頭を入れる。
@@ -1039,7 +1206,160 @@ impl EventAutoPinApp {
         .detach();
     }
 
+    /// 変更をデバウンス（400ms）して自動保存する。
+    pub fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
+        if !self.state.dirty {
+            return;
+        }
+        self.autosave_generation = self.autosave_generation.wrapping_add(1);
+        let generation = self.autosave_generation;
+        self.autosave_pending = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.autosave_generation == generation && app.state.dirty {
+                    let _ = app.flush_autosave(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 保留中の自動保存を即座にディスクへ反映する。成功すれば `true`。
+    pub fn flush_autosave(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.state.dirty {
+            self.autosave_pending = false;
+            return true;
+        }
+        match self.state.save_current_event() {
+            Ok(_) => {
+                self.autosave_pending = false;
+                self.confirm_discard_reload = false;
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                self.autosave_pending = false;
+                self.state.set_error(format!("自動保存エラー: {e}"));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn apply_circle_inputs_autosave(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.state.selected_circle_index else {
+            return;
+        };
+        let name = self.circle_name_input.read(cx).text().to_string();
+        if name.trim().is_empty() {
+            return;
+        }
+        let penname = self.circle_penname_input.read(cx).text().to_string();
+        let space = self.circle_space_input.read(cx).text().to_string();
+        let hall = self.circle_hall_input.read(cx).text().to_string();
+        let twitter = self.circle_twitter_input.read(cx).text().to_string();
+        let website = self.circle_website_input.read(cx).text().to_string();
+        let memo = self.circle_memo_input.read(cx).text().to_string();
+        if self
+            .state
+            .update_circle_fields(
+                index, &name, &penname, &space, &hall, &twitter, &website, &memo,
+            )
+            .is_ok()
+        {
+            self.schedule_autosave(cx);
+            cx.notify();
+        }
+    }
+
+    fn apply_item_inputs_autosave(&mut self, cx: &mut Context<Self>) {
+        let (Some(circle), Some(item)) = (
+            self.state.selected_circle_index,
+            self.state.selected_item_index,
+        ) else {
+            return;
+        };
+        let name = self.item_edit_name.read(cx).text().to_string();
+        if name.trim().is_empty() {
+            return;
+        }
+        let price = self.item_edit_price.read(cx).text().to_string();
+        let item_type = self.item_edit_type.read(cx).text().to_string();
+        let description = self.item_edit_description.read(cx).text().to_string();
+        if self
+            .state
+            .update_item(circle, item, &name, &price, &item_type, &description)
+            .is_ok()
+        {
+            self.schedule_autosave(cx);
+            cx.notify();
+        }
+    }
+
+    fn apply_event_meta_inputs_autosave(&mut self, cx: &mut Context<Self>) {
+        let Some(completed) = self.state.current_event.as_ref().map(|ev| {
+            ev.document
+                .event()
+                .get("completed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        }) else {
+            return;
+        };
+        let name = self.edit_event_name.read(cx).text().to_string();
+        if name.trim().is_empty() {
+            return;
+        }
+        let date = self.edit_event_date.read(cx).text().to_string();
+        let venue = self.edit_event_venue.read(cx).text().to_string();
+        let url = self.edit_event_url.read(cx).text().to_string();
+        let memo = self.edit_event_memo.read(cx).text().to_string();
+        if self
+            .state
+            .update_current_event_meta(&name, &date, &venue, &url, &memo, completed)
+            .is_ok()
+        {
+            self.schedule_autosave(cx);
+            cx.notify();
+        }
+    }
+
+    /// タブを切り替え、保留中の自動保存をフラッシュし、適切なフォーカス先へ移す。
+    pub fn switch_tab(&mut self, tab: ActiveTab, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.flush_autosave(cx);
+        self.state.open_help_popover = None;
+        self.state.context_menu = None;
+        self.state.priority_dropdown = None;
+        self.state.active_tab = tab;
+        if tab == ActiveTab::Queue {
+            self.state.refresh_queue();
+        } else if tab == ActiveTab::Settings {
+            self.state.reload_settings();
+            self.sync_settings_inputs(cx);
+        }
+        if tab == ActiveTab::History {
+            let focus = self.history_search_input.focus_handle(cx);
+            window.focus(&focus, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
     pub fn select_event_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.state.selected_event_index == Some(index) && self.state.current_event.is_some() {
+            return;
+        }
+        if self.state.dirty && !self.flush_autosave(cx) {
+            return;
+        }
+        self.editing_sidebar_event = None;
+        self.state.confirm_delete_event = false;
+        self.state.context_menu = None;
+        self.state.priority_dropdown = None;
         match self.state.select_event(index) {
             Ok(()) => {
                 self.confirm_discard_reload = false;
@@ -1050,6 +1370,203 @@ impl EventAutoPinApp {
             Err(e) => self.state.set_error(format!("イベント読込エラー: {e}")),
         }
         cx.notify();
+    }
+
+    pub fn start_sidebar_inline_edit(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ev) = self.state.events.get(index).cloned() else {
+            return;
+        };
+        self.editing_sidebar_event = Some(index);
+        self.sidebar_edit_name
+            .update(cx, |i, cx| i.set_text(ev.name, cx));
+        self.sidebar_edit_date
+            .update(cx, |i, cx| i.set_text(ev.date, cx));
+        self.sidebar_edit_venue
+            .update(cx, |i, cx| i.set_text(ev.venue, cx));
+        let focus = self.sidebar_edit_name.focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub fn commit_sidebar_inline_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.editing_sidebar_event else {
+            return;
+        };
+        let name = self.sidebar_edit_name.read(cx).text().to_string();
+        let date = self.sidebar_edit_date.read(cx).text().to_string();
+        let venue = self.sidebar_edit_venue.read(cx).text().to_string();
+        match self.state.update_event_inline(index, &name, &date, &venue) {
+            Ok(()) => {
+                self.editing_sidebar_event = None;
+                self.sync_event_meta_inputs(cx);
+                self.state.set_info("イベント情報を更新しました");
+            }
+            Err(e) => self.state.set_error(format!("イベント更新エラー: {e}")),
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_sidebar_inline_edit(&mut self, cx: &mut Context<Self>) {
+        self.editing_sidebar_event = None;
+        cx.notify();
+    }
+
+    pub fn open_priority_dropdown(
+        &mut self,
+        circle_index: usize,
+        anchor: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        self.state.context_menu = None;
+        self.state.open_help_popover = None;
+        self.state.priority_dropdown = Some(PriorityDropdownState {
+            circle_index,
+            x: anchor.0,
+            y: anchor.1,
+        });
+        cx.notify();
+    }
+
+    pub fn open_context_menu(
+        &mut self,
+        position: (f32, f32),
+        items: Vec<ContextMenuItem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.priority_dropdown = None;
+        self.state.open_help_popover = None;
+        self.state.context_menu = Some(ContextMenuState {
+            x: position.0,
+            y: position.1,
+            title: None,
+            items,
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_help_popover(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.state.context_menu = None;
+        self.state.priority_dropdown = None;
+        if self.state.open_help_popover == Some(id) {
+            self.state.open_help_popover = None;
+        } else {
+            self.state.open_help_popover = Some(id);
+        }
+        cx.notify();
+    }
+
+    fn execute_context_menu_action(
+        &mut self,
+        action: ContextMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.context_menu = None;
+        match action {
+            ContextMenuAction::EventEdit(idx) => {
+                self.start_sidebar_inline_edit(idx, window, cx);
+            }
+            ContextMenuAction::EventToggleCompleted(idx) => {
+                match self.state.toggle_event_completed(idx) {
+                    Ok(completed) => self.state.set_info(if completed {
+                        "イベントを完了にしました"
+                    } else {
+                        "イベントの完了を解除しました"
+                    }),
+                    Err(e) => self.state.set_error(format!("完了切替エラー: {e}")),
+                }
+                cx.notify();
+            }
+            ContextMenuAction::EventRequestDelete(idx) => {
+                self.select_event_index(idx, cx);
+                self.state.confirm_delete_event = true;
+                cx.notify();
+            }
+            ContextMenuAction::CircleInsertAfter(idx) => {
+                match self.state.insert_circle_after(idx) {
+                    Ok(new_idx) => {
+                        self.select_circle_index(new_idx, cx);
+                        self.schedule_autosave(cx);
+                    }
+                    Err(e) => self.state.set_error(format!("サークル追加エラー: {e}")),
+                }
+            }
+            ContextMenuAction::CircleRequestDelete(idx) => {
+                self.select_circle_index(idx, cx);
+                self.state.confirm_delete_circle = true;
+                cx.notify();
+            }
+            ContextMenuAction::CircleMarkNeedsRecheck(idx) => {
+                if self.state.mark_circle_needs_recheck(idx).is_ok() {
+                    self.schedule_autosave(cx);
+                    self.state.set_info("再確認対象にしました");
+                }
+                cx.notify();
+            }
+            ContextMenuAction::CircleToggleAbsent(idx) => {
+                if self.state.toggle_circle_absent(idx).is_some() {
+                    self.schedule_autosave(cx);
+                }
+                cx.notify();
+            }
+            ContextMenuAction::CircleToggleFavorite(idx) => {
+                self.toggle_favorite(idx, cx);
+            }
+            ContextMenuAction::CircleOpenPriority(idx) => {
+                self.open_priority_dropdown(idx, (260.0, 140.0), cx);
+            }
+            ContextMenuAction::CircleExpandItems(idx) => {
+                self.select_circle_index(idx, cx);
+                self.state.expanded_circle_index = if self.state.expanded_circle_index == Some(idx)
+                {
+                    None
+                } else {
+                    Some(idx)
+                };
+                cx.notify();
+            }
+            ContextMenuAction::MapPlacePinFor(idx) => {
+                self.select_circle_index(idx, cx);
+                self.state.map_mode = MapMode::PlacePin;
+                self.switch_tab(ActiveTab::Map, window, cx);
+            }
+            ContextMenuAction::MapClearPinFor(idx) => {
+                if self.state.clear_pin_for_circle(idx).is_ok() {
+                    self.schedule_autosave(cx);
+                    self.state.set_info("ピンを解除しました");
+                }
+                cx.notify();
+            }
+            ContextMenuAction::MapAddCalibrationFromPin(idx) => {
+                match self.state.add_calibration_from_pin(idx) {
+                    Ok((space, x, y)) => {
+                        self.schedule_autosave(cx);
+                        self.state
+                            .set_info(format!("校正点を追加しました: {space} ({x:.4}, {y:.4})"));
+                    }
+                    Err(e) => self.state.set_error(format!("{e}")),
+                }
+                cx.notify();
+            }
+            ContextMenuAction::MapJumpToCircle(idx) => {
+                self.select_circle_index(idx, cx);
+                self.state.expanded_circle_index = Some(idx);
+                self.switch_tab(ActiveTab::Circles, window, cx);
+            }
+            ContextMenuAction::MapRemoveCalibration(idx) => {
+                if self.state.remove_calibration_point(idx).is_ok() {
+                    self.schedule_autosave(cx);
+                    self.state.set_info("校正点を削除しました");
+                }
+                cx.notify();
+            }
+            ContextMenuAction::Custom(_) => {}
+        }
     }
 
     pub fn select_circle_index(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1099,6 +1616,7 @@ impl EventAutoPinApp {
     fn save_event(&mut self, cx: &mut Context<Self>) {
         match self.state.save_current_event() {
             Ok(written) => {
+                self.autosave_pending = false;
                 self.confirm_discard_reload = false;
                 self.state.set_info(if written {
                     "event.json を保存しました（バックアップ作成済み）"
@@ -1115,12 +1633,251 @@ impl EventAutoPinApp {
         self.save_event(cx);
     }
 
+    fn on_tab_1(&mut self, _: &Tab1, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(ActiveTab::Queue, window, cx);
+    }
+
+    fn on_tab_2(&mut self, _: &Tab2, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(ActiveTab::Circles, window, cx);
+    }
+
+    fn on_tab_3(&mut self, _: &Tab3, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(ActiveTab::Map, window, cx);
+    }
+
+    fn on_tab_4(&mut self, _: &Tab4, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(ActiveTab::History, window, cx);
+    }
+
+    fn on_tab_5(&mut self, _: &Tab5, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(ActiveTab::Mobile, window, cx);
+    }
+
+    fn on_tab_6(&mut self, _: &Tab6, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(ActiveTab::Settings, window, cx);
+    }
+
+    fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        let pos = ActiveTab::ALL
+            .iter()
+            .position(|&t| t == self.state.active_tab)
+            .unwrap_or(0);
+        let next = ActiveTab::ALL[(pos + 1) % ActiveTab::ALL.len()];
+        self.switch_tab(next, window, cx);
+    }
+
+    fn on_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        let pos = ActiveTab::ALL
+            .iter()
+            .position(|&t| t == self.state.active_tab)
+            .unwrap_or(0);
+        let prev = ActiveTab::ALL[(pos + ActiveTab::ALL.len() - 1) % ActiveTab::ALL.len()];
+        self.switch_tab(prev, window, cx);
+    }
+
+    fn on_focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_next(cx);
+    }
+
+    fn on_focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_prev(cx);
+    }
+
+    fn on_run_pipeline(&mut self, _: &RunPipeline, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.active_tab != ActiveTab::Queue {
+            return;
+        }
+        let form = self.crawl_form(cx);
+        let check = form.check();
+        if !check.is_ok() {
+            if let Some(first_err) = check.errors.first() {
+                self.state
+                    .set_error(format!("巡回・解析を開始できません: {first_err}"));
+            }
+            cx.notify();
+            return;
+        }
+        let job = self.state.enqueue_run_pipeline(&form);
+        self.after_enqueue("巡回・解析", job, cx);
+    }
+
+    fn on_circle_prev(&mut self, _: &CirclePrev, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.active_tab != ActiveTab::Circles || self.state.viewer.is_some() {
+            cx.propagate();
+            return;
+        }
+        let order = self
+            .state
+            .filtered_circle_indices(&self.circle_search_input.read(cx).text().to_lowercase());
+        if order.is_empty() {
+            return;
+        }
+        let next_idx = match self
+            .state
+            .selected_circle_index
+            .and_then(|cur| order.iter().position(|&i| i == cur))
+        {
+            Some(pos) if pos > 0 => order[pos - 1],
+            Some(_) => order[0],
+            None => order[0],
+        };
+        self.select_circle_index(next_idx, cx);
+    }
+
+    fn on_circle_next(&mut self, _: &CircleNext, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.active_tab != ActiveTab::Circles || self.state.viewer.is_some() {
+            cx.propagate();
+            return;
+        }
+        let order = self
+            .state
+            .filtered_circle_indices(&self.circle_search_input.read(cx).text().to_lowercase());
+        if order.is_empty() {
+            return;
+        }
+        let next_idx = match self
+            .state
+            .selected_circle_index
+            .and_then(|cur| order.iter().position(|&i| i == cur))
+        {
+            Some(pos) if pos + 1 < order.len() => order[pos + 1],
+            Some(pos) => order[pos],
+            None => order[0],
+        };
+        self.select_circle_index(next_idx, cx);
+    }
+
+    fn on_toggle_circle_expand(
+        &mut self,
+        _: &ToggleCircleExpand,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.active_tab != ActiveTab::Circles || self.state.viewer.is_some() {
+            cx.propagate();
+            return;
+        }
+        if let Some(idx) = self.state.selected_circle_index {
+            if self.state.expanded_circle_index == Some(idx) {
+                self.state.expanded_circle_index = None;
+            } else {
+                self.state.expanded_circle_index = Some(idx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn on_rename_selected_event(
+        &mut self,
+        _: &RenameSelectedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(idx) = self.state.selected_event_index {
+            if self.sidebar_collapsed {
+                self.sidebar_collapsed = false;
+            }
+            self.start_sidebar_inline_edit(idx, window, cx);
+        }
+    }
+
+    fn on_delete_selected_event(
+        &mut self,
+        _: &DeleteSelectedEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.viewer.is_some() || self.editing_sidebar_event.is_some() {
+            cx.propagate();
+            return;
+        }
+        if self.state.selected_event_index.is_some() {
+            self.state.confirm_delete_event = true;
+            cx.notify();
+        }
+    }
+
+    fn pick_priority_by_slot(&mut self, slot: usize, cx: &mut Context<Self>) {
+        let Some(dd) = self.state.priority_dropdown.take() else {
+            return;
+        };
+        if let Some(opt) = PRIORITY_OPTIONS.get(slot)
+            && self.state.set_circle_priority(dd.circle_index, opt.value)
+        {
+            self.schedule_autosave(cx);
+        }
+        cx.notify();
+    }
+
+    fn on_priority_pick_1(
+        &mut self,
+        _: &PriorityPick1,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_priority_by_slot(0, cx);
+    }
+
+    fn on_priority_pick_2(
+        &mut self,
+        _: &PriorityPick2,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_priority_by_slot(1, cx);
+    }
+
+    fn on_priority_pick_3(
+        &mut self,
+        _: &PriorityPick3,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_priority_by_slot(2, cx);
+    }
+
+    fn on_priority_pick_4(
+        &mut self,
+        _: &PriorityPick4,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_priority_by_slot(3, cx);
+    }
+
+    /// Escape の6段階優先順位:
+    /// ①ヘルプポップオーバー → ②コンテキストメニュー → ③優先度ドロップダウン
+    /// → ④画像ビューア → ⑤マップ配置モード/ピン追加モーダル → ⑥展開中パネル・インライン編集・フォーム
     fn on_close_overlay(&mut self, _: &CloseOverlay, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.viewer.is_some() {
+        if self.state.open_help_popover.take().is_some()
+            || self.state.context_menu.take().is_some()
+            || self.state.priority_dropdown.take().is_some()
+        {
+            cx.notify();
+        } else if self.state.viewer.is_some() {
             self.state.close_viewer();
             cx.notify();
-        } else if self.show_new_event_form || self.show_add_circle_form || self.show_event_meta_form
+        } else if self.state.map_dragging_pin.take().is_some()
+            || self.state.map_pin_add_modal.take().is_some()
         {
+            cx.notify();
+        } else if self.state.active_tab == ActiveTab::Map
+            && self.state.map_mode != MapMode::SelectPin
+        {
+            self.state.map_mode = MapMode::SelectPin;
+            cx.notify();
+        } else if self.editing_sidebar_event.is_some() {
+            self.cancel_sidebar_inline_edit(cx);
+        } else if self.state.expanded_circle_index.take().is_some() {
+            cx.notify();
+        } else if self.state.confirm_delete_event
+            || self.state.confirm_delete_circle
+            || self.show_new_event_form
+            || self.show_add_circle_form
+            || self.show_event_meta_form
+        {
+            self.state.confirm_delete_event = false;
+            self.state.confirm_delete_circle = false;
             self.show_new_event_form = false;
             self.show_add_circle_form = false;
             self.show_event_meta_form = false;
@@ -1146,6 +1903,7 @@ impl EventAutoPinApp {
     fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
         match self.state.reload_from_disk() {
             Ok(()) => {
+                self.autosave_pending = false;
                 self.confirm_discard_reload = false;
                 self.sync_event_meta_inputs(cx);
                 self.sync_circle_inputs(cx);
@@ -1158,6 +1916,40 @@ impl EventAutoPinApp {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sidebar_collapsed {
+            return div()
+                .w(px(36.0))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_center()
+                .py_2()
+                .gap_2()
+                .bg(rgb(BG_SURFACE))
+                .border_r_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(
+                    div()
+                        .id("btn-sidebar-expand")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar_collapsed = false;
+                            cx.notify();
+                        }))
+                        .child("☰"),
+                );
+        }
+
         let query = self.event_search_input.read(cx).text().to_lowercase();
         let filtered: Vec<(usize, &crate::state::EventListItem)> = self
             .state
@@ -1168,12 +1960,13 @@ impl EventAutoPinApp {
                 query.is_empty()
                     || ev.name.to_lowercase().contains(&query)
                     || ev.date.to_lowercase().contains(&query)
+                    || ev.venue.to_lowercase().contains(&query)
                     || ev.entry.dir_name.to_lowercase().contains(&query)
             })
             .collect();
 
         div()
-            .w(px(270.0))
+            .w(px(224.0))
             .h_full()
             .flex_none()
             .flex()
@@ -1183,7 +1976,8 @@ impl EventAutoPinApp {
             .border_color(rgb(BORDER_SUBTLE))
             .child(
                 div()
-                    .p_3()
+                    .px_2()
+                    .py_2()
                     .border_b_1()
                     .border_color(rgb(BORDER_SUBTLE))
                     .flex()
@@ -1194,12 +1988,40 @@ impl EventAutoPinApp {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_1()
                             .child(
                                 div()
-                                    .text_base()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child("Event AutoPin"),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id("btn-sidebar-collapse")
+                                            .w(px(24.0))
+                                            .h(px(24.0))
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_sm()
+                                            .text_color(rgb(TEXT_SECONDARY))
+                                            .hover(|s| {
+                                                s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.sidebar_collapsed = true;
+                                                cx.notify();
+                                            }))
+                                            .child("☰"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child("イベント一覧"),
+                                    ),
                             )
                             .child(btn_primary("btn-new-event-toggle", "+ 新規").on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1209,8 +2031,47 @@ impl EventAutoPinApp {
                             )),
                     )
                     .child(self.event_search_input.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(3.0))
+                            .children(EventSortOrder::ALL.into_iter().map(|order| {
+                                let active = self.state.event_sort == order;
+                                div()
+                                    .id(("ev-sort", order as usize))
+                                    .px(px(5.0))
+                                    .py(px(2.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if active {
+                                        rgb(ACCENT)
+                                    } else {
+                                        rgb(BG_ELEVATED)
+                                    })
+                                    .text_color(if active {
+                                        rgb(0xffffff)
+                                    } else {
+                                        rgb(TEXT_MUTED)
+                                    })
+                                    .hover(|s| {
+                                        if active {
+                                            s
+                                        } else {
+                                            s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state.set_event_sort(order);
+                                        cx.notify();
+                                    }))
+                                    .child(order.label())
+                            })),
+                    )
                     .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
-                        "イベント {} / {} 件",
+                        "{} / {} 件",
                         filtered.len(),
                         self.state.events.len()
                     ))),
@@ -1218,13 +2079,13 @@ impl EventAutoPinApp {
             .when(self.show_new_event_form, |el| {
                 el.child(
                     div()
-                        .p_3()
+                        .p_2()
                         .bg(rgb(BG_ELEVATED))
                         .border_b_1()
                         .border_color(rgb(BORDER_STRONG))
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap_1()
                         .child(
                             div()
                                 .text_xs()
@@ -1239,7 +2100,7 @@ impl EventAutoPinApp {
                         .child(
                             div()
                                 .flex()
-                                .gap_2()
+                                .gap_1()
                                 .child(btn_primary("btn-create-event", "作成").on_click(
                                     cx.listener(|this, _, _, cx| {
                                         let name = this.new_event_name.read(cx).text().to_string();
@@ -1291,6 +2152,62 @@ impl EventAutoPinApp {
                     .gap_1()
                     .children(filtered.into_iter().map(|(orig_idx, ev)| {
                         let selected = self.state.selected_event_index == Some(orig_idx);
+                        let is_editing = self.editing_sidebar_event == Some(orig_idx);
+
+                        if is_editing {
+                            return div()
+                                .id(("ev-row-edit", orig_idx))
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(BG_ELEVATED))
+                                .border_1()
+                                .border_color(rgb(ACCENT))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(self.sidebar_edit_name.clone())
+                                .child(self.sidebar_edit_date.clone())
+                                .child(self.sidebar_edit_venue.clone())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(
+                                            btn_primary("btn-sidebar-edit-save", "保存").on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.commit_sidebar_inline_edit(cx);
+                                                }),
+                                            ),
+                                        )
+                                        .child(btn("btn-sidebar-edit-cancel", "取消").on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.cancel_sidebar_inline_edit(cx);
+                                            }),
+                                        )),
+                                );
+                        }
+
+                        let completed = ev.completed;
+                        let total = ev.circles_count;
+                        let bought = ev.bought_count.min(total);
+                        let couldnt = ev.couldnt_buy_count.min(total.saturating_sub(bought));
+                        let bought_ratio = if total > 0 {
+                            bought as f32 / total as f32
+                        } else {
+                            0.0
+                        };
+                        let couldnt_ratio = if total > 0 {
+                            couldnt as f32 / total as f32
+                        } else {
+                            0.0
+                        };
+                        let meta_line = match (ev.date.is_empty(), ev.venue.is_empty()) {
+                            (false, false) => format!("{} ・ {}", ev.date, ev.venue),
+                            (false, true) => ev.date.clone(),
+                            (true, false) => ev.venue.clone(),
+                            (true, true) => "日付未設定".to_string(),
+                        };
+
                         div()
                             .id(("ev-row", orig_idx))
                             .p_2()
@@ -1298,6 +2215,8 @@ impl EventAutoPinApp {
                             .cursor_pointer()
                             .bg(if selected {
                                 rgb(BG_SELECTED)
+                            } else if completed {
+                                rgb(BG_COMPLETED)
                             } else {
                                 rgb(BG_SURFACE)
                             })
@@ -1308,46 +2227,214 @@ impl EventAutoPinApp {
                                 rgb(BORDER_SUBTLE)
                             })
                             .hover(|s| s.bg(rgb(BG_HOVER)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_event_index(orig_idx, cx);
+                            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                                if ev.click_count() >= 2 {
+                                    this.start_sidebar_inline_edit(orig_idx, window, cx);
+                                } else {
+                                    this.select_event_index(orig_idx, cx);
+                                }
                             }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    let pos =
+                                        (f32::from(event.position.x), f32::from(event.position.y));
+                                    this.open_context_menu(
+                                        pos,
+                                        vec![
+                                            ContextMenuItem {
+                                                label: "名前・日付・会場を編集 (F2)".into(),
+                                                action: ContextMenuAction::EventEdit(orig_idx),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: if completed {
+                                                    "完了フラグを解除".into()
+                                                } else {
+                                                    "イベントを完了にする".into()
+                                                },
+                                                action: ContextMenuAction::EventToggleCompleted(
+                                                    orig_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: "イベントを削除（退避）".into(),
+                                                action: ContextMenuAction::EventRequestDelete(
+                                                    orig_idx,
+                                                ),
+                                                danger: true,
+                                            },
+                                        ],
+                                        cx,
+                                    );
+                                }),
+                            )
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id(("ev-done-toggle", orig_idx))
+                                            .w(px(18.0))
+                                            .h(px(18.0))
+                                            .flex_none()
+                                            .rounded_sm()
+                                            .border_1()
+                                            .border_color(if completed {
+                                                rgb(SUCCESS)
+                                            } else {
+                                                rgb(BORDER_STRONG)
+                                            })
+                                            .bg(if completed {
+                                                rgb(SUCCESS).opacity(0.2)
+                                            } else {
+                                                rgb(BG_ELEVATED)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(if completed {
+                                                rgb(SUCCESS)
+                                            } else {
+                                                rgb(TEXT_MUTED)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if let Err(e) =
+                                                    this.state.toggle_event_completed(orig_idx)
+                                                {
+                                                    this.state
+                                                        .set_error(format!("完了切替エラー: {e}"));
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(if completed { "✓" } else { "" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(if completed {
+                                                rgb(TEXT_MUTED)
+                                            } else {
+                                                rgb(TEXT_PRIMARY)
+                                            })
+                                            .overflow_hidden()
+                                            .child(ev.name.clone()),
+                                    )
+                                    .when(ev.from_mobile, |d| {
+                                        d.child(badge("モバイルから", rgb(ACCENT)))
+                                    }),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
                                     .gap_1()
+                                    .text_xs()
+                                    .text_color(if completed {
+                                        rgb(TEXT_MUTED)
+                                    } else {
+                                        rgb(TEXT_SECONDARY)
+                                    })
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .flex_1()
+                                            .min_w_0()
                                             .overflow_hidden()
-                                            .child(ev.name.clone()),
+                                            .child(meta_line),
                                     )
-                                    .when(ev.completed, |d| d.child(badge("済", rgb(SUCCESS)))),
+                                    .child(format!("{total}件")),
+                            )
+                            .when(total > 0, |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .bg(rgb(PROGRESS_TRACK))
+                                        .flex()
+                                        .flex_row()
+                                        .when(bought > 0, |bar| {
+                                            bar.child(
+                                                div()
+                                                    .h_full()
+                                                    .w(relative(bought_ratio))
+                                                    .bg(rgb(SUCCESS)),
+                                            )
+                                        })
+                                        .when(couldnt > 0, |bar| {
+                                            bar.child(
+                                                div()
+                                                    .h_full()
+                                                    .w(relative(couldnt_ratio))
+                                                    .bg(rgb(DANGER)),
+                                            )
+                                        }),
+                                )
+                            })
+                    })),
+            )
+            .when(
+                self.state.confirm_delete_event && self.state.current_event.is_some(),
+                |el| {
+                    el.child(
+                        div()
+                            .p_2()
+                            .bg(rgb(DANGER).opacity(0.14))
+                            .border_t_1()
+                            .border_color(rgb(DANGER))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("選択中イベントを退避削除しますか？"),
                             )
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(if ev.date.is_empty() {
-                                        "日付未設定".to_string()
-                                    } else {
-                                        ev.date.clone()
-                                    })
-                                    .child(format!(
-                                        "{}件 / ピン{} / 買{}",
-                                        ev.circles_count, ev.pins_count, ev.bought_count
+                                    .gap_1()
+                                    .child(btn_danger("btn-sidebar-del-confirm", "退避削除").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            match this.state.delete_current_event() {
+                                                Ok(dir) => {
+                                                    this.show_event_meta_form = false;
+                                                    this.sync_event_meta_inputs(cx);
+                                                    this.sync_circle_inputs(cx);
+                                                    this.state.set_info(format!(
+                                                        "イベント {dir} をバックアップ領域へ退避しました"
+                                                    ));
+                                                }
+                                                Err(e) => {
+                                                    this.state.set_error(format!("削除失敗: {e}"));
+                                                }
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(btn("btn-sidebar-del-cancel", "取消").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.state.confirm_delete_event = false;
+                                            cx.notify();
+                                        }),
                                     )),
-                            )
-                    })),
+                            ),
+                    )
+                },
             )
     }
 
@@ -1365,19 +2452,34 @@ impl EventAutoPinApp {
                 }
             })
             .unwrap_or_else(|| "イベント未選択".into());
+        let circle_count = self
+            .state
+            .current_event
+            .as_ref()
+            .map(|ev| ev.document.circles().len());
+
+        let (save_label, save_color) = if self.autosave_pending {
+            ("保存中...", WARNING)
+        } else if self.state.dirty {
+            ("未保存", WARNING)
+        } else if self.state.current_event.is_some() {
+            ("保存済", TEXT_MUTED)
+        } else {
+            ("", TEXT_MUTED)
+        };
 
         div()
             .w_full()
-            .px_4()
-            .py_2()
             .bg(rgb(BG_SURFACE))
             .border_b_1()
             .border_color(rgb(BORDER_SUBTLE))
             .flex()
             .flex_col()
-            .gap_2()
             .child(
+                // 1段のフラットなタブバー + 右側のコンパクトなイベント名・保存状態・再読込
                 div()
+                    .w_full()
+                    .px_3()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1386,45 +2488,105 @@ impl EventAutoPinApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
+                            .gap_1()
+                            .children(ActiveTab::ALL.into_iter().map(|tab| {
+                                let active = self.state.active_tab == tab;
+                                let label = if tab == ActiveTab::Circles {
+                                    match circle_count {
+                                        Some(n) => format!("{} ({n})", tab.label()),
+                                        None => tab.label().to_string(),
+                                    }
+                                } else {
+                                    tab.label().to_string()
+                                };
                                 div()
-                                    .text_base()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(current_title),
-                            )
-                            .when(self.state.dirty, |d| d.child(badge("未保存", rgb(WARNING))))
-                            .when(!self.state.extras.foreign_instances.is_empty(), |d| {
-                                d.child(badge("別の Event AutoPin が起動中", rgb(DANGER)))
-                            }),
+                                    .id(("tab", tab as usize))
+                                    .px_3()
+                                    .py_2()
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .font_weight(if active {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .border_b_2()
+                                    .border_color(if active {
+                                        rgb(ACCENT)
+                                    } else {
+                                        rgb(BG_SURFACE)
+                                    })
+                                    .text_color(if active {
+                                        rgb(TEXT_PRIMARY)
+                                    } else {
+                                        rgb(TEXT_SECONDARY)
+                                    })
+                                    .hover(|s| {
+                                        if active {
+                                            s
+                                        } else {
+                                            s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.switch_tab(tab, window, cx);
+                                    }))
+                                    .child(label)
+                            })),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(self.state.current_event.is_some(), |d| {
-                                d.child(btn("btn-event-meta", "イベント情報").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.show_event_meta_form = !this.show_event_meta_form;
-                                        if this.show_event_meta_form {
-                                            this.sync_event_meta_inputs(cx);
-                                        }
-                                        cx.notify();
-                                    }),
-                                ))
+                            .when(!self.state.extras.foreign_instances.is_empty(), |d| {
+                                d.child(badge("別インスタンス起動中", rgb(DANGER)))
                             })
-                            .child(btn_primary("btn-save", "保存 (Ctrl+S)").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.save_event(cx);
-                                }),
-                            ))
+                            .when(self.state.current_event.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .id("btn-event-meta")
+                                        .px_2()
+                                        .py(px(3.0))
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .hover(|s| {
+                                            s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_event_meta_form = !this.show_event_meta_form;
+                                            if this.show_event_meta_form {
+                                                this.sync_event_meta_inputs(cx);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(current_title.clone()),
+                                )
+                            })
+                            .when(!save_label.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id("btn-save")
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(rgb(save_color))
+                                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_event(cx);
+                                        }))
+                                        .child(save_label),
+                                )
+                            })
                             .child(if self.confirm_discard_reload && self.state.dirty {
                                 div()
                                     .flex()
-                                    .gap_2()
-                                    .child(btn_danger("btn-reload-discard", "変更を破棄して再読込").on_click(
+                                    .gap_1()
+                                    .child(btn_danger("btn-reload-discard", "破棄して再読込").on_click(
                                         cx.listener(|this, _, _, cx| this.reload_from_disk(cx)),
                                     ))
                                     .child(btn("btn-reload-cancel", "取消").on_click(
@@ -1435,70 +2597,42 @@ impl EventAutoPinApp {
                                         }),
                                     ))
                             } else {
-                                div().child(btn("btn-reload", "再読込 (F5)").on_click(
-                                    cx.listener(|this, _, _, cx| this.request_reload(cx)),
-                                ))
+                                div().child(
+                                    div()
+                                        .id("btn-reload")
+                                        .px_2()
+                                        .py(px(3.0))
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .hover(|s| {
+                                            s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.request_reload(cx);
+                                        }))
+                                        .child("↻ 再読込"),
+                                )
                             }),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children(ActiveTab::ALL.into_iter().map(|tab| {
-                        let active = self.state.active_tab == tab;
-                        div()
-                            .id(("tab", tab as usize))
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_sm()
-                            .font_weight(if active {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .bg(if active {
-                                rgb(ACCENT)
-                            } else {
-                                rgb(BG_ELEVATED)
-                            })
-                            .text_color(if active {
-                                rgb(0xffffff)
-                            } else {
-                                rgb(TEXT_SECONDARY)
-                            })
-                            .hover(|s| {
-                                if active {
-                                    s
-                                } else {
-                                    s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.active_tab = tab;
-                                if tab == ActiveTab::Queue {
-                                    this.state.refresh_queue();
-                                } else if tab == ActiveTab::Settings {
-                                    this.state.reload_settings();
-                                    this.sync_settings_inputs(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .child(tab.label())
-                    })),
             )
             .when(self.show_event_meta_form && self.state.current_event.is_some(), |el| {
                 let completed = self
                     .state
                     .current_event
                     .as_ref()
-                    .and_then(|ev| ev.document.event().get("completed").and_then(serde_json::Value::as_bool))
+                    .and_then(|ev| {
+                        ev.document
+                            .event()
+                            .get("completed")
+                            .and_then(serde_json::Value::as_bool)
+                    })
                     .unwrap_or(false);
                 el.child(
                     div()
+                        .mx_3()
+                        .mb_2()
                         .p_3()
                         .rounded_md()
                         .bg(rgb(BG_ELEVATED))
@@ -1531,25 +2665,6 @@ impl EventAutoPinApp {
                                     div()
                                         .flex()
                                         .gap_2()
-                                        .child(btn_primary("btn-apply-ev-meta", "イベント情報を反映").on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                let name = this.edit_event_name.read(cx).text().to_string();
-                                                let date = this.edit_event_date.read(cx).text().to_string();
-                                                let venue = this.edit_event_venue.read(cx).text().to_string();
-                                                let url = this.edit_event_url.read(cx).text().to_string();
-                                                let memo = this.edit_event_memo.read(cx).text().to_string();
-                                                match this.state.update_current_event_meta(
-                                                    &name, &date, &venue, &url, &memo, completed,
-                                                ) {
-                                                    Ok(()) => {
-                                                        this.show_event_meta_form = false;
-                                                        this.state.set_info("イベント情報を更新しました（Ctrl+Sで保存）");
-                                                    }
-                                                    Err(e) => this.state.set_error(format!("{e}")),
-                                                }
-                                                cx.notify();
-                                            }),
-                                        ))
                                         .child(
                                             btn(
                                                 "btn-toggle-ev-completed",
@@ -1560,17 +2675,38 @@ impl EventAutoPinApp {
                                                 },
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                let name = this.edit_event_name.read(cx).text().to_string();
-                                                let date = this.edit_event_date.read(cx).text().to_string();
-                                                let venue = this.edit_event_venue.read(cx).text().to_string();
-                                                let url = this.edit_event_url.read(cx).text().to_string();
-                                                let memo = this.edit_event_memo.read(cx).text().to_string();
-                                                let _ = this.state.update_current_event_meta(
-                                                    &name, &date, &venue, &url, &memo, !completed,
-                                                );
+                                                let name =
+                                                    this.edit_event_name.read(cx).text().to_string();
+                                                let date =
+                                                    this.edit_event_date.read(cx).text().to_string();
+                                                let venue = this
+                                                    .edit_event_venue
+                                                    .read(cx)
+                                                    .text()
+                                                    .to_string();
+                                                let url =
+                                                    this.edit_event_url.read(cx).text().to_string();
+                                                let memo =
+                                                    this.edit_event_memo.read(cx).text().to_string();
+                                                if this
+                                                    .state
+                                                    .update_current_event_meta(
+                                                        &name, &date, &venue, &url, &memo,
+                                                        !completed,
+                                                    )
+                                                    .is_ok()
+                                                {
+                                                    this.schedule_autosave(cx);
+                                                }
                                                 cx.notify();
                                             })),
-                                        ),
+                                        )
+                                        .child(btn("btn-close-ev-meta", "閉じる").on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.show_event_meta_form = false;
+                                                cx.notify();
+                                            }),
+                                        )),
                                 )
                                 .child(if self.state.confirm_delete_event {
                                     div()
@@ -1617,6 +2753,8 @@ impl EventAutoPinApp {
                 };
                 el.child(
                     div()
+                        .mx_3()
+                        .mb_2()
                         .px_3()
                         .py_1()
                         .rounded_md()
@@ -1642,15 +2780,421 @@ impl EventAutoPinApp {
                 )
             })
     }
+
+    /// 全タブ共通の折りたたみ式・色分けログドロワー。
+    fn render_log_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let log_count = self.state.queue_logs.len();
+        let history_lines = if self.log_drawer_expanded {
+            self.state.reprocess_history_lines(40)
+        } else {
+            Vec::new()
+        };
+        let latest_preview = self
+            .state
+            .queue_logs
+            .last()
+            .map(|(jid, _, level, msg)| {
+                let color = match level.as_str() {
+                    "error" => DANGER,
+                    "warn" => WARNING,
+                    _ => SUCCESS,
+                };
+                (color, format!("[#{jid} {level}] {msg}"))
+            })
+            .unwrap_or((TEXT_MUTED, "ログはありません".to_string()));
+
+        div()
+            .w_full()
+            .flex_none()
+            .bg(rgb(BG_SURFACE))
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("btn-toggle-log-drawer")
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.log_drawer_expanded = !this.log_drawer_expanded;
+                                if this.log_drawer_expanded {
+                                    this.state.refresh_queue();
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(if self.log_drawer_expanded {
+                                        format!("▼ ログ ({log_count})")
+                                    } else {
+                                        format!("▲ ログ ({log_count})")
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(latest_preview.0)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_xs()
+                                    .text_color(rgb(latest_preview.0))
+                                    .child(latest_preview.1),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("btn-refresh-log-drawer")
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.refresh_queue();
+                                cx.notify();
+                            }))
+                            .child("更新"),
+                    ),
+            )
+            .when(self.log_drawer_expanded, |el| {
+                let logs = self.state.queue_logs.clone();
+                el.child(
+                    div()
+                        .id("log-drawer-scroll")
+                        .w_full()
+                        .h(px(190.0))
+                        .overflow_y_scroll()
+                        .px_3()
+                        .py_2()
+                        .bg(rgb(BG_BASE))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .when(logs.is_empty() && history_lines.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("ログはまだありません"),
+                            )
+                        })
+                        .children(
+                            logs.into_iter()
+                                .rev()
+                                .take(80)
+                                .map(|(jid, _at, level, msg)| {
+                                    let lvl_color = match level.as_str() {
+                                        "error" => rgb(DANGER),
+                                        "warn" => rgb(WARNING),
+                                        _ => rgb(SUCCESS),
+                                    };
+                                    div()
+                                        .text_xs()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_color(lvl_color)
+                                                .child(format!("[#{jid} {level}]")),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .child(msg),
+                                        )
+                                }),
+                        )
+                        .when(!history_lines.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .mt_2()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("X URL 再処理履歴"),
+                            )
+                            .children(history_lines.into_iter().map(|(state, line)| {
+                                let color = match state {
+                                    ReprocessState::Succeeded => rgb(SUCCESS),
+                                    ReprocessState::Failed => rgb(DANGER),
+                                    ReprocessState::Running => rgb(ACCENT),
+                                    ReprocessState::Accepted => rgb(WARNING),
+                                };
+                                div().text_xs().text_color(color).child(line)
+                            }))
+                        }),
+                )
+            })
+    }
+
+    fn render_help_popover(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, body) = match id {
+            "shortcuts" => (
+                "キーボードショートカット",
+                "Alt+1〜6: タブ切替 / Ctrl+Tab: 次タブ / Tab・Shift+Tab: フォーカス移動 / Ctrl+S: 保存 / F5: 再読込 / F2: イベント編集 / Esc: 閉じる",
+            ),
+            _ => ("ヘルプ", id),
+        };
+        div()
+            .id("help-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgb(BG_OVERLAY_BACKDROP).opacity(0.25))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.open_help_popover = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("help-popover-card")
+                    .absolute()
+                    .top(px(52.0))
+                    .right(px(24.0))
+                    .w(px(360.0))
+                    .p_3()
+                    .rounded_md()
+                    .bg(rgb(BG_ELEVATED))
+                    .border_1()
+                    .border_color(rgb(BORDER_STRONG))
+                    .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-close-help-popover")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.open_help_popover = None;
+                                        cx.notify();
+                                    }))
+                                    .child("✕"),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(body)),
+            )
+    }
+
+    fn render_context_menu(
+        &self,
+        menu: ContextMenuState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (x, y) = (menu.x, menu.y);
+        div()
+            .id("context-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.state.context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.state.context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("context-menu-popup")
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .min_w(px(180.0))
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(BG_ELEVATED))
+                    .border_1()
+                    .border_color(rgb(BORDER_STRONG))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .flex()
+                    .flex_col()
+                    .when_some(menu.title, |d, title| {
+                        d.child(
+                            div()
+                                .px_3()
+                                .py(px(4.0))
+                                .border_b_1()
+                                .border_color(rgb(BORDER_SUBTLE))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child(title),
+                        )
+                    })
+                    .children(menu.items.into_iter().enumerate().map(|(i, item)| {
+                        let action = item.action;
+                        let danger = item.danger;
+                        div()
+                            .id(("ctx-menu-item", i))
+                            .px_3()
+                            .py(px(6.0))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(if danger {
+                                rgb(DANGER)
+                            } else {
+                                rgb(TEXT_PRIMARY)
+                            })
+                            .hover(|s| s.bg(rgb(BG_HOVER)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.execute_context_menu_action(action.clone(), window, cx);
+                            }))
+                            .child(item.label)
+                    })),
+            )
+    }
+
+    fn render_priority_dropdown(
+        &self,
+        dd: PriorityDropdownState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (x, y) = (dd.x, dd.y);
+        let circle_index = dd.circle_index;
+        div()
+            .id("priority-dropdown-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.state.priority_dropdown = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("priority-dropdown-popup")
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(150.0))
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(BG_ELEVATED))
+                    .border_1()
+                    .border_color(rgb(BORDER_STRONG))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .flex()
+                    .flex_col()
+                    .children(PRIORITY_OPTIONS.iter().enumerate().map(|(i, opt)| {
+                        let val = opt.value;
+                        div()
+                            .id(("prio-dd-opt", i))
+                            .px_2()
+                            .py(px(5.0))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .hover(|s| s.bg(rgb(BG_HOVER)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.priority_dropdown = None;
+                                if this.state.set_circle_priority(circle_index, val) {
+                                    this.schedule_autosave(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(10.0))
+                                    .h(px(10.0))
+                                    .rounded_full()
+                                    .bg(rgb(opt.color)),
+                            )
+                            .child(format!("{}: {}", i + 1, opt.label))
+                    }))
+                    .child(
+                        div()
+                            .id("prio-dd-clear")
+                            .px_2()
+                            .py(px(5.0))
+                            .cursor_pointer()
+                            .border_t_1()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.priority_dropdown = None;
+                                if this.state.clear_circle_priority(circle_index) {
+                                    this.schedule_autosave(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child("未設定に戻す"),
+                    ),
+            )
+    }
 }
 
 impl Render for EventAutoPinApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: gpui::AnyElement = match self.state.active_tab {
+            ActiveTab::Queue => views::queue::render(self, window, cx).into_any_element(),
             ActiveTab::Circles => views::circles::render(self, window, cx).into_any_element(),
             ActiveTab::Map => views::map::render(self, window, cx).into_any_element(),
             ActiveTab::History => views::history::render(self, window, cx).into_any_element(),
-            ActiveTab::Queue => views::queue::render(self, window, cx).into_any_element(),
             ActiveTab::Mobile => views::mobile::render(self, window, cx).into_any_element(),
             ActiveTab::Settings => views::settings::render(self, window, cx).into_any_element(),
         };
@@ -1664,11 +3208,34 @@ impl Render for EventAutoPinApp {
             .bg(rgb(BG_BASE))
             .text_color(rgb(TEXT_PRIMARY))
             .track_focus(&self.focus_handle)
+            .when(self.state.priority_dropdown.is_some(), |d| {
+                d.key_context("PriorityDropdown")
+            })
             .on_action(cx.listener(Self::on_save_action))
             .on_action(cx.listener(Self::on_close_overlay))
             .on_action(cx.listener(Self::on_reload_action))
             .on_action(cx.listener(Self::on_viewer_prev))
             .on_action(cx.listener(Self::on_viewer_next))
+            .on_action(cx.listener(Self::on_tab_1))
+            .on_action(cx.listener(Self::on_tab_2))
+            .on_action(cx.listener(Self::on_tab_3))
+            .on_action(cx.listener(Self::on_tab_4))
+            .on_action(cx.listener(Self::on_tab_5))
+            .on_action(cx.listener(Self::on_tab_6))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_prev_tab))
+            .on_action(cx.listener(Self::on_focus_next))
+            .on_action(cx.listener(Self::on_focus_prev))
+            .on_action(cx.listener(Self::on_run_pipeline))
+            .on_action(cx.listener(Self::on_circle_prev))
+            .on_action(cx.listener(Self::on_circle_next))
+            .on_action(cx.listener(Self::on_toggle_circle_expand))
+            .on_action(cx.listener(Self::on_rename_selected_event))
+            .on_action(cx.listener(Self::on_delete_selected_event))
+            .on_action(cx.listener(Self::on_priority_pick_1))
+            .on_action(cx.listener(Self::on_priority_pick_2))
+            .on_action(cx.listener(Self::on_priority_pick_3))
+            .on_action(cx.listener(Self::on_priority_pick_4))
             .flex()
             .flex_row()
             .child(self.render_sidebar(cx))
@@ -1680,10 +3247,20 @@ impl Render for EventAutoPinApp {
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(cx))
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(content)),
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+                    .child(self.render_log_drawer(cx)),
             )
             .when(self.state.viewer.is_some(), |el| {
                 el.child(views::image_viewer::render(self, cx))
+            })
+            .when_some(self.state.priority_dropdown, |el, dd| {
+                el.child(self.render_priority_dropdown(dd, cx))
+            })
+            .when_some(self.state.context_menu.clone(), |el, menu| {
+                el.child(self.render_context_menu(menu, cx))
+            })
+            .when_some(self.state.open_help_popover, |el, id| {
+                el.child(self.render_help_popover(id, cx))
             })
     }
 }
@@ -1712,6 +3289,66 @@ mod tests {
             assert_eq!(app.reprocess_url_input.read(cx).text(), url);
             app.select_circle_index(1, cx);
             assert!(app.reprocess_url_input.read(cx).text().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn tab_shortcuts_and_escape_hierarchy_work(cx: &mut gpui::TestAppContext) {
+        cx.update(bind_app_keys);
+        let dir = tempfile::tempdir().expect("作業領域");
+        let state = AppState::load(dir.path().to_path_buf());
+        let (view, cx) = cx.add_window_view(move |_, cx| EventAutoPinApp::with_state(state, cx));
+        let focus = view.read_with(cx, |app, _| app.focus_handle.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.state.active_tab, ActiveTab::Queue);
+        });
+
+        cx.dispatch_action(Tab2);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.state.active_tab, ActiveTab::Circles);
+        });
+
+        cx.dispatch_action(NextTab);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.state.active_tab, ActiveTab::Map);
+        });
+
+        // Escape の優先順位: ヘルプ → コンテキストメニュー → 優先度ドロップダウン → マップ配置モード
+        view.update(cx, |app, cx| {
+            app.state.map_mode = MapMode::PlacePin;
+            app.open_priority_dropdown(0, (10.0, 10.0), cx);
+            app.state.context_menu = Some(ContextMenuState {
+                x: 20.0,
+                y: 20.0,
+                title: None,
+                items: Vec::new(),
+            });
+            app.state.open_help_popover = Some("shortcuts");
+        });
+
+        cx.dispatch_action(CloseOverlay);
+        view.read_with(cx, |app, _| {
+            assert!(app.state.open_help_popover.is_none());
+            assert!(app.state.context_menu.is_some());
+        });
+
+        cx.dispatch_action(CloseOverlay);
+        view.read_with(cx, |app, _| {
+            assert!(app.state.context_menu.is_none());
+            assert!(app.state.priority_dropdown.is_some());
+        });
+
+        cx.dispatch_action(CloseOverlay);
+        view.read_with(cx, |app, _| {
+            assert!(app.state.priority_dropdown.is_none());
+            assert_eq!(app.state.map_mode, MapMode::PlacePin);
+        });
+
+        cx.dispatch_action(CloseOverlay);
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.state.map_mode, MapMode::SelectPin);
         });
     }
 }

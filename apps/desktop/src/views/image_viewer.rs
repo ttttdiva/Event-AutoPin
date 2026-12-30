@@ -1,6 +1,9 @@
 //! 画像ビューアオーバーレイ（拡大縮小・前後切替・Rust デコード・原寸情報表示）。
 
-use gpui::{Context, IntoElement, div, img, prelude::*, px, rgb, rgba};
+use gpui::{
+    Context, IntoElement, MouseButton, ScrollDelta, ScrollEvent, div, img, prelude::*, px, rgb,
+    rgba,
+};
 
 use crate::app::{EventAutoPinApp, ZoomChange};
 use crate::theme::{
@@ -17,7 +20,7 @@ pub fn render(app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> i
     };
 
     let decoded = app.request_image(&current.path, 2400, cx);
-    let (w, h, meta_text) = if let Some(d) = &decoded {
+    let (w, h, fit_scale, meta_text) = if let Some(d) = &decoded {
         let base_w = d.decoded_width as f32;
         let base_h = d.decoded_height as f32;
         let fit = (960.0 / base_w.max(1.0))
@@ -26,10 +29,16 @@ pub fn render(app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> i
         (
             base_w * fit * viewer.zoom,
             base_h * fit * viewer.zoom,
+            fit,
             format!("原寸 {}x{}", d.orig_width, d.orig_height),
         )
     } else {
-        (480.0, 360.0, "デコード中...".to_string())
+        (480.0, 360.0, 1.0, "デコード中...".to_string())
+    };
+    let toggle_zoom_target = if (viewer.zoom - 1.0).abs() < 0.08 {
+        (1.0 / fit_scale.max(0.25)).clamp(1.75, 4.0)
+    } else {
+        1.0
     };
     let total = viewer.images.len();
     let idx_disp = viewer.current_index + 1;
@@ -46,6 +55,13 @@ pub fn render(app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> i
         .flex()
         .flex_col()
         .gap_3()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.state.close_viewer();
+                cx.notify();
+            }),
+        )
         .child(
             div()
                 .p_3()
@@ -57,6 +73,7 @@ pub fn render(app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> i
                 .items_center()
                 .justify_between()
                 .gap_3()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     // 題名が長くても、右の操作ボタン（閉じる）を押し出さない。題名だけを省略表示する。
                     div()
@@ -137,10 +154,43 @@ pub fn render(app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> i
                 .flex()
                 .items_center()
                 .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.state.close_viewer();
+                        cx.notify();
+                    }),
+                )
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                    if !ev.modifiers.control {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let delta_y = match ev.delta {
+                        ScrollDelta::Lines(pt) => pt.y,
+                        ScrollDelta::Pixels(pt) => f32::from(pt.y),
+                    };
+                    if let Some(v) = &mut this.state.viewer {
+                        let factor = if delta_y > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                        v.zoom = (v.zoom * factor).clamp(0.25, 6.0);
+                        cx.notify();
+                    }
+                }))
                 .child(if let Some(d) = decoded {
                     div()
+                        .id("image-viewer-img-box")
                         .w(px(w))
                         .h(px(h))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(v) = &mut this.state.viewer {
+                                v.zoom = toggle_zoom_target;
+                                cx.notify();
+                            }
+                        }))
                         .child(img(d.render).size_full())
                         .into_any_element()
                 } else {
