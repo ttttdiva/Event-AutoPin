@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.56",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.56/EventAutoPin.exe",
-    "notes": "巡回設定の検証、サイト別の処理計画、再解析結果の反映とOCR環境診断をRustへ移行しました。イベントの編集中に再処理が競合した場合、代用カットの登録も見送ります。",
-    "date": "2026-12-20"
+    "version": "0.1.57",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.57/EventAutoPin.exe",
+    "notes": "GPUIデスクトップUI再構築（サークルリスト・マップ編集・画像ビューア・クロール実行・過去出展検索・メインウィンドウタイトル設定）を反映",
+    "date": "2026-12-30"
   },
   "mobile": {
     "version": "1.4.96",
