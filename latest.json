@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.76",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.76/EventAutoPin.exe",
-    "notes": "クロールの認証診断と予備モデル表示、設定のAPIキー付近の行間、地図の吹き出しと右側情報欄、サークル一覧の折り返しと選択メニューの枠を旧版に合わせました。",
+    "version": "0.1.77",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.77/EventAutoPin.exe",
+    "notes": "Windows表示倍率150%でのサークル一覧・詳細の行高とキー移動、設定欄、マップ、クロール、モバイル連携、結果ログの位置を調整しました。",
     "date": "2027-01-01"
   },
   "mobile": {
