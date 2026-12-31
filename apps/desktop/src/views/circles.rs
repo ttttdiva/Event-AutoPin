@@ -647,7 +647,9 @@ pub fn render(
 
     // 表示範囲だけ画像の実在を調べる。失敗した参照は旧版と同じく画像の下に残す。
     let unit = f32::from(window.rem_size()) / 16.;
-    let first = -f32::from(app.circle_scroll.offset().y) / unit;
+    let body_top = app.circle_extra.body_top.clone();
+    let scroll = app.circle_scroll.clone();
+    let first = -f32::from(scroll.offset().y + body_top.get()) / unit;
     let last = first + f32::from(window.viewport_size().height) / unit;
     let mut total_height = 0.;
     let mut visible = Vec::new();
@@ -710,6 +712,9 @@ pub fn render(
     let controls =
         div()
             .size_full()
+            .id("circle-pane-scroll")
+            .overflow_y_scroll()
+            .track_scroll(&app.circle_scroll)
             .flex()
             .flex_col()
             .bg(rgb(BG_BASE))
@@ -717,6 +722,7 @@ pub fn render(
             .pb_0()
             .child(
                 div()
+                    .flex_none()
                     .text_base()
                     .line_height(css(24.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -769,6 +775,7 @@ pub fn render(
                     .items_center()
                     .gap(css(4.))
                     .py_1()
+                    .mb_1()
                     .when(
                         app.state
                             .desktop_config
@@ -1730,40 +1737,50 @@ pub fn render(
             );
         }
         div()
-            .id("circles-virtual-list")
-            .overflow_y_scroll()
+            .relative()
+            .w_full()
+            .h(css(total_height))
             .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(css(total_height))
-                    .children(rows),
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        // 折り畳み・折り返し後も表の先頭をペイン内の座標で保持する。
+                        body_top.set(bounds.top() - scroll.bounds().top() - scroll.offset().y);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
-            .track_scroll(&app.circle_scroll)
-            .h_full()
+            .children(rows)
             .into_any_element()
     };
     let table = grid::table(cx)
         .id("circle-table-scroll")
-        .flex_1()
-        .min_h_0()
+        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+            // WebView の Windows ホイールは1行40px。精密スクロールと拡大は親へ渡す。
+            if let gpui::ScrollDelta::Lines(lines) = ev.delta
+                && lines.y != 0.
+                && !ev.modifiers.control
+                && !ev.modifiers.shift
+            {
+                let handle = &this.circle_scroll;
+                let mut offset = handle.offset();
+                offset.y = (offset.y + px(lines.y * 40.)).clamp(-handle.max_offset().y, px(0.));
+                handle.set_offset(offset);
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .flex_none()
         .w_full()
         .overflow_x_scroll()
         .child(
             div()
                 .w(css(widths.iter().sum::<f32>() + 30.))
-                .h_full()
                 .flex()
                 .flex_col()
                 .child(header)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .bg(rgb(BG_BASE))
-                        .child(body),
-                ),
+                .child(body),
         );
     controls
         .child(table)

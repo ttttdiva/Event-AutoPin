@@ -14,6 +14,7 @@ pub struct GridFields {
     pub(super) tags: Input,
     pub(super) urls: [gpui::FocusHandle; 8],
     pub(super) rows: Vec<(f32, f32)>,
+    pub(super) body_top: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     pub(super) missing: std::collections::HashMap<std::path::PathBuf, bool>,
     resize: Option<(usize, f32, f32)>,
 }
@@ -117,6 +118,7 @@ impl GridFields {
             tags: cx.new(|cx| TextInput::new("", cx)),
             urls: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
+            body_top: Default::default(),
             missing: Default::default(),
             resize: None,
         }
@@ -486,8 +488,9 @@ fn navigate(app: &mut EventAutoPinApp, dir: Move, window: &mut Window, cx: &mut 
     let scroll = &app.circle_scroll;
     let mut offset = scroll.offset();
     let scale = f32::from(window.rem_size()) / 16.;
-    let start = gpui::px(top * scale);
-    let end = gpui::px((top + height) * scale);
+    let origin = app.circle_extra.body_top.get();
+    let start = origin + gpui::px(top * scale);
+    let end = origin + gpui::px((top + height) * scale);
     let viewport = scroll.bounds().size.height;
     if start < -offset.y {
         offset.y = -start;

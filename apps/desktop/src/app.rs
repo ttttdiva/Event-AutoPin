@@ -2488,10 +2488,11 @@ impl EventAutoPinApp {
                                         rgb(TEXT_MUTED)
                                     })
                                     .hover(|s| {
+                                        let s = s.bg(rgb(BG_HOVER));
                                         if active {
                                             s
                                         } else {
-                                            s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
+                                            s.text_color(rgb(TEXT_PRIMARY))
                                         }
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
