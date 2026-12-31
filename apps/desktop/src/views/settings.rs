@@ -802,7 +802,7 @@ pub fn render(
         .flex()
         .flex_col()
         .flex_none()
-        .gap_2()
+        .gap(rems(7.5 / 16.))
         .child(row("Python実行ファイル", app.cfg_python_input.clone()))
         .child(row("プロジェクトルート", form.root.clone()))
         .child(row("タイムアウト（ms）", app.cfg_timeout_input.clone()))
@@ -930,7 +930,8 @@ pub fn render(
         .child(
             div()
                 .flex_none()
-                .py_2()
+                .pt_2()
+                .pb_1()
                 .text_base()
                 .line_height(rems(1.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)

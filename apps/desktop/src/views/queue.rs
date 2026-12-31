@@ -2641,9 +2641,10 @@ pub fn render(
         );
     let event_bar = card()
         .flex_row()
-        .flex_wrap()
+        .when(stacked, |d| d.flex_wrap())
         .items_center()
-        .gap(css_px(16.))
+        .gap_x(css_px(24.))
+        .gap_y(css_px(12.))
         .min_h(css_px(59.))
         .py(css_px(9.))
         .rounded(css_px(9.))
@@ -2663,7 +2664,7 @@ pub fn render(
         )
         .child(
             div()
-                .w(relative(0.43))
+                .flex_1()
                 .gap(css_px(2.))
                 .min_w_0()
                 .flex()

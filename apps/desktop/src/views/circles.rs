@@ -286,15 +286,49 @@ pub(crate) fn open_image(
     crate::image_paste::pick(app, cx);
 }
 
+struct ImageFan {
+    start: std::time::Instant,
+    from: f32,
+    target: f32,
+}
+
+impl ImageFan {
+    fn progress(&self) -> f32 {
+        let elapsed = self.start.elapsed().as_secs_f32() / 0.18;
+        if elapsed >= 1. || self.target == self.from {
+            return self.target;
+        }
+        // CSS ease = cubic-bezier(.25, .1, .25, 1)
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..12 {
+            let t = (lo + hi) * 0.5;
+            if t * (0.75 + t * (-0.75 + t)) < elapsed {
+                lo = t;
+            } else {
+                hi = t;
+            }
+        }
+        self.from + (self.target - self.from) * lo * (0.3 + lo * (2.4 - 1.7 * lo))
+    }
+}
+
+struct RotatedLayer {
+    original: std::sync::Arc<gpui::RenderImage>,
+    degrees: f32,
+    rotated: (std::sync::Arc<gpui::RenderImage>, f32, f32),
+}
+
 fn image_cell(
     app: &EventAutoPinApp,
     idx: usize,
-    catalog: bool,
-    missing: usize,
+    catalog_missing: Option<usize>,
+    window: &mut Window,
     (width, height): (f32, f32),
     image_edge: u32,
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
+    let catalog = catalog_missing.is_some();
+    let missing = catalog_missing.unwrap_or_default();
     let cut = app.state.circle_cut_path(idx);
     let paths = if catalog {
         app.state
@@ -317,6 +351,24 @@ fn image_cell(
     };
     let depth = paths.len() + missing;
     let box_width = (width - if stacked { 12. } else { 0. }).min(height * 1.6);
+    let fan = stacked.then(|| {
+        window.use_keyed_state(("image-fan", idx), cx, |_, _| ImageFan {
+            start: std::time::Instant::now(),
+            from: 0.,
+            target: 0.,
+        })
+    });
+    let progress = fan.as_ref().map_or(0., |f| {
+        let state = f.read(cx);
+        if cx.reduce_motion() {
+            return state.target;
+        }
+        let t = state.progress();
+        if t != state.target {
+            window.request_animation_frame();
+        }
+        t
+    });
     let layers = paths
         .into_iter()
         .enumerate()
@@ -327,20 +379,38 @@ fn image_cell(
             let ratio = frame.orig_width.max(1) as f32 / frame.orig_height.max(1) as f32;
             let w = box_width.min(height * ratio);
             let h = w / ratio;
-            let x = (box_width - w) / 2.;
-            let y = (height - h) / 2.;
+            let angle = offset * (2. + 3. * progress);
+            let (render, sx, sy) = if angle == 0. {
+                (frame.render, 1., 1.)
+            } else {
+                let cached = window.use_keyed_state(
+                    gpui::SharedString::from(format!("circle-layer-{idx}-{i}")),
+                    cx,
+                    |_, _| std::cell::RefCell::new(None::<RotatedLayer>),
+                );
+                let mut cache = cached.read(cx).borrow_mut();
+                let layer = cache
+                    .take()
+                    .filter(|l| {
+                        l.degrees == angle && std::sync::Arc::ptr_eq(&l.original, &frame.render)
+                    })
+                    .unwrap_or_else(|| RotatedLayer {
+                        original: frame.render.clone(),
+                        degrees: angle,
+                        rotated: frame.rotated_thumbnail(angle),
+                    });
+                cache.insert(layer).rotated.clone()
+            };
+            let (w, h) = (w * sx, h * sy);
             Some(
                 div()
                     .absolute()
-                    .left(css(x + offset * 2.))
-                    .top(css(y - offset))
+                    .left(css((box_width - w) / 2. + angle))
+                    .top(css((height - h) / 2. - offset * (1. + progress)))
                     .w(css(w))
                     .h(css(h))
-                    .group_hover("image-stack", move |s| {
-                        s.left(css(x + offset * 5.)).top(css(y - offset * 2.))
-                    })
                     .child(
-                        img(frame.render)
+                        img(render)
                             .size_full()
                             .object_fit(gpui::ObjectFit::Contain)
                             .rounded_sm(),
@@ -355,14 +425,23 @@ fn image_cell(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .group("image-stack")
+        .when_some(fan, |d, fan| {
+            d.on_hover(cx.listener(move |_, &hovered, _, cx| {
+                fan.update(cx, |f, _| {
+                    f.from = f.progress();
+                    f.target = if hovered { 1. } else { 0. };
+                    f.start = std::time::Instant::now();
+                });
+                cx.notify();
+            }))
+        })
         .flex_col()
         .rounded_sm()
         .w(css(width))
         .h(css(height
             + missing as f32 * 64.
             + if stacked { 6. } else { 0. }))
-        .hover(|s| s.bg(rgb(0x3b82f6).opacity(0.2)))
+        .hover(|s| s.border_2().border_color(rgb(0x3b82f6).opacity(0.5)))
         .on_click(cx.listener(move |app, _, window, cx| {
             cx.stop_propagation();
             open_image(app, idx, catalog, window, cx);
@@ -591,7 +670,7 @@ pub fn render(
                 + 9.;
             app.circle_extra.rows.push((total_height, height));
             let panel = if expanded_panel == Some((pos + 1, idx)) {
-                86. + 30. * panel_items as f32
+                94. + 30. * panel_items as f32
             } else {
                 0.
             };
@@ -609,6 +688,7 @@ pub fn render(
             .flex_col()
             .bg(rgb(BG_BASE))
             .p_4()
+            .pb_0()
             .child(
                 div()
                     .text_base()
@@ -1294,8 +1374,8 @@ pub fn render(
                     .child(image_cell(
                         this,
                         circle_idx,
-                        false,
-                        0,
+                        None,
+                        window,
                         (widths[2] - 16., thumb_h),
                         image_edge,
                         cx,
@@ -1303,8 +1383,8 @@ pub fn render(
                     .child(image_cell(
                         this,
                         circle_idx,
-                        true,
-                        missing,
+                        Some(missing),
+                        window,
                         (widths[3] - 16., thumb_h),
                         image_edge,
                         cx,
@@ -1690,9 +1770,9 @@ fn item_panel_row(
     let base = div()
         .px_4()
         .h(css(if row == 0 {
-            48.
+            52.
         } else if row > total.max(1) {
-            38.
+            42.
         } else {
             30.
         }))
@@ -1709,7 +1789,8 @@ fn item_panel_row(
                     .flex()
                     .items_center()
                     .bg(rgb(BG_ELEVATED))
-                    .text_color(rgb(TEXT_SECONDARY))
+                    .text_color(rgb(TEXT_MUTED))
+                    .line_height(css(16.))
                     .py(css(6.))
                     .children(
                         [
@@ -1720,7 +1801,7 @@ fn item_panel_row(
                             ("メモ", 184.),
                             ("分類", 110.),
                             ("チェック", 100.),
-                            ("感想", 36.),
+                            ("感想", 30.),
                             ("", 60.),
                         ]
                         .into_iter()
@@ -1792,19 +1873,24 @@ fn item_panel_row(
         div().w(css(width)).px_1().child(if selected {
             input.into_any_element()
         } else {
-            field_face(value)
-                .id((id, idx))
-                .cursor(gpui::CursorStyle::IBeam)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.select_circle_index(circle_idx, cx);
-                        this.state.selected_item_index = Some(idx);
-                        this.sync_item_inputs(cx);
-                        grid::focus(&input, window, cx);
-                    }),
-                )
-                .into_any_element()
+            field_face(if value.is_empty() && id == "edit-item-desc" {
+                "メモ".to_owned()
+            } else {
+                value.clone()
+            })
+            .when(value.is_empty(), |d| d.text_color(rgb(TEXT_MUTED)))
+            .id((id, idx))
+            .cursor(gpui::CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.select_circle_index(circle_idx, cx);
+                    this.state.selected_item_index = Some(idx);
+                    this.sync_item_inputs(cx);
+                    grid::focus(&input, window, cx);
+                }),
+            )
+            .into_any_element()
         })
     };
     let image = if let Some(path) = path {

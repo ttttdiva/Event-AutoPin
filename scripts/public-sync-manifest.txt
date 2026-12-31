@@ -181,6 +181,7 @@ shopping-app/components/useColorScheme.ts
 shopping-app/components/useColorScheme.web.ts
 shopping-app/constants/Colors.ts
 shopping-app/eas.json
+shopping-app/lib/catalog-reconnect.test.js
 shopping-app/lib/catalog-refs-store.ts
 shopping-app/lib/catalog-refs.test.js
 shopping-app/lib/catalog-refs.ts

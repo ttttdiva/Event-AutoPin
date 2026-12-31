@@ -24,6 +24,35 @@ pub struct DecodedImage {
     pub decoded_height: u32,
 }
 
+impl DecodedImage {
+    /// CSSの回転中心と同じく、画像中心を保ち、外接矩形に収めたBGRA画像を作る。
+    pub(crate) fn rotated_thumbnail(&self, degrees: f32) -> (Arc<RenderImage>, f32, f32) {
+        let (w, h) = (self.decoded_width as f32, self.decoded_height as f32);
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let out_w = (w * cos + h * sin).ceil() as u32;
+        let out_h = (h * cos + w * sin).ceil() as u32;
+        let Some(bytes) = self.render.as_bytes(0) else {
+            return (self.render.clone(), 1., 1.);
+        };
+        let pixels = image::RgbaImage::from_fn(out_w, out_h, |x, y| {
+            let dx = x as f32 + 0.5 - out_w as f32 * 0.5;
+            let dy = y as f32 + 0.5 - out_h as f32 * 0.5;
+            let src_x = dx * cos + dy * sin + w * 0.5;
+            let src_y = dy * cos - dx * sin + h * 0.5;
+            if !(0.0..w).contains(&src_x) || !(0.0..h).contains(&src_y) {
+                return image::Rgba([0; 4]);
+            }
+            let i = (src_y as usize * self.decoded_width as usize + src_x as usize) * 4;
+            image::Rgba([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
+        });
+        (
+            Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])),
+            out_w as f32 / w,
+            out_h as f32 / h,
+        )
+    }
+}
+
 #[derive(Clone)]
 pub enum ImageEntry {
     Ready(DecodedImage),

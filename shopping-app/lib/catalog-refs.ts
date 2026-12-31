@@ -158,9 +158,8 @@ export function catalogMediaUrl(session: CatalogSession, snapshot: CatalogSnapsh
   return sessionUrl(session, "/catalog_media/" + page.media_id + "/" + variant);
 }
 export async function fetchCatalogSnapshot(session: CatalogSession,
-    fetcher: typeof fetch = fetch): Promise<CatalogSnapshot> {
+    fetcher: typeof fetch = fetch, controller = new AbortController()): Promise<CatalogSnapshot> {
   assertSession(session, session.eventUid);
-  const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
     const url = sessionUrl(session, "/catalog_refs");

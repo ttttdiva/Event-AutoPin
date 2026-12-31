@@ -14,12 +14,27 @@ pub fn render(
     handle: ScrollHandle,
     _cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement + use<> {
+    bar(handle, None)
+}
+
+/// 画像の表示範囲は中央寄せ・カーソル基準ズームのため手動で求める。
+#[track_caller]
+pub fn viewer(handle: ScrollHandle, max: Pixels) -> impl IntoElement + use<> {
+    bar(handle, Some(max))
+}
+
+#[track_caller]
+fn bar(handle: ScrollHandle, image_limit: Option<Pixels>) -> impl IntoElement + use<> {
     let key = ElementId::CodeLocation(*Location::caller());
     canvas(
-        move |_, window, cx| {
-            let area = handle.bounds();
+        move |bounds, window, cx| {
+            let area = if image_limit.is_some() {
+                bounds
+            } else {
+                handle.bounds()
+            };
             let height = area.size.height;
-            let max = handle.max_offset().y;
+            let max = image_limit.unwrap_or_else(|| handle.max_offset().y);
             if max <= px(0.) || height <= px(20.) || area.size.width < px(16.) {
                 return None;
             }

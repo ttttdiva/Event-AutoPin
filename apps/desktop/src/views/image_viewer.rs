@@ -133,9 +133,11 @@ pub fn render(
         .unwrap_or((1., 1.));
     let fit = (vw * 0.9 / w).min(vh * 0.9 / h).clamp(f32::EPSILON, 1.);
     let (width, height) = (w * fit * zoom, h * fit * zoom);
+    // 旧WebViewは縦スクロールバーを除いた幅で中央寄せする。
+    let usable = if height > vh { (vw - 16.).max(1.) } else { vw };
     let offset = app.viewer_scroll.offset();
     let (left, top) = (
-        origin(vw, width, offset.x.into()),
+        origin(usable, width, offset.x.into()),
         origin(vh, height, offset.y.into()),
     );
     let ready = decoded.is_some();
@@ -156,7 +158,8 @@ pub fn render(
                 return;
             }
             let (dx, dy) = match ev.delta {
-                ScrollDelta::Lines(p) => (p.x * 20., p.y * 20.),
+                // WebView2のホイールは1行40px（Windows既定3行で1ノッチ120px）。
+                ScrollDelta::Lines(p) => (p.x * 40., p.y * 40.),
                 ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
             };
             let Some(v) = &mut this.state.viewer else {
@@ -172,17 +175,27 @@ pub fn render(
                 let x = f32::from(ev.position.x);
                 let y = f32::from(ev.position.y);
                 (
-                    origin(vw, width * ratio, x - (x - left) * ratio),
+                    origin(
+                        if height * ratio > vh { vw - 16. } else { vw },
+                        width * ratio,
+                        x - (x - left) * ratio,
+                    ),
                     origin(vh, height * ratio, y - (y - top) * ratio),
                 )
             } else {
-                (origin(vw, width, left + dx), origin(vh, height, top + dy))
+                (
+                    origin(usable, width, left + dx),
+                    origin(vh, height, top + dy),
+                )
             };
             this.viewer_scroll.set_offset(point(px(x), px(y)));
             cx.notify();
         }))
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             cx.stop_propagation();
+            if height > vh && f32::from(ev.position().x) >= usable {
+                return;
+            }
             if let ClickEvent::Mouse(m) = ev
                 && zoom == 1.
             {
@@ -222,6 +235,12 @@ pub fn render(
                 .text_color(rgb(0xffffff))
                 .child("画像を準備中")
                 .into_any_element()
+        })
+        .when(height > vh, |d| {
+            d.child(crate::scrollbar::viewer(
+                app.viewer_scroll.clone(),
+                px(height - vh),
+            ))
         })
         .when(arrows, |d| {
             d.children(

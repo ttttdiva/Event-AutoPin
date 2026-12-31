@@ -42,28 +42,38 @@ export default function CatalogReferencesPanel({ visible, eventId, eventName, on
   const [viewer, setViewer] = useState<string|null>(null);
   const epoch = useRef(0);
   const scanLock = useRef(false);
-  const busyRef = useRef(false);
+  const pending = useRef<AbortController|null>(null);
+
+  function cancelRefresh() {
+    pending.current?.abort();
+    pending.current = null;
+  }
 
   async function refresh(nextSession: CatalogSession, generation: number) {
-    if (busyRef.current) return;
-    busyRef.current = true; setBusy(true); setOnline(false); setViewer(null); setError("");
+    if (generation !== epoch.current || getCatalogSession(nextSession.eventUid) !== nextSession) return;
+    cancelRefresh();
+    const request = new AbortController();
+    pending.current = request;
+    const active = () => generation === epoch.current && pending.current === request
+      && getCatalogSession(nextSession.eventUid) === nextSession;
+    setBusy(true); setOnline(false); setViewer(null);
     try {
-      const fresh = await fetchCatalogSnapshot(nextSession);
-      if (generation !== epoch.current) return;
+      const fresh = await fetchCatalogSnapshot(nextSession, fetch, request);
+      if (!active()) return;
       await saveCatalogSnapshot(nextSession.eventUid, fresh);
-      if (generation !== epoch.current) return;
-      setSnapshot(fresh); setSession(nextSession); setOnline(true);
+      if (!active()) return;
+      setSnapshot(fresh); setOnline(true); setError("");
     } catch {
-      if (generation !== epoch.current) return;
+      if (!active()) return;
       // Never discard the last metadata snapshot on connection/auth/network errors.
       setOnline(false); setError("PCに接続できません。最終同期のお品書き情報を表示しています。画像は取得できません。");
     } finally {
-      if (generation === epoch.current) { busyRef.current = false; setBusy(false); }
+      if (pending.current === request) { pending.current = null; setBusy(false); }
     }
   }
   useEffect(() => {
     const generation = ++epoch.current;
-    busyRef.current = false; scanLock.current = false;
+    scanLock.current = false;
     setUid(null); setSnapshot(null); setSession(null); setOnline(false);
     setBusy(false); setError(""); setScanning(false); setViewer(null);
     if (visible) {
@@ -86,13 +96,24 @@ export default function CatalogReferencesPanel({ visible, eventId, eventName, on
         }
       })();
     }
-    return () => { ++epoch.current; busyRef.current = false; };
+    return () => { ++epoch.current; cancelRefresh(); };
   }, [visible, eventId]);
+
+  // 失敗後だけ再試行する。手動更新は進行中のリクエストを中断して優先する。
+  useEffect(() => {
+    if (!visible || !session || online || scanning) return;
+    const generation = epoch.current;
+    const timer = setInterval(() => {
+      if (!pending.current && AppState.currentState === "active") void refresh(session, generation);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [visible, session, online, scanning]);
 
   // The 20-minute pairing is ephemeral. Disable all image links at expiry.
   useEffect(() => {
     if (!visible || !session) return;
     const timeout = setTimeout(() => {
+      cancelRefresh(); setBusy(false);
       forgetCatalogSession(session.eventUid);
       setSession(null); setOnline(false); setViewer(null);
       setError("PCとの接続期限が切れました。保存済みの参照情報のみ表示しています。");
@@ -127,7 +148,7 @@ export default function CatalogReferencesPanel({ visible, eventId, eventName, on
     try {
       const next = parseCatalogQr(data, uid);
       rememberCatalogSession(next);
-      setSession(next); setScanning(false);
+      setSession(next); setOnline(false); setScanning(false); setError("");
       void refresh(next, epoch.current);
     } catch {
       setScanning(false);
@@ -168,8 +189,8 @@ export default function CatalogReferencesPanel({ visible, eventId, eventName, on
             <Pressable accessibilityRole="button" disabled={!uid || busy} onPress={() => void scan()}>
               <Text style={[styles.link, { color: uid && !busy ? colors.tint : colors.text }]}>PC接続QRを読む</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" disabled={!session || busy} onPress={() => session && void refresh(session, epoch.current)}>
-              <Text style={[styles.link, { color: session && !busy ? colors.tint : colors.text }]}>更新</Text>
+            <Pressable accessibilityRole="button" disabled={!session} onPress={() => session && void refresh(session, epoch.current)}>
+              <Text style={[styles.link, { color: session ? colors.tint : colors.text }]}>更新</Text>
             </Pressable>
             {busy ? <ActivityIndicator /> : null}
           </View>

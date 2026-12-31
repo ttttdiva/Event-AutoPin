@@ -1645,6 +1645,7 @@ fn render_map_sidebar(
                             };
                             div()
                                 .id(("map-circle-row", idx))
+                                .h(gpui::rems(49. / 16.))
                                 .relative()
                                 .flex_none()
                                 .pl(gpui::rems(13. / 16.))
@@ -1728,6 +1729,7 @@ fn render_map_sidebar(
                                         } else {
                                             div()
                                                 .text_xs()
+                                                .line_height(gpui::rems(1.))
                                                 .text_color(rgb(TEXT_MUTED))
                                                 .into_any_element()
                                         }),
@@ -1741,6 +1743,7 @@ fn render_map_sidebar(
                                         .child(
                                             div()
                                                 .text_sm()
+                                                .line_height(gpui::rems(1.25))
                                                 .text_color(rgb(TEXT_PRIMARY))
                                                 .truncate()
                                                 .child(format!("{full_space} {name}")),
