@@ -480,8 +480,18 @@ fn navigate(app: &mut EventAutoPinApp, dir: Move, window: &mut Window, cx: &mut 
         } else {
             focus(&item_inputs[item_col], window, cx);
         }
-        top += height + super::ITEM_HEADER + i as f32 * super::ITEM_HEIGHT;
-        height = super::ITEM_HEIGHT;
+        top += height + super::ITEM_HEADER;
+        let rule = super::item_rule(window);
+        height = super::ITEM_CONTENT + 3. * rule;
+        if let Some(event) = &app.state.current_event
+            && let Some(circle) = event.document.circles().get(next)
+        {
+            let mut heights = circle
+                .items()
+                .map(|entry| super::item_height(entry.raw(), &event.entry.dir, rule));
+            top += heights.by_ref().take(i).sum::<f32>();
+            height = heights.next().unwrap_or(height);
+        }
     } else if matches!(dir, Move::Tab) && url(inputs[col].read(cx).text()).is_some() {
         window.focus(&app.circle_extra.urls[col], cx);
     } else {

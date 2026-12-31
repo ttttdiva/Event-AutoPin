@@ -320,6 +320,7 @@ fn select(
     app: &EventAutoPinApp,
     id: usize,
     options: &'static [(&'static str, &'static str)],
+    height: gpui::Pixels,
     cx: &mut Context<EventAutoPinApp>,
 ) -> Div {
     let current = &app.settings_form.selections[id];
@@ -332,7 +333,7 @@ fn select(
         .items_center()
         .pl_3()
         .pr_1()
-        .py_1()
+        .h(height)
         .bg(rgb(BG_INPUT))
         .border_1()
         .border_color(rgb(BORDER_STRONG))
@@ -708,11 +709,15 @@ pub fn render(
     // 各行で高さとgapを個別に丸めると端数が累積するので、行の先頭を基準にする。
     let scale = window.scale_factor();
     let unit = f32::from(window.rem_size()) / 16.;
+    let rule = f32::from(crate::theme::css_border(window));
     let gap = |row: usize| {
-        let pitch = (36. * unit + 2.) * scale;
+        let pitch = (36. * unit + 2. * rule) * scale;
         let start = |i: usize| (pitch * i as f32).round();
-        px((start(row + 1) - start(row) - ((28. * unit + 2.) * scale).round()) / scale)
+        px((start(row + 1) - start(row) - ((28. * unit + 2. * rule) * scale).round()) / scale)
     };
+    // 旧 native select は通常入力の20px固定行高ではなく、フォントの
+    // normal 行高を用いる。余白・枠を加える前に物理ピクセルで揃える。
+    let select_height = px((14. * 1.4 * unit * scale).round() / scale + 8. * unit + 2. * rule);
     let grid = div()
         .flex()
         .flex_col()
@@ -751,6 +756,7 @@ pub fn render(
                         ("cuda", "CUDA"),
                         ("cpu", "CPU（CPU対応モデルのみ）"),
                     ],
+                    select_height,
                     cx,
                 ),
             )
@@ -766,6 +772,7 @@ pub fn render(
                         ("gundam", "gundam（高解像度マップ）"),
                         ("base", "base（標準）"),
                     ],
+                    select_height,
                     cx,
                 ),
             )
@@ -782,6 +789,7 @@ pub fn render(
                         ("gundam_then_base", "gundam → base"),
                         ("balanced", "指定モードのみ"),
                     ],
+                    select_height,
                     cx,
                 ),
             )
@@ -1151,9 +1159,10 @@ fn shortcuts_table_panel(window: &Window) -> Div {
     // border-collapse の旧表は行高28 CSS px＋実線1px。各行を個別に
     // 切り上げず、累積した境界の差分を取る（120%で34/35pxを交互に使う）。
     let scale = window.scale_factor();
-    let pitch = (f32::from(window.rem_size()) * 1.75 + 1.) * scale;
+    let rule = f32::from(crate::theme::css_border(window)) * scale;
+    let pitch = f32::from(window.rem_size()) * 1.75 * scale + rule;
     // 表の端では隣のセルと共有する罫線の半分だけを含める。
-    let boundary = |i: usize| (i as f32 * pitch - if i == 0 { 0. } else { 0.5 * scale }).round();
+    let boundary = |i: usize| (i as f32 * pitch - if i == 0 { 0. } else { 0.5 * rule }).round();
     let height = |i| px((boundary(i + 1) - boundary(i)) / scale);
     const ROWS: &[(&str, &str)] = &[
         ("Alt + 1", "クロール実行タブ"),

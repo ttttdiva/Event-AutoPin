@@ -67,18 +67,23 @@ pub fn configure_inputs(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>
 }
 
 const ITEM_HEADER: f32 = 52.5;
-const ITEM_HEIGHT: f32 = 30.5;
+// 旧アイテム表：行高20、入力とセルの上下余白各2、入力枠2本と罫線1本。
+fn item_rule(window: &Window) -> f32 {
+    f32::from(crate::theme::css_border(window)) * 16. / f32::from(window.rem_size())
+}
+
+const ITEM_CONTENT: f32 = 28.;
 const ITEM_THUMB: f32 = 36.;
 
-fn item_height(raw: &Value, dir: &std::path::Path) -> f32 {
+fn item_height(raw: &Value, dir: &std::path::Path, rule: f32) -> f32 {
     if raw
         .get("image")
         .and_then(Value::as_str)
         .is_some_and(|v| !v.is_empty() && dir.join(v).is_file())
     {
-        ITEM_THUMB + 4. + 1.
+        ITEM_THUMB + 4. + rule
     } else {
-        ITEM_HEIGHT
+        ITEM_CONTENT + 3. * rule
     }
 }
 const ITEM_FOOTER: f32 = 42.5;
@@ -602,6 +607,9 @@ pub fn render(
     let first = -f32::from(scroll.offset().y + body_top.get()) / unit;
     let last = first + f32::from(window.viewport_size().height) / unit;
     let mut total_height = 0.;
+    let density = unit * window.scale_factor();
+    let rule = f32::from(crate::theme::css_border(window)) / unit;
+    let mut fractional = 0.;
     let mut visible = Vec::new();
     app.circle_extra.rows.clear();
     if let Some(event) = app.state.current_event.as_ref() {
@@ -642,19 +650,20 @@ pub fn render(
             let content_height = (catalog_h + stack + missing as f32 * 64.)
                 .max(cut_h)
                 .max(41.);
-            // 境界をデバイスピクセルに揃え、仮想行の上下で同じ座標を使う。
-            let scale_factor = window.scale_factor();
-            let height =
-                (((content_height + 8.) * unit + 1.) * scale_factor).ceil() / (unit * scale_factor);
+            // 罫線は物理ピクセル単位。端数を次の行に繰り越さないと
+            // 長いリストの下端で行位置とメニューの表示位置がずれる。
+            let raw = (content_height + 8. + rule) * density + fractional;
+            let height = raw.round() / density;
+            fractional = raw - raw.round();
             app.circle_extra.rows.push((total_height, height));
             let panel = if expanded_panel == Some((pos + 1, idx)) {
                 ITEM_HEADER
                     + ITEM_FOOTER
                     + circle
                         .items()
-                        .map(|item| item_height(item.raw(), &event.entry.dir))
+                        .map(|item| item_height(item.raw(), &event.entry.dir, rule))
                         .sum::<f32>()
-                        .max(ITEM_HEIGHT)
+                        .max(ITEM_CONTENT + 3. * rule)
             } else {
                 0.
             };
@@ -1918,6 +1927,7 @@ fn item_panel_row(
         .checked_sub(1)
         .filter(|&i| i < total)
         .and_then(|i| circle.items().nth(i));
+    let rule = item_rule(window);
     let base = div()
         .px_4()
         .h(css(if row == 0 {
@@ -1925,8 +1935,9 @@ fn item_panel_row(
         } else if row > total.max(1) {
             ITEM_FOOTER
         } else {
-            item.as_ref()
-                .map_or(ITEM_HEIGHT, |i| item_height(i.raw(), &loaded.entry.dir))
+            item.as_ref().map_or(ITEM_CONTENT + 3. * rule, |i| {
+                item_height(i.raw(), &loaded.entry.dir, rule)
+            })
         }))
         .flex_none()
         .w_full()
@@ -2046,7 +2057,7 @@ fn item_panel_row(
             } else {
                 value.clone()
             })
-            .h(css(26.))
+            .h(css(24. + 2. * rule))
             .px_1p5()
             .py(css(2.))
             .line_height(css(20.))

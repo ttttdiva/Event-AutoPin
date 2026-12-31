@@ -2710,18 +2710,25 @@ impl EventAutoPinApp {
     }
 
     /// 全タブ共通の折りたたみ式・色分けログドロワー。
-    fn render_log_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_log_drawer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let history_lines = if self.log_drawer_expanded {
             self.state.reprocess_history_lines(40)
         } else {
             Vec::new()
         };
+        // WebView は CSS ビューポートを整数に切り上げる。下端の余りを
+        // 折りたたみログの空白から引き、本文の下端を全タブで揃える。
+        let unit = f32::from(window.rem_size()) / 16.;
+        let height = f32::from(window.viewport_size().height);
+        let overflow = ((height / unit - 0.0001).ceil() * unit - height).max(0.);
+        let border = crate::theme::css_border(window);
+        // log-header 48px + mt-1 4px + model-preflight-status 1.2rem
         div()
-            .min_h(gpui::rems(4.5))
+            .min_h(px(71.2 * unit - overflow) + border)
             .w_full()
             .flex_none()
             .bg(rgb(BG_SURFACE))
-            .border_t_1()
+            .border_t(border)
             .border_color(rgb(BORDER_STRONG))
             .flex()
             .flex_col()
@@ -3200,7 +3207,7 @@ impl Render for EventAutoPinApp {
                                 el.child(crate::scrollbar::circles(self.circle_scroll.clone()))
                             }),
                     )
-                    .child(self.render_log_drawer(cx)),
+                    .child(self.render_log_drawer(window, cx)),
             )
             .when(self.state.active_tab == ActiveTab::Settings, |el| {
                 el.child(crate::scrollbar::render(self.settings_scroll.clone(), cx))

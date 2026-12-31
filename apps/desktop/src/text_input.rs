@@ -1233,11 +1233,11 @@ impl Render for TextInput {
             } else if self.large {
                 window.rem_size() * 2.625
             } else {
-                window.rem_size() * 1.75 + px(2.)
+                window.rem_size() * 1.75 + crate::theme::css_border(window) * 2.
             })
             .rounded(rems(if self.crawl_field { 5. / 16. } else { 4. / 16. }))
             .bg(rgb(if self.crawl_field { 0x101c2b } else { BG_INPUT }))
-            .border_1()
+            .border(crate::theme::css_border(window))
             .border_color(if focused {
                 rgb(ACCENT)
             } else {
@@ -1247,10 +1247,14 @@ impl Render for TextInput {
             .text_size(rems(if self.large { 1.0 } else { 0.875 }))
             .line_height(rems(if self.large { 1.5 } else { 1.25 }))
             .when(self.item_cell, |d| {
-                d.h(rems(26. / 16.)).px_1p5().py(rems(2. / 16.))
+                d.h(window.rem_size() * 1.5 + crate::theme::css_border(window) * 2.)
+                    .px_1p5()
+                    .py(rems(2. / 16.))
             })
             .when(self.small_field, |d| {
-                d.h(rems(28. / 16.)).text_xs().line_height(rems(1.1))
+                d.h(window.rem_size() * 1.5 + crate::theme::css_border(window) * 2.)
+                    .text_xs()
+                    .line_height(rems(1.))
             })
             .when(self.crawl_field, |d| {
                 d.px(rems(7. / 16.))

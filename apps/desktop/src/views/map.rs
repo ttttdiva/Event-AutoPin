@@ -495,11 +495,18 @@ fn map_select(
                 .items_center()
                 .gap_2()
                 .px_2()
-                .py_1()
+                .h({
+                    let font = if id == "map-number" { 14. } else { 12. };
+                    let scale = window.scale_factor();
+                    let line = (font * 1.4 * f32::from(window.rem_size()) * scale / 16.).round();
+                    px(line / scale)
+                        + window.rem_size() * 0.5
+                        + crate::theme::css_border(window) * 2.
+                })
                 .bg(rgb(BG_ELEVATED))
-                .border_1()
+                .border(crate::theme::css_border(window))
                 .border_color(rgb(BORDER_STRONG))
-                .rounded(px(4.0))
+                .rounded(gpui::rems(0.25))
                 .cursor_pointer()
                 .when(id != "map-number", |d| {
                     d.text_xs()
@@ -774,13 +781,12 @@ pub fn render(
                 .pt_1p5()
                 .pb_1p5()
                 .bg(rgb(BG_SURFACE))
-                .border_b_1()
+                .border_b(crate::theme::css_border(window))
                 .border_color(rgb(BORDER_STRONG))
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_3()
-                .gap_y(px((12. * ui_scale).ceil()))
                 .child("マップ:")
                 .child(map_select("map-number", app.state.map_slots.iter().map(|s| format!("マップ {}", s.map_number)).collect(),
                     app.state.active_map_index, window, cx, |app, index, _| {

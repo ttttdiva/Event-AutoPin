@@ -57,8 +57,7 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap_2()
-                .pt_2()
-                .pb(gpui::rems(6. / 16.))
+                .h(gpui::rems(44. / 16.)) // help-trigger 28px + h2 上下各8px
                 .flex_none()
                 .child(
                     div()

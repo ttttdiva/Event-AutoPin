@@ -2409,6 +2409,7 @@ pub fn render(
                 .items_center()
                 .justify_between()
                 .gap_2()
+                .min_h(css_px(30.))
                 .child(step_heading(
                     compact,
                     "4",

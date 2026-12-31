@@ -14,6 +14,13 @@ pub const BG_SELECTED: u32 = 0x1b3057;
 pub const BG_COMPLETED: u32 = 0x323541;
 pub const BG_OVERLAY_BACKDROP: u32 = 0x000000;
 
+/// 旧 CSS の 1px の実線は、文字倍率と DPI を掛けて物理ピクセルに
+/// 切り捨てる。GPUI の長さには DPI を二重に掛けない。
+pub fn css_border(window: &gpui::Window) -> gpui::Pixels {
+    let scale = window.scale_factor();
+    px((f32::from(window.rem_size()) / 16. * scale).floor().max(1.) / scale)
+}
+
 pub const BORDER_SUBTLE: u32 = 0x2c3240;
 pub const BORDER_STRONG: u32 = 0x4b5563;
 
