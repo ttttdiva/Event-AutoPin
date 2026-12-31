@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.77",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.77/EventAutoPin.exe",
-    "notes": "Windows表示倍率150%でのサークル一覧・詳細の行高とキー移動、設定欄、マップ、クロール、モバイル連携、結果ログの位置を調整しました。",
+    "version": "0.1.78",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.78/EventAutoPin.exe",
+    "notes": "ジャンル等の選択メニューを欄の外枠に合わせ、サークル一覧の縮小画像の補間と地図ピンの吹き出しの枠を修正しました。",
     "date": "2027-01-01"
   },
   "mobile": {
