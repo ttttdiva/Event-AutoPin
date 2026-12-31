@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.70",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.70/EventAutoPin.exe",
-    "notes": "地図と一覧のリンク表示順、ピンの画像、購入状態欄、絞り込み、タブの余白を旧版に合わせて修正",
+    "version": "0.1.71",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.71/EventAutoPin.exe",
+    "notes": "一覧全体のスクロール量とキー移動、絞り込みの下余白、設定の行間、選択タブのホバーを旧版に合わせて修正",
     "date": "2026-12-31"
   },
   "mobile": {
