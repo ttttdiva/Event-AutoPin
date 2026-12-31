@@ -931,7 +931,7 @@ pub fn render(
             div()
                 .flex_none()
                 .pt_2()
-                .pb_1()
+                .pb(rems(6. / 16.))
                 .text_base()
                 .line_height(rems(1.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -947,6 +947,7 @@ pub fn render(
                 .py_1()
                 .text_xs()
                 .text_color(rgb(TEXT_MUTED))
+                .line_height(rems(1.))
                 .child(if form.colors {
                     "▼ 優先度カラー設定"
                 } else {

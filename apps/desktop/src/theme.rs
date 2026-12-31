@@ -51,6 +51,21 @@ pub fn priority_color(config: &eap_core::desktop_config::DesktopConfig, priority
         .unwrap_or_else(|| eap_core::row_theme::priority_color(priority))
 }
 
+pub fn priority_background(
+    config: &eap_core::desktop_config::DesktopConfig,
+    priority: i64,
+) -> Rgba {
+    if config.extra.get("priorityColors").is_some() {
+        return priority_color_rgb(config, priority).opacity(0.14);
+    }
+    gpui::rgb(match priority {
+        15 => 0xf9d7e0,
+        10 => 0xfff3c4,
+        11 => 0xddf2df,
+        _ => 0xd9effb,
+    })
+}
+
 pub fn priority_color_rgb(config: &eap_core::desktop_config::DesktopConfig, priority: i64) -> Rgba {
     gpui::rgb(priority_color(config, priority))
 }

@@ -40,8 +40,8 @@ fn help_btn(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .w(px(28.0))
-        .h(px(28.0))
+        .w(gpui::rems(1.75))
+        .h(gpui::rems(1.75))
         .rounded_full()
         .bg(rgb(0x2a2f3e))
         .border_1()

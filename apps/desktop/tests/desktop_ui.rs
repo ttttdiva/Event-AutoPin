@@ -613,7 +613,7 @@ fn rebuilt_ui_shortcuts_circles_drawer_and_map_interactions(cx: &mut TestAppCont
         assert_eq!(app.state.expanded_circle_index, Some(0));
     });
 
-    // 優先度ドロップダウンを開き、キー 3（高 = 10）で即時変更できる。
+    // 優先度ドロップダウンを開き、旧版のキー 3（中 = 11）で即時変更できる。
     view.update(visual_cx, |app, cx| {
         app.open_priority_dropdown(0, (300.0, 200.0), cx);
         app.state.event_memo_expanded = true;
@@ -628,7 +628,7 @@ fn rebuilt_ui_shortcuts_circles_drawer_and_map_interactions(cx: &mut TestAppCont
         assert!(app.state.priority_dropdown.is_none());
         assert_eq!(
             app.state.selected_circle().unwrap().effective_priority(),
-            10
+            11
         );
     });
     visual_cx.dispatch_action(CloseOverlay);

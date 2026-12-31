@@ -226,7 +226,7 @@ impl EventAutoPinApp {
             cx.new(|cx| TextInput::new("サークル名・作家・スペース・頒布物で検索...", cx));
         let history_search_input =
             cx.new(|cx| TextInput::new("例: ことのはしまい / ひなぎく書房", cx).large());
-        let map_circle_search_input = cx.new(|cx| TextInput::new("検索...", cx));
+        let map_circle_search_input = cx.new(|cx| TextInput::new("検索...", cx).small_field());
         let map_pin_add_search_input = cx.new(|cx| TextInput::new("未配置サークルを検索...", cx));
         let sidebar_edit_name = cx.new(|cx| TextInput::new("イベント名", cx));
         let sidebar_edit_date = cx.new(|cx| TextInput::new("開催日 (YYYY-MM-DD)", cx));
@@ -311,8 +311,8 @@ impl EventAutoPinApp {
         let crawl_output_input =
             cx.new(|cx| TextInput::new("出力先（events 内のイベントフォルダ）", cx));
         let crawl_date_input = cx.new(|cx| TextInput::new("開催日 YYYY-MM-DD", cx));
-        let crawl_days_before_input = cx.new(|cx| TextInput::new("前日数", cx));
-        let crawl_days_after_input = cx.new(|cx| TextInput::new("後日数", cx));
+        let crawl_days_before_input = cx.new(|cx| TextInput::new("前日数", cx).small_field());
+        let crawl_days_after_input = cx.new(|cx| TextInput::new("後日数", cx).small_field());
         // 入力のたびに入力チェックの表示を更新する。
         for input in [
             &crawl_url_input,
@@ -1592,6 +1592,11 @@ impl EventAutoPinApp {
                 let job = self.state.enqueue_reprocess_x_url(&url);
                 self.after_enqueue("X URL 再処理", job, cx);
             }
+            ContextMenuAction::CircleClearPriority(idx) => {
+                if self.state.clear_circle_priority(idx) {
+                    self.schedule_autosave(cx);
+                }
+            }
             ContextMenuAction::CircleOpenPriority(idx) => {
                 self.open_priority_dropdown(
                     idx,
@@ -1914,7 +1919,7 @@ impl EventAutoPinApp {
         let Some(dd) = self.state.priority_dropdown.take() else {
             return;
         };
-        if let Some(opt) = PRIORITY_OPTIONS.get(slot)
+        if let Some(opt) = PRIORITY_OPTIONS.iter().rev().nth(slot)
             && self.state.set_circle_priority(dd.circle_index, opt.value)
         {
             self.schedule_autosave(cx);
@@ -2303,17 +2308,17 @@ impl EventAutoPinApp {
                                     .items_center()
                                     .gap_1()
                                      .child(div().id(("event-thumbnail",orig_idx)).when_some(ev.thumbnail.clone(),|d,path|d.on_click(cx.listener(move |this,_,_,cx|{cx.stop_propagation();this.open_single_image_viewer("イベント画像".into(),path.clone(),cx);}))).size(gpui::rems(2.25)).flex_none().mr_2().rounded(px(4.)).overflow_hidden().bg(rgb(BG_HOVER)).flex().items_center().justify_center().text_xs().child(if let Some(path)=&ev.thumbnail{gpui::img(path.clone()).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element()}else{div().child(ev.name.chars().take(1).collect::<String>()).into_any_element()}))
-.child(div().flex_1().min_w_0().overflow_hidden().when(completed,|s|s.opacity(0.4)).child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(ev.name.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(ev.date.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).truncate().child(ev.venue.clone())))
+.child(div().flex_1().min_w_0().overflow_hidden().when(completed,|s|s.opacity(0.4)).child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(ev.name.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).mt_0p5().line_height(gpui::rems(1.)).child(ev.date.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).truncate().line_height(gpui::rems(1.)).child(ev.venue.clone())))
 .child(
                                         div()
                                             .id(("ev-done-toggle", orig_idx))
-                                            .w(px(20.0))
-                                            .h(px(20.0))
+                                            .w(gpui::rems(26. / 16.))
+                                            .h(gpui::rems(1.25))
                                             .flex_none()
                                             .rounded_sm()
                                             .border_1()
                                             .border_color(if completed {
-                                                rgb(SUCCESS)
+                                                rgb(0x2e7d32)
                                             } else {
                                                 rgb(BORDER_STRONG)
                                             })
@@ -2443,7 +2448,7 @@ impl EventAutoPinApp {
             .w_full()
             .bg(rgb(BG_SURFACE))
             .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(rgb(BORDER_STRONG))
             .flex()
             .flex_col()
             .child(
@@ -2473,16 +2478,10 @@ impl EventAutoPinApp {
                                 div()
                                     .id(("tab", tab as usize))
                                     .px_4()
-                                    .py_2()
+                                    .py_2().pb(gpui::rems(9. / 16.))
                                     .cursor_pointer()
                                     .text_sm()
                                     .line_height(gpui::rems(1.25))
-                                    .border_b_2()
-                                    .border_color(if active {
-                                        rgb(ACCENT)
-                                    } else {
-                                        rgb(BG_SURFACE)
-                                    })
                                     .text_color(if active {
                                         rgb(ACCENT)
                                     } else {
@@ -2739,7 +2738,7 @@ impl EventAutoPinApp {
                 div()
                     .w_full()
                     .px_3()
-                    .py(px(4.0))
+                    .py_2()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2765,7 +2764,7 @@ impl EventAutoPinApp {
                                     .flex_none()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .text_color(rgb(TEXT_MUTED))
                                     .child(if self.log_drawer_expanded {
                                         "▼ 結果ログ"
                                     } else {
@@ -3004,7 +3003,7 @@ impl EventAutoPinApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (x, y) = (dd.x, dd.y);
-        let circle_index = dd.circle_index;
+
         div()
             .id("priority-dropdown-backdrop")
             .absolute()
@@ -3023,66 +3022,34 @@ impl EventAutoPinApp {
                     .child(
                         div()
                             .id("priority-dropdown-popup")
-                            .w(px(150.0))
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(BG_ELEVATED))
-                            .border_1()
-                            .border_color(rgb(BORDER_STRONG))
+                            .w(gpui::rems(42. / 16.))
+                            .bg(rgb(BG_BASE))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
                             )
                             .flex()
                             .flex_col()
-                            .children(PRIORITY_OPTIONS.iter().enumerate().map(|(i, opt)| {
-                                let val = opt.value;
+                            .children(PRIORITY_OPTIONS.iter().rev().enumerate().map(|(i, opt)| {
                                 div()
                                     .id(("prio-dd-opt", i))
-                                    .px_2()
-                                    .py(px(5.0))
                                     .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .hover(|s| s.bg(rgb(BG_HOVER)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.state.priority_dropdown = None;
-                                        if this.state.set_circle_priority(circle_index, val) {
-                                            this.schedule_autosave(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(div().w(px(10.0)).h(px(10.0)).rounded_full().bg(
-                                        crate::theme::priority_color_rgb(
-                                            &self.state.desktop_config,
-                                            opt.value,
-                                        ),
+                                    .text_sm()
+                                    .line_height(gpui::rems(1.25))
+                                    .whitespace_nowrap()
+                                    .bg(crate::theme::priority_background(
+                                        &self.state.desktop_config,
+                                        opt.value,
                                     ))
-                                    .child(format!("{}: {}", i + 1, opt.label))
-                            }))
-                            .child(
-                                div()
-                                    .id("prio-dd-clear")
-                                    .px_2()
-                                    .py(px(5.0))
-                                    .cursor_pointer()
-                                    .border_t_1()
-                                    .border_color(rgb(BORDER_SUBTLE))
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
+                                    .text_color(crate::theme::priority_color_rgb(
+                                        &self.state.desktop_config,
+                                        opt.value,
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.state.priority_dropdown = None;
-                                        if this.state.clear_circle_priority(circle_index) {
-                                            this.schedule_autosave(cx);
-                                        }
-                                        cx.notify();
+                                        this.pick_priority_by_slot(i, cx)
                                     }))
-                                    .child("未設定に戻す"),
-                            ),
+                                    .child(opt.label)
+                            })),
                     ),
             )
     }
@@ -3209,12 +3176,19 @@ impl Render for EventAutoPinApp {
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(cx))
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(content)
+                            .when(self.state.active_tab == ActiveTab::Circles, |el| {
+                                el.child(crate::scrollbar::circles(self.circle_scroll.clone()))
+                            }),
+                    )
                     .child(self.render_log_drawer(cx)),
             )
-            .when(self.state.active_tab == ActiveTab::Circles, |el| {
-                el.child(crate::scrollbar::render(self.circle_scroll.clone(), cx))
-            })
             .when(self.state.active_tab == ActiveTab::Settings, |el| {
                 el.child(crate::scrollbar::render(self.settings_scroll.clone(), cx))
             })

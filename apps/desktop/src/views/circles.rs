@@ -53,13 +53,21 @@ pub fn configure_inputs(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>
         &app.circle_memo_input,
         &app.circle_extra.link,
         &app.circle_extra.tags,
+    ] {
+        field.update(cx, |input, _| input.compact_cell());
+    }
+    for field in [
         &app.item_edit_name,
         &app.item_edit_price,
         &app.item_edit_description,
     ] {
-        field.update(cx, |input, _| input.compact_cell());
+        field.update(cx, |input, _| input.item_cell());
     }
 }
+
+const ITEM_HEADER: f32 = 52.5;
+const ITEM_HEIGHT: f32 = 30.5;
+const ITEM_FOOTER: f32 = 42.5;
 
 fn css(n: f32) -> gpui::Rems {
     gpui::rems(n / 16.)
@@ -75,7 +83,8 @@ fn field_face(value: String) -> gpui::Div {
         .border_color(rgb(BORDER_STRONG))
         .text_sm()
         .text_color(rgb(TEXT_PRIMARY))
-        .truncate()
+        .overflow_hidden()
+        .whitespace_nowrap()
         .child(value.replace(['\n', '\r'], " "))
 }
 
@@ -88,7 +97,7 @@ fn filter_menu(
     choose: impl Fn(&mut EventAutoPinApp, usize, &mut Context<EventAutoPinApp>) + 'static,
 ) -> impl IntoElement {
     let id = id.into();
-    let compact = id.starts_with("row-genre-");
+    let compact = id.starts_with("row-genre-") || id.starts_with("item-category-");
     let state = window.use_keyed_state(id.clone(), cx, |_, _| None::<gpui::Point<gpui::Pixels>>);
     let pos = *state.read(cx);
     let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -112,9 +121,20 @@ fn filter_menu(
         .border_color(rgb(BORDER_STRONG))
         .cursor_pointer()
         .when(compact, |d| {
-            d.w_full().gap_0().px_1().py(css(2.)).text_size(css(12.8))
+            d.w_full()
+                .justify_between()
+                .gap_0()
+                .px_1()
+                .py(css(2.))
+                .text_size(css(12.8))
         })
-        .child(div().min_w_0().truncate().child(label.clone()))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(label.clone()),
+        )
         .child("⌄")
         .child(
             gpui::canvas(
@@ -667,10 +687,11 @@ pub fn render(
             let height = (catalog_h + stack + missing as f32 * 64.)
                 .max(cut_h)
                 .max(41.)
-                + 9.;
+                + 8.
+                + 1. / unit;
             app.circle_extra.rows.push((total_height, height));
             let panel = if expanded_panel == Some((pos + 1, idx)) {
-                94. + 30. * panel_items as f32
+                ITEM_HEADER + ITEM_FOOTER + ITEM_HEIGHT * panel_items as f32
             } else {
                 0.
             };
@@ -1085,7 +1106,7 @@ pub fn render(
         .child(
             div()
                 .id("th-fav-sort")
-                .w(css(36.))
+                .w(css(30.))
                 .flex_none()
                 .cursor_pointer()
                 .text_color(if app.state.favorite_sort {
@@ -1122,7 +1143,13 @@ pub fn render(
                     .flex()
                     .flex_col()
                     .h(css(panel))
-                    .bg(rgb(0x0e1421));
+                    .bg(rgb(
+                        if crate::theme::scheme() == eap_core::row_theme::Scheme::Light {
+                            0xf1f3f5
+                        } else {
+                            0x0e1421
+                        },
+                    ));
                 for row in 0..panel_items + 2 {
                     detail = detail.child(item_panel_row(this, circle_idx, row, window, cx));
                 }
@@ -1163,6 +1190,7 @@ pub fn render(
             // GPUI の描画とポインターは同じ論理座標。スクロール後も毎回実測する。
             let priority_anchor = std::rc::Rc::new(std::cell::Cell::new(None));
             let measured = priority_anchor.clone();
+            let swatch_bg = crate::theme::priority_background(&this.state.desktop_config, prio);
             let focused_link = this
                 .circle_extra
                 .urls
@@ -1244,21 +1272,34 @@ pub fn render(
                     .top(css(top))
                     .h(css(row_h))
                     .w_full()
-                    .pl(css(4.))
-                    .pr(css(8.))
-                    .border_l_4()
-                    .border_color(rgb(theme.accent))
+                    .px_2()
                     .py(css(4.0))
                     .border_b_1()
-                    .border_color(rgb(if selected || is_expanded {
-                        ACCENT
-                    } else {
-                        BORDER_SUBTLE
-                    }))
-                    .bg(if selected || is_expanded {
+                    .border_color(rgb(eap_core::row_theme::mix(
+                        theme.ink,
+                        0.28,
+                        eap_core::row_theme::tokens(crate::theme::scheme()).base,
+                    )))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(css(4.))
+                            .bg(rgb(theme.ink)),
+                    )
+                    .bg(if selected && !is_expanded {
                         row_gradient(theme.hover_start, theme.hover_end)
                     } else {
-                        row_gradient(theme.start, theme.end)
+                        row_gradient(
+                            theme.start,
+                            if is_expanded {
+                                theme.hover_end
+                            } else {
+                                theme.end
+                            },
+                        )
                     })
                     .hover(|s| s.bg(row_gradient(theme.hover_start, theme.hover_end)))
                     .cursor_pointer()
@@ -1525,7 +1566,7 @@ pub fn render(
                                     move |bounds, _, _| {
                                         measured.set(Some((
                                             f32::from(bounds.left()),
-                                            f32::from(bounds.bottom()),
+                                            f32::from(bounds.center().y) + 12. * unit,
                                         )));
                                     },
                                     |_, _, _, _| {},
@@ -1537,7 +1578,23 @@ pub fn render(
                             .py(css(3.0))
                             .when(!absent, |d| {
                                 d.cursor_pointer()
-                                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |app, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            app.open_context_menu(
+                                                (ev.position.x.into(), ev.position.y.into()),
+                                                vec![ContextMenuItem {
+                                                    label: "未設定に戻す".into(),
+                                                    action: ContextMenuAction::CircleClearPriority(
+                                                        circle_idx,
+                                                    ),
+                                                    danger: false,
+                                                }],
+                                                cx,
+                                            );
+                                        }),
+                                    )
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1562,7 +1619,9 @@ pub fn render(
                                     .size(css(16.))
                                     .flex_none()
                                     .rounded_full()
-                                    .bg(rgb(theme.ink)),
+                                    .border_2()
+                                    .border_color(rgb(theme.ink))
+                                    .bg(swatch_bg),
                             )
                             .child(
                                 div()
@@ -1661,7 +1720,7 @@ pub fn render(
         .overflow_x_scroll()
         .child(
             div()
-                .w(css(widths.iter().sum::<f32>() + 36.))
+                .w(css(widths.iter().sum::<f32>() + 30.))
                 .h_full()
                 .flex()
                 .flex_col()
@@ -1770,20 +1829,27 @@ fn item_panel_row(
     let base = div()
         .px_4()
         .h(css(if row == 0 {
-            52.
+            ITEM_HEADER
         } else if row > total.max(1) {
-            42.
+            ITEM_FOOTER
         } else {
-            30.
+            ITEM_HEIGHT
         }))
         .flex_none()
         .w_full()
         .flex()
         .items_center()
-        .bg(rgb(0x0e1421))
+        .bg(rgb(
+            if crate::theme::scheme() == eap_core::row_theme::Scheme::Light {
+                0xf1f3f5
+            } else {
+                0x0e1421
+            },
+        ))
         .text_xs();
     if row == 0 {
         return base
+            .pt_2()
             .child(
                 div()
                     .flex()
@@ -1799,20 +1865,20 @@ fn item_panel_row(
                             ("アイテム名", 184.),
                             ("単価", 90.),
                             ("メモ", 184.),
-                            ("分類", 110.),
+                            ("分類", 117.),
                             ("チェック", 100.),
-                            ("感想", 30.),
+                            ("感想", 38.),
                             ("", 60.),
                         ]
                         .into_iter()
-                        .map(|(text, w)| div().w(css(w)).px_1().child(text)),
+                        .map(|(text, w)| div().w(css(w)).px_2().child(text)),
                     ),
             )
             .into_any_element();
     }
     if row > total.max(1) {
         return base
-            .child(btn("btn-add-item", "+ アイテム追加").on_click(cx.listener(
+            .child(btn("btn-add-item", "+ アイテム追加").py_1().bg(rgb(0x364153)).text_color(rgb(TEXT_SECONDARY)).on_click(cx.listener(
                 move |this, _, window, cx| {
                     let Some(circle) = this.state.current_event.as_mut()
                         .and_then(|ev| ev.document.circles_mut().get_mut(circle_idx)) else { return; };
@@ -1878,6 +1944,10 @@ fn item_panel_row(
             } else {
                 value.clone()
             })
+            .h(css(26.))
+            .px_1p5()
+            .py(css(2.))
+            .line_height(css(20.))
             .when(value.is_empty(), |d| d.text_color(rgb(TEXT_MUTED)))
             .id((id, idx))
             .cursor(gpui::CursorStyle::IBeam)
@@ -1917,6 +1987,8 @@ fn item_panel_row(
             .into_any_element()
     };
     base.id(("item-row", idx))
+        .border_b_1()
+        .border_color(rgb(BORDER_SUBTLE))
         .when(known, |d| d.bg(rgb(0x142c22)))
         .on_drop(cx.listener(move |this, drag: &ItemDrag, _, cx| {
             if drag.circle != circle_idx {
@@ -1951,7 +2023,7 @@ fn item_panel_row(
                     |drag, _, _, cx| cx.new(|_| drag.clone()),
                 ),
         )
-        .child(div().w(css(44.)).child(image))
+        .child(div().w(css(44.)).flex().justify_center().child(image))
         .child(edit(
             "edit-item-name",
             name,
@@ -1973,7 +2045,7 @@ fn item_panel_row(
             app.item_edit_description.clone(),
             cx,
         ))
-        .child(div().w(css(110.)).px_1().child({
+        .child(div().w(css(117.)).px_1().child({
             let mut options = vec!["分類なし".to_owned()];
             options.extend(ITEM_CATEGORIES.map(str::to_owned));
             filter_menu(
@@ -2009,6 +2081,11 @@ fn item_panel_row(
         .child(
             div()
                 .id(("item-check", idx))
+                .px_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .bg(rgb(item_ink).opacity(if status.code() == 0 { 0. } else { 0.12 }))
                 .w(css(100.))
                 .cursor_pointer()
                 .child(
@@ -2020,7 +2097,7 @@ fn item_panel_row(
                         .text_center()
                         .border_color(rgb(item_ink))
                         .text_color(rgb(item_ink))
-                        .bg(rgb(item_ink).opacity(if status.code() == 0 { 0. } else { 0.12 }))
+                        .line_height(css(16.))
                         .child(format!(
                             "{} {}",
                             ["○", "✓", "×", "−"][status.code() as usize],
@@ -2039,7 +2116,11 @@ fn item_panel_row(
             btn(("review", idx), "📝")
                 .bg(rgb(0x581c87).opacity(0.3))
                 .border_color(rgb(0x7e22ce).opacity(0.5))
-                .w(css(36.))
+                .mx_1()
+                .w(css(30.))
+                .border_1()
+                .text_xs()
+                .line_height(css(16.))
                 .px_1()
                 .py(css(2.))
                 .on_click(
@@ -2048,6 +2129,9 @@ fn item_panel_row(
         )
         .child(
             btn_danger(("delete-item", idx), "削除")
+                .mx_1()
+                .border_1()
+                .line_height(css(16.))
                 .bg(rgb(0x7f1d1d).opacity(0.3))
                 .border_color(rgb(0xb91c1c).opacity(0.5))
                 .text_color(rgb(0xf87171))

@@ -467,8 +467,8 @@ fn navigate(app: &mut EventAutoPinApp, dir: Move, window: &mut Window, cx: &mut 
             app.sync_item_inputs(cx);
         }
         focus(&item_inputs[item_col], window, cx);
-        top += height + 52. + i as f32 * 30.;
-        height = 30.;
+        top += height + super::ITEM_HEADER + i as f32 * super::ITEM_HEIGHT;
+        height = super::ITEM_HEIGHT;
     } else if matches!(dir, Move::Tab) && url(inputs[col].read(cx).text()).is_some() {
         window.focus(&app.circle_extra.urls[col], cx);
     } else {

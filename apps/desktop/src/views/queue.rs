@@ -580,6 +580,8 @@ fn step_heading(
         .flex()
         .items_center()
         .gap(css_px(9.))
+        .when(help.is_some(), |d| d.flex_1().min_w_0().mr_2())
+        .min_h(css_px(24.))
         .child(
             div()
                 .size(css_px(23.))
@@ -597,6 +599,11 @@ fn step_heading(
         .child(
             div()
                 .text_size(css_px(if compact { 16. } else { 18. }))
+                .line_height(css_px(if compact { 20. } else { 22.5 }))
+                .flex_1()
+                .min_w_0()
+                .whitespace_nowrap()
+                .overflow_hidden()
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgb(TEXT_PRIMARY))
                 .child(title),
@@ -879,6 +886,7 @@ fn apply_preset(
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
+    Grok,
     Preset,
     Model(usize, Which),
     Proxy(usize, Which),
@@ -912,6 +920,10 @@ fn select_field(
     let mut options: Vec<(String, String)> = Vec::new();
     let mut presets = serde_json::Map::new();
     match key {
+        Choice::Grok => options.extend(
+            [("api", "API"), ("build", "Grok Build"), ("bot", "Grok Bot")]
+                .map(|(v, label)| (v.into(), label.into())),
+        ),
         Choice::Preset => {
             presets = app
                 .state
@@ -974,6 +986,9 @@ fn select_field(
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     match key {
+                        Choice::Grok => {
+                            this.state.crawl_options.grok_search_mode.clone_from(&value)
+                        }
                         Choice::Preset => {
                             if let Some(data) = model.as_ref() {
                                 apply_preset(this, &value, data, cx)
@@ -1528,6 +1543,7 @@ fn model_summary_table(
                 .items_center()
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                .line_height(css_px(16.8))
                 .child(div().w(relative(title_width)).child("処理"))
                 .child(div().w(relative(0.31)).child("使用モデル（主）"))
                 .child(div().flex_1().child("フォールバック")),
@@ -1613,16 +1629,21 @@ fn model_summary_table(
                             .flex()
                             .items_center()
                             .child(
-                                div().flex_1().min_w_0().truncate().child(
-                                    app.state
-                                        .catalog_models(&slot.provider)
-                                        .into_iter()
-                                        .find(|item| item.id == model)
-                                        .map(|item| item.label)
-                                        .unwrap_or_else(|| {
-                                            suggested_model_label(&slot.provider, model)
-                                        }),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(
+                                        app.state
+                                            .catalog_models(&slot.provider)
+                                            .into_iter()
+                                            .find(|item| item.id == model)
+                                            .map(|item| item.label)
+                                            .unwrap_or_else(|| {
+                                                suggested_model_label(&slot.provider, model)
+                                            }),
+                                    ),
                             )
                             .child("⌄"),
                         cx,
@@ -1782,6 +1803,58 @@ pub fn render(
             format!("{name} / {date}")
         }
     });
+    if app.state.current_event.is_none() {
+        check.errors.push(
+            if options.reprocess {
+                "再処理には既存イベントの選択が必要です"
+            } else {
+                "実行対象のイベントを選択してください"
+            }
+            .into(),
+        );
+    }
+    if let CatalogState::Done(catalog) = &app.state.extras.catalog {
+        for (index, label, active) in [
+            (0, "テキスト解析", !options.reprocess),
+            (1, "サイト構造解析", !options.reprocess),
+            (
+                3,
+                "おしながき解析",
+                options.collect_catalogs && (options.enable_twitter_catalog || options.reprocess),
+            ),
+            (
+                2,
+                "画像処理",
+                options.regenerate_coordinates
+                    || (!options.reprocess && !options.skip_circle_images)
+                    || options.collect_catalogs,
+            ),
+        ] {
+            if !active {
+                continue;
+            }
+            let Some(role) = app.state.settings.roles.get(index) else {
+                continue;
+            };
+            if role.primary.model.is_empty() {
+                check.errors.push(format!("{label}の主モデルが未選択です"));
+            } else if let Some(provider) =
+                eap_pipeline::model_catalog::catalog_provider(&role.primary.provider)
+            {
+                if catalog.without_key.iter().any(|p| p == provider) {
+                    check.errors.push(format!("{label}のAPI認証が未設定です"));
+                } else if catalog
+                    .problems
+                    .iter()
+                    .any(|p| p.provider == provider && p.status == "permission_denied")
+                {
+                    check
+                        .errors
+                        .push(format!("{label}のAPI権限を確認できません"));
+                }
+            }
+        }
+    }
     let run_ready = check.is_ok();
     let preview = app.state.extras.preview.clone();
     let cookie_summary = match &app.state.settings.cookie {
@@ -1829,7 +1902,7 @@ pub fn render(
         .children(app.crawl_ui.rows.iter().enumerate().map(|(index, row)| {
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .py(css_px(5.))
                 .border_t_1()
                 .border_color(rgb(BORDER))
@@ -1951,7 +2024,7 @@ pub fn render(
         .pb(css_px(9.))
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(css_px(5.))
         .child(step_heading(compact, "2", "収集オプション", None, cx))
         .child(
             div()
@@ -2009,6 +2082,7 @@ pub fn render(
                                 options.enable_twitter_catalog,
                                 |o| o.enable_twitter_catalog = !o.enable_twitter_catalog,
                             )
+                            .min_h(css_px(27.))
                             .text_sm()
                             .font_weight(gpui::FontWeight::BOLD),
                         )
@@ -2067,29 +2141,33 @@ pub fn render(
                                 .gap_2()
                                 .child(icon(Icon::Search, 21.))
                                 .child(div().flex_1().text_xs().child("Grok検索を使用"))
-                                .child(
+                                .child(select_field(
+                                    app,
+                                    Choice::Grok,
                                     div()
                                         .id("opt-grok-mode")
-                                        .w(relative(0.43))
+                                        .w(relative(0.39))
+                                        .h(css_px(27.))
                                         .bg(rgb(INNER))
                                         .border_1()
                                         .border_color(rgb(BORDER))
                                         .rounded(css_px(5.))
                                         .cursor_pointer()
                                         .px(css_px(7.))
-                                        .py(css_px(3.))
+                                        .py(css_px(2.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
                                         .child(match options.grok_search_mode.as_str() {
-                                            "build" => "Grok Build   ⌄",
-                                            "bot" => "Grok Bot   ⌄",
-                                            _ => "API    ⌄",
+                                            "build" => "Grok Build",
+                                            "bot" => "Grok Bot",
+                                            _ => "API",
                                         })
+                                        .child("⌄")
                                         .text_xs()
-                                        .when(!options.use_grok_search, |b| b.opacity(0.5))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state.crawl_options.cycle_grok_mode();
-                                            cx.notify();
-                                        })),
-                                )
+                                        .line_height(css_px(20.)),
+                                    cx,
+                                ))
                                 .child(toggle_button(
                                     cx,
                                     "opt-grok",
@@ -2452,16 +2530,17 @@ pub fn render(
         "モデル・認証確認中 / Grok利用可否を確認中".into()
     } else if pending {
         "モデル・認証確認中 / 実行時確認が必要".into()
-    } else if let Some(reason) = check.errors.first() {
-        reason.clone()
+    } else if !check.errors.is_empty() {
+        check.errors.join(" / ")
     } else if unavailable {
         "Grok検索を利用できません".into()
-    } else if let Some(warning) = check.warnings.first() {
-        warning.clone()
+    } else if !check.warnings.is_empty() {
+        format!("実行可能（{}）", check.warnings.join(" / "))
     } else {
         "実行可能".into()
     };
     let check_badge = div()
+        .line_height(css_px(17.4))
         .text_xs()
         .bg(rgb(TOP))
         .rounded(css_px(7.))
@@ -2472,12 +2551,17 @@ pub fn render(
         .text_color(rgb(if run_ready { TEXT_PRIMARY } else { DANGER }))
         .child(check_message);
 
+    let run_error = check
+        .errors
+        .first()
+        .cloned()
+        .or_else(|| unavailable.then(|| "Grok検索を利用できません".to_string()));
     let run_bar = card()
         .id("run-bar")
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap(css_px(14.))
+        .gap(css_px(10.))
         .mt(css_px(4.))
         .py(css_px(9.))
         .bg(gradient(115., TOP, PANEL))
@@ -2538,6 +2622,7 @@ pub fn render(
         .child(
             div()
                 .w(css_px(210.))
+                .line_height(css_px(17.4))
                 .rounded(css_px(7.))
                 .border_1()
                 .border_color(rgb(BORDER))
@@ -2561,22 +2646,14 @@ pub fn render(
                 .border_color(rgb(0xbe9cfb))
                 .bg(gradient(180., 0x9666ff, 0x5826f4))
                 .when(!run_ready, |b| b.opacity(0.5))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(error) = this.crawl_ui.source_error(cx) {
-                        this.state.set_error(error);
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(error) = &run_error {
+                        this.state
+                            .set_error(format!("巡回・解析を開始できません: {error}"));
                         cx.notify();
                         return;
                     }
                     let form = this.crawl_form(cx);
-                    let check = form.check();
-                    if !check.is_ok() {
-                        if let Some(first_err) = check.errors.first() {
-                            this.state
-                                .set_error(format!("巡回・解析を開始できません: {first_err}"));
-                        }
-                        cx.notify();
-                        return;
-                    }
                     if !this.save_models_for_run(cx) {
                         return;
                     }

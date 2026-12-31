@@ -328,6 +328,13 @@ fn linked_text(id: &'static str, value: String) -> impl IntoElement {
     gpui::InteractiveText::new(id, text).on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
 }
 
+// 旧 clampMapPan は左上原点。中央基準との変換を両軸で共有する。
+fn clamp_pan(pan: f32, viewport: f32, extent: f32) -> f32 {
+    let center = (viewport - extent) * 0.5;
+    let margin = (extent * 0.5).min(viewport * 0.3);
+    (pan + center).max(viewport - extent - margin).min(margin) - center
+}
+
 fn map_select(
     id: &'static str,
     values: Vec<String>,
@@ -462,6 +469,13 @@ fn map_select(
                 .border_color(rgb(BORDER_STRONG))
                 .rounded(px(4.0))
                 .cursor_pointer()
+                .when(id != "map-number", |d| {
+                    d.text_xs()
+                        .line_height(gpui::rems(1.))
+                        .w(gpui::rems(73. / 16.))
+                        .justify_between()
+                        .gap_0()
+                })
                 .child(values.get(selected).cloned().unwrap_or_default())
                 .child("⌄")
                 .child(
@@ -725,7 +739,7 @@ pub fn render(
                 .py_1p5()
                 .bg(rgb(BG_SURFACE))
                 .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .border_color(rgb(BORDER_STRONG))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -740,17 +754,17 @@ pub fn render(
                         app.state.map_hovered_pin = None;
                         app.state.map_dragging_pin = None;
                     }))
-                .child(btn("map-replace","画像差し替え").px_2().py_1().text_xs().line_height(px(16.0))
+                .child(btn("map-replace","画像差し替え").px_2().py_1().text_xs().line_height(gpui::rems(1.))
                     .on_click(cx.listener(|this,_,_,cx| choose_image(this, false, cx))))
-                .child(btn("map-add","マップ追加").px_2().py_1().text_xs().line_height(px(16.0))
+                .child(btn("map-add","マップ追加").px_2().py_1().text_xs().line_height(gpui::rems(1.))
                     .on_click(cx.listener(|this,_,_,cx| choose_image(this, true, cx))))
                 .child(btn_primary("btn-map-auto-place", "自動配置")
-                        .px_2().py_1().text_xs().line_height(px(16.0))
+                        .px_2().py_1().text_xs().line_height(gpui::rems(1.))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let job = this.state.enqueue_auto_place(active_map_number);
                             this.after_enqueue("マップのピン自動配置", job, cx);
                         })))
-                .child(btn("map-calibrate", "校正点で再処理").px_2().py_1().text_xs().line_height(px(16.0))
+                .child(btn("map-calibrate", "校正点で再処理").px_2().py_1().text_xs().line_height(gpui::rems(1.))
                     .on_click(cx.listener(move |this,_,_,cx| {
                         let job = this.state.enqueue_map_placement(active_map_number, true);
                         this.after_enqueue("マップの校正点で再処理",job,cx);
@@ -778,7 +792,7 @@ pub fn render(
                     let origin = start.clone();
                     let settings = pin_size.clone();
                     let set = move |x: gpui::Pixels, cx: &mut Context<EventAutoPinApp>| {
-                        let v = ((f32::from(x) - start.get() - 6.0) / (52.0 * ui_scale)).clamp(0.0, 1.0);
+                        let v = ((f32::from(x) - start.get() - 7.5 * ui_scale) / (49.0 * ui_scale)).clamp(0.0, 1.0);
                         settings.update(cx, |values, _| values[i] = (low + v * (160.0 - low)).round());
                         cx.notify();
                     };
@@ -786,9 +800,9 @@ pub fn render(
                     div().flex().items_center().gap_1().text_xs().child(label)
                         .child(div().id(("pin-range",i)).relative().w(gpui::rems(4.)).h(gpui::rems(1.)).cursor_pointer()
                             .child(canvas(move |b,_,_| origin.set(f32::from(b.left())),|_,_,_,_|{}).absolute().inset_0())
-                            .child(div().absolute().top(px(6.)).w_full().h(px(4.)).rounded_full().bg(rgb(BORDER_STRONG)))
-                            .child(div().absolute().top(px(6.)).w(px(6.0+52.0*ui_scale*fraction)).h(px(4.)).rounded_full().bg(rgb(ACCENT)))
-                            .child(div().absolute().top(px(2.)).left(px(52.0*ui_scale*fraction)).size(px(12.)).rounded_full().bg(rgb(ACCENT)))
+                            .child(div().absolute().top(gpui::rems(0.25)).w_full().h(gpui::rems(0.5)).rounded_full().border_1().border_color(rgb(0x858585)).bg(rgb(0x3b3b3b)))
+                            .child(div().absolute().top(gpui::rems(0.25)).w(px((7.5+49.0*fraction)*ui_scale)).h(gpui::rems(0.5)).rounded_full().bg(rgb(0x99c8ff)))
+                            .child(div().absolute().top(px(0.5*ui_scale)).left(px(49.0*ui_scale*fraction)).size(px(15.*ui_scale)).rounded_full().bg(rgb(0x99c8ff)))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |_, ev: &MouseDownEvent, _, cx| set(ev.position.x, cx)))
                             .on_mouse_move(cx.listener(move |_, ev: &MouseMoveEvent, _, cx| {
                                 if ev.pressed_button == Some(MouseButton::Left) { drag(ev.position.x,cx); }
@@ -858,8 +872,8 @@ pub fn render(
                             let y = f32::from(ev.position.y - viewport.top()) - vh * 0.5;
                             let old = this.state.map_zoom;
                             let new = (old * fit_scale * factor).clamp(0.1 * ui_scale, 10.0 * ui_scale) / fit_scale;
-                            this.state.map_pan_x = x - (x - this.state.map_pan_x) * (new / old);
-                            this.state.map_pan_y = y - (y - this.state.map_pan_y) * (new / old);
+                            this.state.map_pan_x = clamp_pan(x - (x - this.state.map_pan_x) * (new / old), vw, disp_w * new / old);
+                            this.state.map_pan_y = clamp_pan(y - (y - this.state.map_pan_y) * (new / old), vh, disp_h * new / old);
                             this.state.map_zoom = new;
                             cx.notify();
                         }))
@@ -873,8 +887,8 @@ pub fn render(
                         .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                             if event.pressed_button != Some(MouseButton::Left) { return; }
                             if let Some(prev) = gesture.read(cx).get() {
-                                this.state.map_pan_x += f32::from(event.position.x - prev.x);
-                                this.state.map_pan_y += f32::from(event.position.y - prev.y);
+                                this.state.map_pan_x = clamp_pan(this.state.map_pan_x + f32::from(event.position.x - prev.x), vw, disp_w);
+                                this.state.map_pan_y = clamp_pan(this.state.map_pan_y + f32::from(event.position.y - prev.y), vh, disp_h);
                                 gesture.read(cx).set(Some(event.position));
                                 cx.notify();
                                 return;
@@ -905,7 +919,7 @@ pub fn render(
                                 }
                                 let moved = (drag.current_x - drag.start_x)
                                     .hypot(drag.current_y - drag.start_y);
-                                if moved > 0.002 {
+                                if moved > 0. {
                                     match this.state.place_pin_for_circle(
                                         drag.circle_index,
                                         drag.current_x,
@@ -941,6 +955,10 @@ pub fn render(
                                 .bg(rgb(BG_ELEVATED))
                                 .when(cursor_placing, |d| d.cursor_crosshair())
                                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                    if let ClickEvent::Mouse(mouse) = event {
+                                        let delta = mouse.up.position - mouse.down.position;
+                                        if delta.x.abs().max(delta.y.abs()) > px(5. * ui_scale) { return; }
+                                    }
                                     if this.state.map_dragging_pin.is_some() {
                                         return;
                                     }
@@ -1232,7 +1250,7 @@ pub fn render(
                     &list_scroll,
                     &selection,
                     window,
-                    (disp_w,disp_h),
+                    (disp_w,disp_h,offset_x*scale,offset_y*scale),
                     cx,
                 )),
         )
@@ -1261,9 +1279,11 @@ fn render_map_sidebar(
     list_scroll: &gpui::ScrollHandle,
     selection: &gpui::Entity<std::cell::Cell<bool>>,
     window: &mut Window,
-    (disp_w, disp_h): (f32, f32),
+    (disp_w, disp_h, shift_x, shift_y): (f32, f32, f32, f32),
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
+    let viewport = app.map_scroll.bounds().size;
+    let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
     let selected_idx = app
         .state
         .selected_circle_index
@@ -1352,7 +1372,7 @@ fn render_map_sidebar(
         .h_full()
         .bg(rgb(BG_SURFACE))
         .border_l_1()
-        .border_color(rgb(BORDER_SUBTLE))
+        .border_color(rgb(BORDER_STRONG))
         .flex()
         .flex_col()
         .child(
@@ -1361,10 +1381,10 @@ fn render_map_sidebar(
                 .flex_none()
                 .p_3()
                 .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .border_color(rgb(BORDER_STRONG))
                 .flex()
                 .flex_col()
-                .gap_2()
+                .when(selected_idx.is_some(), |d| d.gap_2())
                 .when(selected_idx.is_none(), |d| {
                     d.child(
                         div()
@@ -1381,10 +1401,9 @@ fn render_map_sidebar(
                             .child(
                                 div()
                                     .id("map-info-help-trigger")
-                                    .w(px(20.0))
-                                    .h(px(20.0))
+                                    .size(gpui::rems(1.75))
                                     .rounded_full()
-                                    .bg(rgb(BG_ELEVATED))
+                                    .bg(rgb(crate::theme::BG_SURFACE2))
                                     .border_1()
                                     .border_color(rgb(BORDER_STRONG))
                                     .flex()
@@ -1440,7 +1459,7 @@ fn render_map_sidebar(
                                         .id("map-info-thumb")
                                         .mx_auto()
                                         .mb_3()
-                                        .size(px(160.0))
+                                        .size(gpui::rems(10.))
                                         .rounded_md()
                                         .overflow_hidden()
                                         .cursor_pointer()
@@ -1482,7 +1501,7 @@ fn render_map_sidebar(
                                             .px_2()
                                             .py_1()
                                             .text_xs()
-                                            .line_height(px(16.0))
+                                            .line_height(gpui::rems(1.))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 match this.state.add_calibration_from_pin(idx) {
                                                     Ok(_) => this.schedule_autosave(cx),
@@ -1578,6 +1597,7 @@ fn render_map_sidebar(
                             div()
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .mb_2()
                                 .child("サークル一覧"),
                         )
                         .child(
@@ -1651,7 +1671,6 @@ fn render_map_sidebar(
                                 .pl(gpui::rems(13. / 16.))
                                 .pr(gpui::rems(10. / 16.))
                                 .py(gpui::rems(6. / 16.))
-                                .opacity(if pin_info.is_some() { 0.7 } else { 1.0 })
                                 .cursor_pointer()
                                 .bg(if is_placing_this {
                                     rgb(WARNING).opacity(0.2)
@@ -1683,8 +1702,16 @@ fn render_map_sidebar(
                                         }
                                         this.select_circle_index(idx, cx);
                                         this.state.map_mode = MapMode::SelectPin;
-                                        this.state.map_pan_x = (0.5 - px_x as f32) * disp_w;
-                                        this.state.map_pan_y = (0.5 - px_y as f32) * disp_h;
+                                        this.state.map_pan_x = clamp_pan(
+                                            (0.5 - px_x as f32) * disp_w - shift_x,
+                                            vw,
+                                            disp_w,
+                                        );
+                                        this.state.map_pan_y = clamp_pan(
+                                            (0.5 - px_y as f32) * disp_h - shift_y,
+                                            vh,
+                                            disp_h,
+                                        );
                                     } else if this.state.selected_circle_index == Some(idx)
                                         && this.state.map_mode == MapMode::PlacePin
                                     {
@@ -1709,7 +1736,7 @@ fn render_map_sidebar(
                                         .w(px(3.0))
                                         .flex_none()
                                         .rounded_sm()
-                                        .bg(pcolor),
+                                        .bg(pcolor.opacity(0.6)),
                                 )
                                 .child(
                                     div()
@@ -1752,6 +1779,7 @@ fn render_map_sidebar(
                                             d.child(
                                                 div()
                                                     .text_xs()
+                                                    .line_height(gpui::rems(1.))
                                                     .text_color(rgb(TEXT_MUTED))
                                                     .truncate()
                                                     .child(penname),

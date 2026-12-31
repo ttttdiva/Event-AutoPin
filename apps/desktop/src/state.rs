@@ -216,6 +216,7 @@ pub enum ContextMenuAction {
     CircleImageRemove(usize, bool),
     CircleReprocess(usize),
     CircleOpenPriority(usize),
+    CircleClearPriority(usize),
     CircleExpandItems(usize),
     MapPlacePinFor(usize),
     MapClearPinFor(usize),

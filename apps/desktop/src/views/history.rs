@@ -24,8 +24,8 @@ fn help_trigger(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(28.0))
-        .h(px(28.0))
+        .w(gpui::rems(1.75))
+        .h(gpui::rems(1.75))
         .flex_none()
         .rounded_full()
         .bg(rgb(0x2a2f3e))
