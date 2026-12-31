@@ -608,7 +608,13 @@ fn toggle_button(
             |d, glyph| d.child(icon(glyph, 21.)),
         )
         .when(!label.is_empty(), |d| {
-            d.child(div().flex_1().child(label.to_owned()))
+            d.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(css_px(16.))
+                    .child(label.to_owned()),
+            )
         })
         .child(
             div()
@@ -1502,7 +1508,14 @@ fn model_summary_table(
     } else {
         13.
     };
-    let title_width = if width >= 1600. { 0.35 } else { 0.34 };
+    // 旧固定レイアウト表は末尾の40pxを除いて34:31:27で分配する。
+    let title_weight = if width >= 1600. { 35. } else { 34. };
+    let column = |weight: f32| {
+        let mut cell = div().flex_1().min_w_0();
+        cell.style().flex_grow = Some(weight);
+        cell
+    };
+    let heading = |weight, label: &'static str| column(weight).pl(css_px(8.)).child(label);
     let mut table = div()
         .rounded(css_px(9.))
         .overflow_hidden()
@@ -1512,7 +1525,6 @@ fn model_summary_table(
         .flex_col()
         .child(
             div()
-                .px_2()
                 .py(css_px(8.))
                 .bg(rgb(TOP))
                 .flex()
@@ -1520,9 +1532,10 @@ fn model_summary_table(
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .line_height(css_px(16.))
-                .child(div().w(relative(title_width)).child("処理"))
-                .child(div().w(relative(0.31)).child("使用モデル（主）"))
-                .child(div().flex_1().child("フォールバック")),
+                .child(heading(title_weight, "処理"))
+                .child(heading(31., "使用モデル（主）"))
+                .child(heading(27., "フォールバック"))
+                .child(div().w(css_px(40.)).flex_none()),
         );
     for (idx, title) in [
         (0, "テキスト解析"),
@@ -1543,13 +1556,12 @@ fn model_summary_table(
             .items_center()
             .text_xs()
             .child(
-                div()
+                column(title_weight)
                     .h_full()
                     .bg(rgb(BG_ELEVATED))
                     .px(css_px(6.))
                     .flex()
                     .items_center()
-                    .w(relative(title_width))
                     .text_size(css_px(title_size))
                     .line_height(css_px(title_size * 1.6))
                     .text_color(rgb(TEXT_SECONDARY))
@@ -1580,10 +1592,7 @@ fn model_summary_table(
                 &slot.effort
             };
             row = row.child(
-                div()
-                    .when(primary, |d| d.w(relative(0.31)))
-                    .when(!primary, |d| d.flex_1())
-                    .min_w_0()
+                column(if primary { 31. } else { 27. })
                     .px(css_px(6.))
                     .flex()
                     .flex_col()
@@ -2028,7 +2037,7 @@ pub fn render(
                                 options.collect_catalogs,
                                 |o| o.collect_catalogs = !o.collect_catalogs,
                             )
-                            .when(compact && !stacked, |d| d.flex_1()),
+                            .when(compact && !stacked, |d| d.flex_1().min_w_0()),
                         )
                         .child(
                             toggle_button(
@@ -2038,7 +2047,7 @@ pub fn render(
                                 !options.skip_circle_images,
                                 |o| o.skip_circle_images = !o.skip_circle_images,
                             )
-                            .when(compact && !stacked, |d| d.flex_1()),
+                            .when(compact && !stacked, |d| d.flex_1().min_w_0()),
                         ),
                 )
                 .child(
@@ -2297,6 +2306,7 @@ pub fn render(
                             Choice::Preset,
                             div()
                                 .id("preset-select")
+                                .line_height(css_px(18.))
                                 .max_w(css_px(145.))
                                 .truncate()
                                 .rounded(css_px(5.))

@@ -2114,17 +2114,17 @@ impl EventAutoPinApp {
             .bg(rgb(BG_SURFACE))
             .border_r_1()
             .border_color(rgb(BORDER_SUBTLE))
-            .child(div().id("btn-sidebar-collapse").p_1().text_xs().text_color(rgb(TEXT_MUTED)).cursor_pointer().hover(|s|s.text_color(rgb(TEXT_PRIMARY))).on_click(cx.listener(|this,_,_,cx|{this.sidebar_collapsed=true;cx.notify();})).child("☰ イベント"))
-.child(div().px_2().py_1().border_b_1().border_color(rgb(BORDER_STRONG)).flex().flex_col().gap_2()
-.child(div().flex().items_center().justify_between().child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("イベント一覧"))
-.child(btn("btn-new-event-toggle", "+ 新規").px_2().py_1().text_xs().line_height(px(16.)).on_click(
+            .child(div().id("btn-sidebar-collapse").p_1().text_xs().line_height(gpui::rems(1.)).text_color(rgb(TEXT_MUTED)).cursor_pointer().hover(|s|s.text_color(rgb(TEXT_PRIMARY))).on_click(cx.listener(|this,_,_,cx|{this.sidebar_collapsed=true;cx.notify();})).child("☰ イベント"))
+.child(div().border_b_1().border_color(rgb(BORDER_STRONG)).flex().flex_col()
+.child(div().px_2().py_1p5().border_b_1().border_color(rgb(BORDER_STRONG)).flex().items_center().justify_between().child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("イベント一覧"))
+.child(btn("btn-new-event-toggle", "+ 新規").px_2().py_1().text_xs().line_height(gpui::rems(1.)).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.show_new_event_form = !this.show_new_event_form;
                                     cx.notify();
                                 }),
                             )),
                     )
-                    .child(div().id("event-sort").relative().child({let rect=self.sort_bounds.clone();gpui::canvas(move|b,_,_|rect.set(b),|_,_,_,_|{}).absolute().inset_0()}).w_full().px_2().py_1().text_xs().bg(rgb(BG_ELEVATED)).rounded(px(4.)).border_1().border_color(rgb(BORDER_STRONG)).flex().justify_between().child(self.state.event_sort.label()).child("⌄").cursor_pointer().on_click(cx.listener(|this,_,_,cx|{this.sort_open = !this.sort_open;cx.notify();})))
+                    .child(div().id("event-sort").relative().child({let rect=self.sort_bounds.clone();gpui::canvas(move|b,_,_|rect.set(b),|_,_,_,_|{}).absolute().inset_0()}).mx_2().my_1().px_2().py_1().text_xs().line_height(gpui::rems(1.1)).bg(rgb(BG_ELEVATED)).rounded(px(4.)).border_1().border_color(rgb(BORDER_STRONG)).flex().justify_between().child(self.state.event_sort.label()).child("⌄").cursor_pointer().on_click(cx.listener(|this,_,_,cx|{this.sort_open = !this.sort_open;cx.notify();})))
 )
 .when(self.show_new_event_form, |el| {
                 el.child(
