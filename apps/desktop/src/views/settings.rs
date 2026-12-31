@@ -802,7 +802,7 @@ pub fn render(
         .flex()
         .flex_col()
         .flex_none()
-        .gap(rems(7.5 / 16.))
+        .gap(rems(7.65 / 16.))
         .child(row("Python実行ファイル", app.cfg_python_input.clone()))
         .child(row("プロジェクトルート", form.root.clone()))
         .child(row("タイムアウト（ms）", app.cfg_timeout_input.clone()))

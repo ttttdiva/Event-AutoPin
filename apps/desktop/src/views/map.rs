@@ -295,6 +295,20 @@ fn import_map(
     Ok(())
 }
 
+fn centered_cut(d: crate::image_cache::DecodedImage) -> gpui::Div {
+    let w = d.orig_width.max(1) as f32;
+    let h = d.orig_height.max(1) as f32;
+    let edge = w.min(h);
+    div().size_full().relative().overflow_hidden().child(
+        img(d.render)
+            .absolute()
+            .w(gpui::relative(w / edge))
+            .h(gpui::relative(h / edge))
+            .left(gpui::relative((1. - w / edge) / 2.))
+            .top(gpui::relative((1. - h / edge) / 2.)),
+    )
+}
+
 fn linked_text(id: &'static str, value: String) -> impl IntoElement {
     let mut ranges = Vec::new();
     let mut cursor = 0;
@@ -1386,7 +1400,7 @@ fn render_map_sidebar(
                 .flex_col()
                 .when(selected_idx.is_some(), |d| d.gap_2())
                 .when(selected_idx.is_none(), |d| {
-                    d.child(
+                    d.pb_4().child(
                         div()
                             .flex()
                             .items_center()
@@ -1398,27 +1412,11 @@ fn render_map_sidebar(
                                     .text_color(rgb(TEXT_PRIMARY))
                                     .child("サークル情報"),
                             )
-                            .child(
-                                div()
-                                    .id("map-info-help-trigger")
-                                    .size(gpui::rems(1.75))
-                                    .rounded_full()
-                                    .bg(rgb(crate::theme::BG_SURFACE2))
-                                    .border_1()
-                                    .border_color(rgb(BORDER_STRONG))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_help_popover(MAP_INFO_HELP_TEXT, cx);
-                                    }))
-                                    .child("?"),
-                            ),
+                            .child(super::help_trigger(
+                                "map-info-help-trigger",
+                                MAP_INFO_HELP_TEXT,
+                                cx,
+                            )),
                     )
                 })
                 .child(
@@ -1432,7 +1430,11 @@ fn render_map_sidebar(
                             || "未配置".to_owned(),
                             |p| format!("({:.4}, {:.4})", p.x, p.y),
                         );
-                        let memo = circle.text("memo").trim().to_string();
+                        let memo = super::circles::link_memo(&circle);
+                        let memo_url = memo
+                            .lines()
+                            .find(|url| url.starts_with("https://") || url.starts_with("http://"))
+                            .map(str::to_owned);
 
                         let fields = [
                             ("タグ", circle.penname().to_string()),
@@ -1466,11 +1468,7 @@ fn render_map_sidebar(
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_circle_viewer(idx, 0, cx)
                                         }))
-                                        .child(
-                                            img(d.render)
-                                                .size_full()
-                                                .object_fit(gpui::ObjectFit::Cover),
-                                        ),
+                                        .child(centered_cut(d)),
                                 )
                             })
                             .children(
@@ -1483,33 +1481,59 @@ fn render_map_sidebar(
                                             .items_start()
                                             .text_xs()
                                             .gap_2()
-                                            .mb(px(2.0))
+                                            .line_height(gpui::rems(1.))
+                                            .mb(gpui::rems(0.125))
                                             .child(
                                                 div()
                                                     .flex_none()
                                                     .text_color(rgb(TEXT_MUTED))
                                                     .child(label),
                                             )
-                                            .child(div().min_w_0().child(linked_text(label, value)))
+                                            .child(div().min_w_0().child(value))
                                     }),
                             )
-                            .when(pin.is_some(), |el| {
+                            .when(pin.is_some() || memo_url.is_some(), |el| {
                                 el.child(
-                                    div().flex().child(
-                                        btn("btn-map-add-cal", "校正点に追加")
-                                            .mt_2()
-                                            .px_2()
-                                            .py_1()
-                                            .text_xs()
-                                            .line_height(gpui::rems(1.))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                match this.state.add_calibration_from_pin(idx) {
-                                                    Ok(_) => this.schedule_autosave(cx),
-                                                    Err(e) => this.state.set_error(format!("{e}")),
-                                                }
-                                                cx.notify();
-                                            })),
-                                    ),
+                                    div()
+                                        .flex()
+                                        .items_end()
+                                        .gap_1()
+                                        .when_some(memo_url, |d, url| {
+                                            d.child(
+                                                div()
+                                                    .id("map-open-memo")
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .text_color(rgb(0x51a2ff))
+                                                    .py_1()
+                                                    .child("開く")
+                                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                                            )
+                                        })
+                                        .when(pin.is_some(), |d| {
+                                            d.child(
+                                                btn("btn-map-add-cal", "校正点に追加")
+                                                    .mt_2()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .text_xs()
+                                                    .line_height(gpui::rems(1.))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            match this
+                                                                .state
+                                                                .add_calibration_from_pin(idx)
+                                                            {
+                                                                Ok(_) => this.schedule_autosave(cx),
+                                                                Err(e) => this
+                                                                    .state
+                                                                    .set_error(format!("{e}")),
+                                                            }
+                                                            cx.notify();
+                                                        },
+                                                    )),
+                                            )
+                                        }),
                                 )
                             })
                             .into_any_element()
@@ -1589,7 +1613,7 @@ fn render_map_sidebar(
                         .flex_none()
                         .px_3()
                         .pt_3()
-                        .pb(px(6.0))
+                        .pb_1p5()
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -1597,7 +1621,7 @@ fn render_map_sidebar(
                             div()
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .mb_2()
+                                .line_height(gpui::rems(1.25))
                                 .child("サークル一覧"),
                         )
                         .child(
@@ -1749,10 +1773,7 @@ fn render_map_sidebar(
                                         .items_center()
                                         .justify_center()
                                         .child(if let Some(d) = thumb {
-                                            img(d.render)
-                                                .size_full()
-                                                .object_fit(gpui::ObjectFit::Cover)
-                                                .into_any_element()
+                                            centered_cut(d).into_any_element()
                                         } else {
                                             div()
                                                 .text_xs()

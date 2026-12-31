@@ -250,9 +250,13 @@ impl TextInput {
         self.select_to(self.next_boundary(self.cursor_offset()), window, cx);
     }
 
-    pub(crate) fn focus_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
         self.move_to(0, window, cx);
+    }
+
+    pub(crate) fn focus_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_start(window, cx);
         self.select_to(self.content.len(), window, cx);
     }
 
@@ -437,6 +441,9 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.content.is_empty() {
+            return;
+        }
         let current = self
             .visual_rows
             .iter()
@@ -788,7 +795,7 @@ impl Element for TextElement {
                 } else {
                     input.placeholder.clone()
                 },
-                rgb(TEXT_MUTED).into(),
+                rgb(TEXT_PRIMARY).opacity(0.5).into(),
             )
         } else if input.masked {
             (
@@ -848,9 +855,13 @@ impl Element for TextElement {
         let mut visual_rows = Vec::new();
         if input.crawl_field
             && input.preserve_lines
-            && !input.content.is_empty()
+            && !display_text.is_empty()
             && let Ok(lines) = window.text_system().shape_text(
-                input.content.clone(),
+                if input.content.is_empty() {
+                    display_text.clone()
+                } else {
+                    input.content.clone()
+                },
                 font_size,
                 &runs,
                 Some(bounds.size.width.max(px(1.))),
@@ -1205,7 +1216,15 @@ impl Render for TextInput {
                 self.preserve_lines && !self.compact_cell && !self.crawl_field,
                 |d| d.h_full().p_2().text_xs().line_height(rems(1.)),
             )
-            .when(self.large && focused, |d| d.border_2())
+            .when((self.large || self.item_cell) && focused, |d| {
+                d.shadow(vec![gpui::BoxShadow {
+                    inset: false,
+                    color: rgb(0x2b7fff).into(),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(if self.item_cell { 1. } else { 2. }),
+                }])
+            })
             .overflow_hidden()
             .when(multiline, |d| {
                 d.h(rems((12. + 18. * self.textarea_rows as f32) / 16.))
@@ -1234,7 +1253,42 @@ impl Render for TextInput {
             .when(multiline, |d| {
                 let max = self.visual_rows.len().saturating_sub(self.textarea_rows);
                 let fraction = self.textarea_rows as f32 / self.visual_rows.len().max(1) as f32;
-                d.when(overflow, |d| {
+                d.when(overflow && self.textarea_rows == 1, |d| {
+                    let arrows = [("▲", -1isize), ("▼", 1isize)];
+                    d.child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .w(rems(0.85))
+                            .bg(rgb(0x2c2c2c))
+                            .flex()
+                            .flex_col()
+                            .children(arrows.into_iter().map(|(symbol, delta)| {
+                                div()
+                                    .w_full()
+                                    .text_center()
+                                    .text_size(rems(0.5))
+                                    .line_height(rems(0.55))
+                                    .text_color(rgb(0x9f9f9f))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.scroll_row = Some(
+                                                this.visible_row
+                                                    .saturating_add_signed(delta)
+                                                    .min(max),
+                                            );
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(symbol)
+                            })),
+                    )
+                })
+                .when(overflow && self.textarea_rows > 1, |d| {
                     d.child(
                         div()
                             .absolute()
@@ -1273,7 +1327,7 @@ impl Render for TextInput {
                         .absolute()
                         .bottom_0()
                         .right_0()
-                        .size(rems(0.8))
+                        .size(rems(0.7))
                         .cursor(CursorStyle::ResizeUpDown)
                         .text_xs()
                         .line_height(rems(0.8))

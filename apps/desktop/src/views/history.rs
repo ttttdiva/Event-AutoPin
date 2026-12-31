@@ -6,48 +6,18 @@ use std::path::PathBuf;
 use crate::theme::rgb;
 use eap_core::history_search::{HistorySearchItem, HistorySearchResult};
 use eap_core::purchase::PurchaseStatus;
-use gpui::{Context, Div, IntoElement, Stateful, Window, div, img, prelude::*, px};
+use gpui::{Context, Div, IntoElement, Window, div, img, prelude::*, px};
 
 use crate::app::EventAutoPinApp;
 use crate::state::ActiveTab;
 use crate::theme::{
-    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, btn, btn_primary, panel,
+    BG_BASE, BG_ELEVATED, BG_HOVER, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, btn, btn_primary, panel,
 };
 
 const HELP_HISTORY_SEARCH: &str = "保存済みイベントから、本タイトルやサークル名を探します。空白・記号・全角半角・ひらがな/カタカナの違いや、少しの入力違いを吸収します。";
 
-fn help_trigger(
-    id: &'static str,
-    help_text: &'static str,
-    cx: &mut Context<EventAutoPinApp>,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(gpui::rems(1.75))
-        .h(gpui::rems(1.75))
-        .flex_none()
-        .rounded_full()
-        .bg(rgb(0x2a2f3e))
-        .border_1()
-        .border_color(rgb(BORDER_STRONG))
-        .text_xs()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(TEXT_SECONDARY))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| {
-            s.bg(rgb(BG_HOVER))
-                .border_color(rgb(ACCENT))
-                .text_color(rgb(TEXT_PRIMARY))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_help_popover(help_text, cx);
-        }))
-        .child("?")
-}
+use super::help_trigger;
 
 fn history_badge(label: impl Into<gpui::SharedString>) -> Div {
     div()
@@ -609,6 +579,7 @@ pub fn render(
                 .child(
                     btn_primary("btn-run-history-search", "検索")
                         .px_5()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .py_2()
                         .flex()
                         .items_center()
@@ -633,9 +604,9 @@ pub fn render(
         .child(div().w_full().max_w(gpui::rems(64.)).pb_10().flex_none().flex().flex_col()
             .child(div().flex().justify_between().items_start().gap_4().mb_4()
                 .child(div().flex().gap_2().items_center()
-                    .child(div().text_xl().pt_2().pb_1().font_weight(gpui::FontWeight::SEMIBOLD).child("過去出展検索"))
+                    .child(div().text_xl().line_height(gpui::rems(1.75)).pt_2().pb_1().font_weight(gpui::FontWeight::SEMIBOLD).child("過去出展検索"))
                     .child(help_trigger("help-history-search", HELP_HISTORY_SEARCH, cx)))
-                .child(div().mt_2().px_3().py_1().text_xs().text_color(rgb(TEXT_SECONDARY)).bg(rgb(0x2a2f3e)).border_1().border_color(rgb(BORDER_STRONG)).rounded_full().child("ローカル検索")))
+                .child(div().mt_2().px_3().py_1().text_xs().line_height(gpui::rems(1.)).text_color(rgb(TEXT_SECONDARY)).bg(rgb(0x2a2f3e)).border_1().border_color(rgb(BORDER_STRONG)).rounded_full().child("ローカル検索")))
             .child(form)
             .child(div().px_1().py_3().min_h(px(40.0)).text_xs()
                 .text_color(rgb(if app.state.history_error.is_some(){DANGER}else{TEXT_MUTED}))

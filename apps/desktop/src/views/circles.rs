@@ -3,6 +3,7 @@
 #[path = "circle_grid.rs"]
 mod grid;
 pub use grid::GridFields;
+pub(super) use grid::link_memo;
 
 use crate::theme::rgb;
 use eap_core::purchase::PurchaseStatus;
@@ -113,6 +114,7 @@ fn filter_menu(
         .items_center()
         .text_xs()
         .gap_2()
+        .when(id.as_ref() == "catalog-select", |d| d.ml_1())
         .px_2()
         .py(css(3.))
         .rounded(css(4.))
@@ -684,11 +686,13 @@ pub fn render(
             } else {
                 thumb_h
             };
-            let height = (catalog_h + stack + missing as f32 * 64.)
+            let content_height = (catalog_h + stack + missing as f32 * 64.)
                 .max(cut_h)
-                .max(41.)
-                + 8.
-                + 1. / unit;
+                .max(41.);
+            // 境界をデバイスピクセルに揃え、仮想行の上下で同じ座標を使う。
+            let scale_factor = window.scale_factor();
+            let height =
+                (((content_height + 8.) * unit + 1.) * scale_factor).ceil() / (unit * scale_factor);
             app.circle_extra.rows.push((total_height, height));
             let panel = if expanded_panel == Some((pos + 1, idx)) {
                 ITEM_HEADER + ITEM_FOOTER + ITEM_HEIGHT * panel_items as f32
@@ -788,7 +792,15 @@ pub fn render(
                                 i.checked_sub(1).and_then(|j| genres.get(j)).cloned();
                         },
                     ))
-                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("色"))
+                    .child(
+                        div()
+                            .ml_1()
+                            .mr_0p5()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("色"),
+                    )
                     .children(
                         prio_filter_items
                             .into_iter()
@@ -798,18 +810,19 @@ pub fn render(
                                     priority_color_rgb(&app.state.desktop_config, prio_val);
                                 div()
                                     .id(("prio-filter", slot))
-                                    .px(css(6.0))
+                                    .px_2()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .line_height(css(20.))
                                     .py(css(2.0))
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .border_1()
-                                    .border_color(if active { pcolor } else { rgb(BORDER_SUBTLE) })
+                                    .border_color(pcolor)
                                     .bg(if active {
                                         pcolor.opacity(0.18)
                                     } else {
                                         rgb(BG_ELEVATED)
                                     })
-                                    .opacity(if active { 1.0 } else { 0.45 })
                                     .flex()
                                     .items_center()
                                     .gap(css(4.0))
@@ -820,13 +833,15 @@ pub fn render(
                                             !this.state.priority_filters[slot];
                                         cx.notify();
                                     }))
-                                    .child(div().w(css(7.0)).h(css(7.0)).rounded_full().bg(pcolor))
+                                    .child(div().size(css(8.)).rounded_full().bg(pcolor))
                                     .child(label)
                             }),
                     )
                     .child(
                         div()
-                            .ml_2()
+                            .ml_1()
+                            .mr_0p5()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
                             .child("状態"),
@@ -837,6 +852,11 @@ pub fn render(
                             "見送り以外",
                             exclude_skipped_active,
                         )
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .line_height(css(20.))
+                        .when(exclude_skipped_active, |d| {
+                            d.border_color(rgb(BORDER_STRONG)).bg(rgb(BG_ELEVATED))
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.set_check_filters_except_skipped();
                             cx.notify();
@@ -847,18 +867,19 @@ pub fn render(
                         let scolor = rgb(check_ink(st.code()));
                         div()
                             .id(("check-filter", slot))
-                            .px(css(6.0))
+                            .px_2()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .line_height(css(20.))
                             .py(css(2.0))
                             .rounded_sm()
                             .cursor_pointer()
                             .border_1()
-                            .border_color(if active { scolor } else { rgb(BORDER_SUBTLE) })
+                            .border_color(scolor)
                             .bg(if active {
                                 scolor.opacity(0.18)
                             } else {
                                 rgb(BG_ELEVATED)
                             })
-                            .opacity(if active { 1.0 } else { 0.45 })
                             .text_xs()
                             .text_color(scolor)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -909,6 +930,7 @@ pub fn render(
                         div()
                             .flex()
                             .items_center()
+                            .ml_1()
                             .gap(css(2.))
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
@@ -1143,6 +1165,8 @@ pub fn render(
                     .flex()
                     .flex_col()
                     .h(css(panel))
+                    .border_b_1()
+                    .border_color(rgb(TEXT_PRIMARY).opacity(0.05))
                     .bg(rgb(
                         if crate::theme::scheme() == eap_core::row_theme::Scheme::Light {
                             0xf1f3f5
@@ -1613,21 +1637,27 @@ pub fn render(
                             })
                             .flex()
                             .items_center()
-                            .gap(css(5.0))
+                            .gap_1p5()
+                            .flex_none()
                             .child(
-                                div()
-                                    .size(css(16.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .border_2()
-                                    .border_color(rgb(theme.ink))
-                                    .bg(swatch_bg),
+                                div().size(css(16.)).relative().flex_none().child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded_full()
+                                        .border_2()
+                                        .border_color(rgb(theme.ink))
+                                        .bg(swatch_bg)
+                                        .hover(|d| d.inset(css(-2.))),
+                                ),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .flex_none()
+                                    .text_size(gpui::rems(0.7))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme.ink))
-                                    .truncate()
+                                    .whitespace_nowrap()
                                     .child(priority_label),
                             ),
                     )
@@ -1665,7 +1695,7 @@ pub fn render(
                                     .justify_center()
                                     .child(format!(
                                         "{} {}",
-                                        ["○", "✓", "×", "−"][status.code() as usize],
+                                        ["○", "✓", "✗", "−"][status.code() as usize],
                                         status.label()
                                     )),
                             ),
@@ -1682,13 +1712,10 @@ pub fn render(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_sm()
-                            .text_color(if favorite {
-                                rgb(WARNING)
-                            } else {
-                                rgb(TEXT_MUTED)
-                            })
-                            .hover(|s| s.bg(rgb(BG_HOVER)))
+                            .text_base()
+                            .line_height(gpui::rems(1.))
+                            .text_color(rgb(if favorite { 0xf59e0b } else { theme.secondary }))
+                            .hover(|s| s.text_color(rgb(0xfbbf24)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.toggle_favorite(circle_idx, cx);
@@ -1857,6 +1884,8 @@ fn item_panel_row(
                     .bg(rgb(BG_ELEVATED))
                     .text_color(rgb(TEXT_MUTED))
                     .line_height(css(16.))
+                    .border_b_1()
+                    .border_color(rgb(BORDER_STRONG))
                     .py(css(6.))
                     .children(
                         [
@@ -1983,12 +2012,21 @@ fn item_panel_row(
                 crate::image_paste::pick_item(app, circle_idx, idx, cx)
             }))
             .text_color(rgb(TEXT_MUTED))
+            .text_size(gpui::rems(0.65))
             .child("選択")
             .into_any_element()
     };
     base.id(("item-row", idx))
-        .border_b_1()
-        .border_color(rgb(BORDER_SUBTLE))
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .left_4()
+                .bottom_0()
+                .w(css(849.))
+                .h(px(1.))
+                .bg(rgb(TEXT_PRIMARY).opacity(0.05)),
+        )
         .when(known, |d| d.bg(rgb(0x142c22)))
         .on_drop(cx.listener(move |this, drag: &ItemDrag, _, cx| {
             if drag.circle != circle_idx {
@@ -2090,8 +2128,10 @@ fn item_panel_row(
                 .cursor_pointer()
                 .child(
                     div()
-                        .w(css(70.))
-                        .border_1()
+                        .min_w(css(70.))
+                        .px_1p5()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .border_2()
                         .rounded_md()
                         .py(css(2.))
                         .text_center()
@@ -2100,7 +2140,7 @@ fn item_panel_row(
                         .line_height(css(16.))
                         .child(format!(
                             "{} {}",
-                            ["○", "✓", "×", "−"][status.code() as usize],
+                            ["○", "✓", "✗", "−"][status.code() as usize],
                             status.label()
                         )),
                 )

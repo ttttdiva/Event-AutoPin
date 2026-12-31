@@ -20,9 +20,8 @@ use crate::app::EventAutoPinApp;
 use crate::state::ActiveTab;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{
-    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SELECTED, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE,
-    DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, job_state_color,
-    panel,
+    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SELECTED, BG_SURFACE, BORDER_SUBTLE, DANGER,
+    SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, job_state_color, panel,
 };
 use eap_core::config::EventSource;
 use gpui::{App, Entity, MouseButton, linear_color_stop, linear_gradient, relative};
@@ -537,37 +536,7 @@ const HELP_CRAWL_OUTPUT: &str =
 const HELP_CRAWL_MODELS: &str = "処理ごとに使用する主モデルとフォールバックの現在設定です。プロバイダー・モデル・推論 effort の変更は「設定」タブで行えます。";
 const HELP_CRAWL_REPROCESS: &str = "選択中サークルの X 投稿URL またはローカル画像から、おしながき情報を個別に再解析してキューへ登録します。";
 
-fn help_trigger(
-    id: &'static str,
-    help_text: &'static str,
-    cx: &mut Context<EventAutoPinApp>,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(css_px(28.0))
-        .h(css_px(28.0))
-        .flex_none()
-        .rounded_full()
-        .bg(rgb(BG_ELEVATED))
-        .border_1()
-        .border_color(rgb(BORDER_STRONG))
-        .text_xs()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(TEXT_SECONDARY))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| {
-            s.bg(rgb(BG_HOVER))
-                .border_color(rgb(ACCENT))
-                .text_color(rgb(TEXT_PRIMARY))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_help_popover(help_text, cx);
-        }))
-        .child("?")
-}
+use super::help_trigger;
 
 fn step_heading(
     compact: bool,
@@ -1526,6 +1495,13 @@ fn model_summary_table(
     width: f32,
     cx: &mut Context<EventAutoPinApp>,
 ) -> Div {
+    let title_size = if width <= 1080. {
+        14.
+    } else if width <= 1400. {
+        12.
+    } else {
+        13.
+    };
     let title_width = if width >= 1600. { 0.35 } else { 0.34 };
     let mut table = div()
         .rounded(css_px(9.))
@@ -1543,7 +1519,7 @@ fn model_summary_table(
                 .items_center()
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .line_height(css_px(16.8))
+                .line_height(css_px(16.))
                 .child(div().w(relative(title_width)).child("処理"))
                 .child(div().w(relative(0.31)).child("使用モデル（主）"))
                 .child(div().flex_1().child("フォールバック")),
@@ -1574,8 +1550,8 @@ fn model_summary_table(
                     .flex()
                     .items_center()
                     .w(relative(title_width))
-                    .text_size(css_px(if width <= 1400. { 12. } else { 13. }))
-                    .line_height(css_px(20.8))
+                    .text_size(css_px(title_size))
+                    .line_height(css_px(title_size * 1.6))
                     .text_color(rgb(TEXT_SECONDARY))
                     .gap(css_px(if width <= 1400. { 5. } else { 9. }))
                     .child(icon(
@@ -1584,7 +1560,7 @@ fn model_summary_table(
                             2 => Icon::Photo,
                             _ => Icon::Document,
                         },
-                        17.,
+                        if width <= 1400. { 17. } else { 21. },
                     ))
                     .child(title),
             );
@@ -1624,6 +1600,7 @@ fn model_summary_table(
                             .border_1()
                             .border_color(rgb(BORDER))
                             .py(css_px(3.))
+                            .line_height(css_px(12. * 20. / 14.))
                             .px(css_px(5.))
                             .cursor_pointer()
                             .flex()
@@ -1645,7 +1622,7 @@ fn model_summary_table(
                                             }),
                                     ),
                             )
-                            .child("⌄"),
+                            .child(div().flex_none().w(css_px(12.)).text_center().child("⌄")),
                         cx,
                     ))
                     .when(primary, |d| {
@@ -1655,6 +1632,7 @@ fn model_summary_table(
                                 .rounded(css_px(8.))
                                 .bg(rgb(TOP))
                                 .text_size(css_px(11.))
+                                .line_height(css_px(11. * 20. / 14.))
                                 .text_color(rgb(TEXT_SECONDARY))
                                 .child(format!("effort : {effort}")),
                         )
@@ -1881,7 +1859,7 @@ pub fn render(
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .py(css_px(8.))
-                .line_height(css_px(16.8))
+                .line_height(css_px(16.))
                 .child(div().w(css_px(30.)).flex_none().pl(css_px(8.)).child("#"))
                 .children(
                     ["ソース名", "URL", "マップURL", "追加プロンプト"]
@@ -2293,7 +2271,7 @@ pub fn render(
     let step4_panel = card()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(css_px(9.))
         .child(
             div()
                 .flex()
@@ -2744,6 +2722,8 @@ pub fn render(
                 .child(
                     div()
                         .text_size(css_px(24.))
+                        .line_height(css_px(30.))
+                        .py_2()
                         .font_weight(gpui::FontWeight::BOLD)
                         .child("クロール実行"),
                 )

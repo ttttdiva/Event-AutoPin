@@ -16,8 +16,8 @@ use crate::app::EventAutoPinApp;
 use crate::legacy_sync::{LegacySync, LegacySyncStatus};
 use crate::mobile_sync::{PreviewState, QrMatrix, diff_sections, qr_view, status_label};
 use crate::theme::{
-    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BORDER_STRONG, DANGER, SUCCESS, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger, btn_primary, panel,
+    ACCENT, BG_BASE, BG_ELEVATED, BORDER_STRONG, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, WARNING, badge, btn, btn_danger, btn_primary, panel,
 };
 
 /// 1 分類あたり画面に出す差分の行数。残りは件数だけ示す。
@@ -33,36 +33,7 @@ const HELP_LAN_DIST: &str = "APK や一括 ZIP をポート 8766 で LAN 内配�
 
 const HELP_LEGACY_SYNC: &str = "旧 Android アプリから選択イベントを受信します。\n信頼できる LAN 内で使用してください。端末の共通設定は取り込まず、対象イベントだけを反映します。";
 
-fn help_btn(
-    id: &'static str,
-    help_text: &'static str,
-    cx: &mut Context<EventAutoPinApp>,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .w(gpui::rems(1.75))
-        .h(gpui::rems(1.75))
-        .rounded_full()
-        .bg(rgb(0x2a2f3e))
-        .border_1()
-        .border_color(rgb(BORDER_STRONG))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_xs()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(TEXT_SECONDARY))
-        .cursor_pointer()
-        .hover(|s| {
-            s.bg(rgb(BG_HOVER))
-                .border_color(rgb(BORDER_STRONG))
-                .text_color(rgb(TEXT_PRIMARY))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_help_popover(help_text, cx);
-        }))
-        .child("?")
-}
+use super::help_trigger;
 
 pub fn render(
     app: &mut EventAutoPinApp,
@@ -86,7 +57,8 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap_2()
-                .py_2()
+                .pt_2()
+                .pb(gpui::rems(6. / 16.))
                 .flex_none()
                 .child(
                     div()
@@ -94,7 +66,11 @@ pub fn render(
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("モバイルと同期"),
                 )
-                .child(help_btn("help-mobile-transfer", HELP_MOBILE_TRANSFER, cx)),
+                .child(help_trigger(
+                    "help-mobile-transfer",
+                    HELP_MOBILE_TRANSFER,
+                    cx,
+                )),
         )
         .when(
             app.state.local_ip.is_loopback() && app.state.sync_session.is_some(),
@@ -367,7 +343,7 @@ fn sync_stage_card(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> 
                                 .text_color(rgb(TEXT_PRIMARY))
                                 .child(stage_title),
                         )
-                        .child(help_btn(stage_help_id, stage_help_text, cx)),
+                        .child(help_trigger(stage_help_id, stage_help_text, cx)),
                 )
                 .child(
                     div()
@@ -615,7 +591,7 @@ fn extra_tools_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -
                                 "APK / ファイル LAN 配布（Port {DOWNLOAD_PORT}、Enter で配布開始）"
                             )),
                     )
-                    .child(help_btn("help-lan-dist", HELP_LAN_DIST, cx)),
+                    .child(help_trigger("help-lan-dist", HELP_LAN_DIST, cx)),
             )
             .child(
                 div().flex().flex_wrap().items_center().gap_2().child(
@@ -667,7 +643,7 @@ fn legacy_sync_section(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                             .text_color(rgb(TEXT_PRIMARY))
                             .child("旧 Android アプリから受信"),
                     )
-                    .child(help_btn("help-legacy-sync", HELP_LEGACY_SYNC, cx)),
+                    .child(help_trigger("help-legacy-sync", HELP_LEGACY_SYNC, cx)),
             )
             .when(app.state.legacy_sync.is_none(), |d| {
                 d.child(

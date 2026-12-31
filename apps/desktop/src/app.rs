@@ -2254,7 +2254,7 @@ impl EventAutoPinApp {
                             .cursor_pointer()
                             .bg(if completed { gpui::rgba(0x78787840) } else if selected { rgb(BG_SELECTED) } else { rgb(BG_SURFACE) })
                             .border_b_1().border_color(rgb(BORDER_SUBTLE))
-                            .when(selected,|d|d.border_l_2().border_color(rgb(ACCENT)))
+                            .when(selected,|d|d.relative().pl(gpui::rems(12./16.)).child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(rgb(0x2b7fff))))
                             .hover(|s| s.bg(rgb(BG_HOVER)))
                             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                                 if ev.click_count() >= 2 {
@@ -2731,18 +2731,18 @@ impl EventAutoPinApp {
             .flex_none()
             .bg(rgb(BG_SURFACE))
             .border_t_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(rgb(BORDER_STRONG))
             .flex()
             .flex_col()
             .child(
                 div()
                     .w_full()
-                    .px_3()
+                    .px_4()
                     .py_2()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
                             .id("btn-toggle-log-drawer")
@@ -2751,7 +2751,7 @@ impl EventAutoPinApp {
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.log_drawer_expanded = !this.log_drawer_expanded;
                                 if this.log_drawer_expanded {
@@ -2771,7 +2771,21 @@ impl EventAutoPinApp {
                                         "▶ 結果ログ"
                                     }),
                             )
-                            .child(div().text_sm().underline().child("再処理履歴を表示")),
+                            .child(
+                                div()
+                                    .id("show-reprocess-history")
+                                    .text_sm()
+                                    .line_height(gpui::rems(1.25))
+                                    .px_3()
+                                    .py_1p5()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.log_drawer_expanded = true;
+                                        this.state.refresh_queue();
+                                        cx.notify();
+                                    }))
+                                    .child("再処理履歴を表示"),
+                            ),
                     ),
             )
             .when(self.log_drawer_expanded, |el| {

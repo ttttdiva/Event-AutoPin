@@ -18,7 +18,7 @@ pub struct GridFields {
     resize: Option<(usize, f32, f32)>,
 }
 
-pub(super) fn link_memo(circle: &Circle) -> String {
+pub(crate) fn link_memo(circle: &Circle) -> String {
     ["twitter_url", "website_url", "pixiv_url"]
         .into_iter()
         .map(|key| circle.text(key).trim())
@@ -294,9 +294,7 @@ pub(super) fn table(cx: &mut Cx<'_>) -> Div {
         )
         .capture_action(
             cx.listener(|this, _: &crate::app::ToggleCircleExpand, w, cx| {
-                if this.circle_extra.urls.iter().any(|h| h.is_focused(w)) {
-                    navigate(this, Move::Enter, w, cx);
-                }
+                navigate(this, Move::Enter, w, cx);
             }),
         )
         .capture_action(cx.listener(|this, _: &Submit, w, cx| navigate(this, Move::Enter, w, cx)))
@@ -466,7 +464,11 @@ fn navigate(app: &mut EventAutoPinApp, dir: Move, window: &mut Window, cx: &mut 
             app.state.selected_item_index = Some(i);
             app.sync_item_inputs(cx);
         }
-        focus(&item_inputs[item_col], window, cx);
+        if matches!(dir, Move::Enter) {
+            item_inputs[item_col].update(cx, |input, cx| input.focus_start(window, cx));
+        } else {
+            focus(&item_inputs[item_col], window, cx);
+        }
         top += height + super::ITEM_HEADER + i as f32 * super::ITEM_HEIGHT;
         height = super::ITEM_HEIGHT;
     } else if matches!(dir, Move::Tab) && url(inputs[col].read(cx).text()).is_some() {
