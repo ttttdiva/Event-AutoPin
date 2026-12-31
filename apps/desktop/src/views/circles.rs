@@ -111,7 +111,7 @@ fn filter_menu(
     id: impl Into<gpui::SharedString>,
     label: String,
     options: Vec<String>,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<EventAutoPinApp>,
     choose: impl Fn(&mut EventAutoPinApp, usize, &mut Context<EventAutoPinApp>) + 'static,
 ) -> impl IntoElement {
@@ -140,7 +140,7 @@ fn filter_menu(
         .line_height(css(if genre { 19.2 } else { 18. }))
         .rounded(css(4.))
         .bg(rgb(BG_ELEVATED))
-        .border_1()
+        .border(crate::theme::css_border(window))
         .border_color(rgb(BORDER_STRONG))
         .cursor_pointer()
         .when(compact, |d| d.w_full().gap(css(6.)))
@@ -553,7 +553,10 @@ pub fn render(
 
     // 旧版の IMG_SIZE_VALUES と td の上下 4px・下罫線 1px。
     let scale = f32::from(1u8 << app.state.thumb_scale.min(2));
-    let image_edge = (128. * scale * f32::from(window.rem_size()) / 16.).ceil() as u32;
+    // 旧版の横64px・縦40pxを物理画素で縮小。GPUI側で再度大幅に
+    // 縮小すると細い線が欠けるので、表示先に近い縮小段を使う。
+    let image_edge =
+        (64. * scale * f32::from(window.rem_size()) / 16. * window.scale_factor()).ceil() as u32;
     let widths = grid::column_widths(app);
     let thumb_h = 40.0 * scale;
 
@@ -710,7 +713,9 @@ pub fn render(
                     .text_base()
                     .line_height(css(24.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .py_2()
+                    .h(css(40.))
+                    .flex()
+                    .items_center()
                     .child("サークルリスト編集"),
             )
             .child(
@@ -1346,7 +1351,7 @@ pub fn render(
                     .w_full()
                     .px_2()
                     .py(css(4.0))
-                    .border_b_1()
+                    .border_b(crate::theme::css_border(window))
                     .border_color(rgb(eap_core::row_theme::mix(
                         theme.ink,
                         0.28,

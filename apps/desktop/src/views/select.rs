@@ -81,7 +81,11 @@ pub(crate) fn field(
         .focusable()
         .child(
             gpui::canvas(
-                move |bounds, _, _| measure.set(Some(bounds)),
+                // absolute inset:0 の canvas は入力枠の内側。旧版の
+                // getBoundingClientRect は罫線を含む外側を返す。
+                move |bounds, window, _| {
+                    measure.set(Some(bounds.dilate(crate::theme::css_border(window))));
+                },
                 |_, _, _, _| {},
             )
             .absolute()
@@ -212,7 +216,7 @@ pub(crate) fn render(
         .max_w(width)
         .max_h(height)
         .bg(rgb(BG_ELEVATED))
-        .border_1()
+        .border(crate::theme::css_border(window))
         .border_color(rgb(BORDER_STRONG))
         .rounded(rems(0.25))
         .shadow(vec![gpui::BoxShadow {
@@ -254,7 +258,9 @@ pub(crate) fn render(
         .children(menu.labels.iter().enumerate().map(|(i, label)| {
             div()
                 .id(("select-option", i))
-                .px_2()
+                .px(px(
+                    (f32::from(window.rem_size()) * scale * 0.5).floor() / scale
+                ))
                 .h(px((edge(i + 1) - edge(i)) / scale))
                 .flex_none()
                 .flex()

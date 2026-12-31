@@ -42,8 +42,20 @@ impl DecodedImage {
             if !(0.0..w).contains(&src_x) || !(0.0..h).contains(&src_y) {
                 return image::Rgba([0; 4]);
             }
-            let i = (src_y as usize * self.decoded_width as usize + src_x as usize) * 4;
-            image::Rgba([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
+            // 旧CSSの回転に合わせ、画素の中心を基準に周囲4点を線形補間する。
+            let x = (src_x - 0.5).max(0.);
+            let y = (src_y - 0.5).max(0.);
+            let (x0, y0) = (x as usize, y as usize);
+            let x1 = (x0 + 1).min(self.decoded_width as usize - 1);
+            let y1 = (y0 + 1).min(self.decoded_height as usize - 1);
+            image::Rgba(std::array::from_fn(|channel| {
+                let read = |i: usize, j: usize| {
+                    bytes[(j * self.decoded_width as usize + i) * 4 + channel] as f32
+                };
+                let a = read(x0, y0) * (1. - x.fract()) + read(x1, y0) * x.fract();
+                let b = read(x0, y1) * (1. - x.fract()) + read(x1, y1) * x.fract();
+                (a * (1. - y.fract()) + b * y.fract()).round() as u8
+            }))
         });
         (
             Arc::new(RenderImage::new(smallvec![Frame::new(pixels)])),
@@ -177,7 +189,11 @@ fn render_decoded(dyn_img: image::DynamicImage, max_edge: u32) -> Result<Decoded
     let orig_height = dyn_img.height();
 
     let resized = if max_edge > 0 && (orig_width > max_edge || orig_height > max_edge) {
-        dyn_img.thumbnail(max_edge, max_edge)
+        if max_edge <= 512 {
+            dyn_img.resize(max_edge, max_edge, image::imageops::FilterType::Triangle)
+        } else {
+            dyn_img.thumbnail(max_edge, max_edge)
+        }
     } else {
         dyn_img
     };

@@ -629,6 +629,9 @@ pub fn render(
     let vp = app.map_scroll.bounds().size;
     let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
     let ui_scale = f32::from(window.rem_size()) / 16.;
+    let tooltip_rule = f32::from(crate::theme::css_border(window)) / ui_scale;
+    let tooltip_stripe = (4. * ui_scale * window.scale_factor()).floor().max(1.)
+        / (ui_scale * window.scale_factor());
     let fit_scale = ((vw - 16.0 * ui_scale) / base_w)
         .min((vh - 16.0 * ui_scale) / base_h)
         .max(0.001);
@@ -1266,18 +1269,20 @@ pub fn render(
                                         // 旧 .map-pin-tooltip は mapInner と共に拡縮する。
                                         .when_some(opacities.get(&idx).copied(), |el, alpha| {
                                             el.child(div().absolute()
-                                                .bottom(px(height + (8. - 1. / ui_scale) * scale))
+                                                .bottom(px(height + (8. - tooltip_rule) * scale))
                                                 .left(px(width / 2.0 - 104.0 * scale))
                                                 .w(px(208.0 * scale))
-                                                .px(px(10.0 * scale)).py(px((8. + 1. / ui_scale) * scale))
+                                                .pl(px((10. + tooltip_stripe) * scale))
+                                                .pr(px((10. + tooltip_rule) * scale))
+                                                .py(px((8. + tooltip_rule) * scale))
                                                 .rounded(px(6.0 * scale))
                                                 .bg(rgb(0x0f172a).opacity(0.72))
                                                 .child(div().absolute().inset_0().rounded(px(6. * scale))
-                                                    .border(px(scale / ui_scale))
+                                                    .border(px(scale * tooltip_rule))
                                                     .border_color(rgb(0xffffff).opacity(0.22)))
                                                 .shadow(vec![gpui::BoxShadow { inset:false, color:gpui::rgba(0x0000001a).into(), offset:gpui::point(px(0.),px(20.*scale)), blur_radius:px(25.*scale), spread_radius:px(-5.*scale) }])
                                                 .flex().flex_col().items_center()
-                                                .child(div().absolute().left_0().top_0().bottom_0().w(px(4.0 * scale / ui_scale)).bg(pin_color.opacity(0.86)))
+                                                .child(div().absolute().left_0().top_0().bottom_0().w(px(tooltip_stripe * scale)).bg(pin_color.opacity(0.86)))
                                                 .when_some(pin.cut_thumb, |d, decoded| {
                                                     d.child(div().child(centered_cut(decoded))
                                                         .size(px(112.0 * scale)).overflow_hidden()
