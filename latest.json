@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.72",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.72/EventAutoPin.exe",
-    "notes": "クロールのモデル表と収集欄、イベント一覧の区切りを旧版に合わせました。",
+    "version": "0.1.73",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.73/EventAutoPin.exe",
+    "notes": "サークル詳細の画像行・分類・件数と地図の選択情報を旧版に合わせました。",
     "date": "2026-12-31"
   },
   "mobile": {
