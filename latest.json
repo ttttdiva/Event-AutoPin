@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.68",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.68/EventAutoPin.exe",
-    "notes": "旧版に合わせてサークル一覧と詳細の列幅・行高、優先度の数字キー、地図のズームと移動、クロールの複数行編集と各タブの表示を調整しました。",
+    "version": "0.1.69",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.69/EventAutoPin.exe",
+    "notes": "サークル一覧の優先度、詳細とキー移動、地図の情報、クロール欄と各画面の余白を旧版に合わせて修正",
     "date": "2026-12-31"
   },
   "mobile": {
