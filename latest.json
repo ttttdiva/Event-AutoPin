@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.64",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.64/EventAutoPin.exe",
-    "notes": "サークル一覧の画像を旧版と同じ角度で重ね、ホバー時の動き、原寸画像のスクロールと位置、地図・設定の行間を修正",
+    "version": "0.1.66",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.66/EventAutoPin.exe",
+    "notes": "クロールのマップURLと追加プロンプトを複数行入力に対応。開催日、モデル候補、診断状態、原寸画像の矢印とスクロールバーを調整",
     "date": "2026-12-31"
   },
   "mobile": {
