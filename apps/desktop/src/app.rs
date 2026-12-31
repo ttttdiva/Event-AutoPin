@@ -158,8 +158,7 @@ pub struct EventAutoPinApp {
     pub settings_scroll: ScrollHandle,
     pub settings_form: views::settings::SettingsForm,
     pub(crate) crawl_ui: views::queue::CrawlUi,
-    sort_open: bool,
-    sort_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub(crate) select_popup: Option<views::select::Popup>,
     zoom_index: usize,
     pub viewer_scroll: ScrollHandle,
     /// マップキャンバスのスクロール位置（サイドバー選択時のパン等に使う）。
@@ -311,8 +310,10 @@ impl EventAutoPinApp {
         let crawl_output_input =
             cx.new(|cx| TextInput::new("出力先（events 内のイベントフォルダ）", cx));
         let crawl_date_input = cx.new(|cx| TextInput::new("開催日 YYYY-MM-DD", cx));
-        let crawl_days_before_input = cx.new(|cx| TextInput::new("前日数", cx).small_field());
-        let crawl_days_after_input = cx.new(|cx| TextInput::new("後日数", cx).small_field());
+        let crawl_days_before_input =
+            cx.new(|cx| TextInput::new("前日数", cx).small_field().crawl_field());
+        let crawl_days_after_input =
+            cx.new(|cx| TextInput::new("後日数", cx).small_field().crawl_field());
         // 入力のたびに入力チェックの表示を更新する。
         for input in [
             &crawl_url_input,
@@ -442,8 +443,7 @@ impl EventAutoPinApp {
             settings_scroll: ScrollHandle::new(),
             settings_form,
             crawl_ui: Default::default(),
-            sort_open: false,
-            sort_bounds: Default::default(),
+            select_popup: None,
             zoom_index: 7,
             viewer_scroll: ScrollHandle::new(),
             map_scroll: ScrollHandle::new(),
@@ -1369,6 +1369,7 @@ impl EventAutoPinApp {
 
     /// タブを切り替え、保留中の自動保存をフラッシュし、適切なフォーカス先へ移す。
     pub fn switch_tab(&mut self, tab: ActiveTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_popup = None;
         let _ = self.flush_autosave(cx);
         if self.state.active_tab == ActiveTab::CatalogNotices && tab != ActiveTab::CatalogNotices {
             self.catalog_ui.menu = None;
@@ -1967,8 +1968,7 @@ impl EventAutoPinApp {
     /// ①ヘルプポップオーバー → ②コンテキストメニュー → ③優先度ドロップダウン
     /// → ④画像ビューア → ⑤マップ配置モード/ピン追加モーダル → ⑥展開中パネル・インライン編集・フォーム
     fn on_close_overlay(&mut self, _: &CloseOverlay, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.sort_open {
-            self.sort_open = false;
+        if self.select_popup.take().is_some() {
             cx.notify();
             return;
         }
@@ -2124,7 +2124,11 @@ impl EventAutoPinApp {
                                 }),
                             )),
                     )
-                    .child(div().id("event-sort").relative().child({let rect=self.sort_bounds.clone();gpui::canvas(move|b,_,_|rect.set(b),|_,_,_,_|{}).absolute().inset_0()}).mx_2().my_1().px_2().py_1().text_xs().line_height(gpui::rems(1.1)).bg(rgb(BG_ELEVATED)).rounded(px(4.)).border_1().border_color(rgb(BORDER_STRONG)).flex().justify_between().child(self.state.event_sort.label()).child("⌄").cursor_pointer().on_click(cx.listener(|this,_,_,cx|{this.sort_open = !this.sort_open;cx.notify();})))
+                    .child(views::select::field(
+                        div().id("event-sort").mx_2().my_1().pl_3().pr_1().py_1().text_xs().line_height(gpui::rems(1.1)).bg(rgb(BG_ELEVATED)).rounded(px(4.)).border_1().border_color(rgb(BORDER_STRONG)).flex().items_center().justify_between().child(self.state.event_sort.label()).child(views::select::arrow()).cursor_pointer(),
+                        EventSortOrder::ALL.iter().map(|v| v.label().to_owned()).collect(),
+                        EventSortOrder::ALL.iter().position(|v| *v == self.state.event_sort).unwrap_or(0), cx,
+                        |app, i, _| app.state.set_event_sort(EventSortOrder::ALL[i])))
 )
 .when(self.show_new_event_form, |el| {
                 el.child(
@@ -2308,7 +2312,7 @@ impl EventAutoPinApp {
                                     .items_center()
                                     .gap_1()
                                      .child(div().id(("event-thumbnail",orig_idx)).when_some(ev.thumbnail.clone(),|d,path|d.on_click(cx.listener(move |this,_,_,cx|{cx.stop_propagation();this.open_single_image_viewer("イベント画像".into(),path.clone(),cx);}))).size(gpui::rems(2.25)).flex_none().mr_2().rounded(px(4.)).overflow_hidden().bg(rgb(BG_HOVER)).flex().items_center().justify_center().text_xs().child(if let Some(path)=&ev.thumbnail{gpui::img(path.clone()).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element()}else{div().child(ev.name.chars().take(1).collect::<String>()).into_any_element()}))
-.child(div().flex_1().min_w_0().overflow_hidden().when(completed,|s|s.opacity(0.4)).child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(ev.name.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).mt_0p5().line_height(gpui::rems(1.)).child(ev.date.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).truncate().line_height(gpui::rems(1.)).child(ev.venue.clone())))
+.child(div().flex_1().min_w_0().overflow_hidden().when(completed,|s|s.opacity(0.4)).child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(ev.name.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).mt_0p5().line_height(gpui::rems(1.)).child(ev.date.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).line_height(gpui::rems(1.)).child(ev.venue.clone())))
 .child(
                                         div()
                                             .id(("ev-done-toggle", orig_idx))
@@ -2462,9 +2466,11 @@ impl EventAutoPinApp {
                     .gap_2()
                     .child(
                         div()
+                            .id("desktop-tabs")
+                            .min_w_0()
+                            .overflow_x_scroll()
                             .flex()
                             .items_center()
-
                             .px_2().children(ActiveTab::ALL.into_iter().map(|tab| {
                                 let active = self.state.active_tab == tab;
                                 let label = if tab == ActiveTab::Circles {
@@ -2477,6 +2483,9 @@ impl EventAutoPinApp {
                                 };
                                 div()
                                     .id(("tab", tab as usize))
+                                    .rounded(gpui::rems(0.25))
+                                    .whitespace_nowrap()
+                                    .flex_none()
                                     .px_4()
                                     .py_2()
                                     .cursor_pointer()
@@ -3033,7 +3042,7 @@ impl EventAutoPinApp {
             .child(
                 gpui::anchored()
                     .position(point(px(x), px(y)))
-                    .snap_to_window()
+                    .snap_to_window_with_margin(px(8.))
                     .child(
                         div()
                             .id("priority-dropdown-popup")
@@ -3075,6 +3084,13 @@ impl Render for EventAutoPinApp {
         const ZOOM: [f32; 12] = [0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.2, 1.33, 1.5, 1.75, 2.];
         crate::theme::set_light(self.light_theme());
         window.set_rem_size(px(16. * ZOOM[self.zoom_index]));
+        if self
+            .select_popup
+            .as_ref()
+            .is_some_and(|menu| menu.resized(window))
+        {
+            self.select_popup = None;
+        }
         let content: gpui::AnyElement = match self.state.active_tab {
             ActiveTab::Queue => views::queue::render(self, window, cx).into_any_element(),
             ActiveTab::Circles => views::circles::render(self, window, cx).into_any_element(),
@@ -3207,45 +3223,8 @@ impl Render for EventAutoPinApp {
             .when(self.state.active_tab == ActiveTab::Settings, |el| {
                 el.child(crate::scrollbar::render(self.settings_scroll.clone(), cx))
             })
-            .when(self.sort_open, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .id("sort-dismiss")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.sort_open = false;
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .top(self.sort_bounds.get().bottom())
-                                .left(self.sort_bounds.get().left())
-                                .w(self.sort_bounds.get().size.width)
-                                .bg(rgb(BG_ELEVATED))
-                                .occlude()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .children(EventSortOrder::ALL.into_iter().map(|order| {
-                                    div()
-                                        .id(("ev-sort", order as usize))
-                                        .px_2()
-                                        .py_1()
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(BG_HOVER)))
-                                        .child(order.label())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.set_event_sort(order);
-                                            this.sort_open = false;
-                                            cx.notify();
-                                        }))
-                                })),
-                        ),
-                )
+            .when_some(self.select_popup.as_ref(), |el, menu| {
+                el.child(views::select::render(menu, window, cx))
             })
             .when(self.state.viewer.is_some(), |el| {
                 el.child(views::image_viewer::render(self, window, cx))

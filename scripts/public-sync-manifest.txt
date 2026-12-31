@@ -33,6 +33,7 @@ apps/desktop/src/views/map.rs
 apps/desktop/src/views/mobile.rs
 apps/desktop/src/views/mod.rs
 apps/desktop/src/views/queue.rs
+apps/desktop/src/views/select.rs
 apps/desktop/src/views/settings.rs
 apps/desktop/tests/desktop_ui.rs
 apps/desktop/tests/mobile_sync.rs

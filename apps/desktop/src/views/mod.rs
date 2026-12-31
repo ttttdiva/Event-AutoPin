@@ -5,6 +5,7 @@ pub mod image_viewer;
 pub mod map;
 pub mod mobile;
 pub mod queue;
+pub(crate) mod select;
 pub mod settings;
 
 use crate::app::EventAutoPinApp;

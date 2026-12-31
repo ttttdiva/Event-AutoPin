@@ -238,7 +238,7 @@ pub(crate) struct CrawlUi {
     presets: bool,
     details: Option<Option<usize>>,
     dialog_scroll: gpui::ScrollHandle,
-    choice: Option<(Choice, gpui::Bounds<gpui::Pixels>)>,
+
     edit_event: Option<[Entity<TextInput>; 3]>,
     new_source: Option<[Entity<TextInput>; 4]>,
     prompt_draft: Option<Entity<TextInput>>,
@@ -503,10 +503,7 @@ pub(crate) fn dismiss(app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinAp
         return false;
     }
     let ui = &mut app.crawl_ui;
-    if ui.choice.take().is_some() {
-        cx.notify();
-        return true;
-    }
+
     if ui.presets
         || ui.details.is_some()
         || ui.edit_event.is_some()
@@ -521,7 +518,7 @@ pub(crate) fn dismiss(app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinAp
         return false;
     }
     app.crawl_ui.tools = false;
-    app.crawl_ui.choice = None;
+
     app.crawl_ui.presets = false;
 
     cx.notify();
@@ -607,6 +604,17 @@ fn toggle_button(
             },
             |d, glyph| d.child(icon(glyph, 21.)),
         )
+        .when(id == "opt-twitter", |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .w(css_px(21.))
+                    .text_size(css_px(25.))
+                    .line_height(css_px(25.))
+                    .child("𝕏"),
+            )
+        })
+        .when(id == "opt-twitter", |d| d.gap(css_px(8.)))
         .when(!label.is_empty(), |d| {
             d.child(
                 div()
@@ -873,24 +881,12 @@ fn select_field(
     field: Stateful<Div>,
     cx: &mut Context<EventAutoPinApp>,
 ) -> Stateful<Div> {
-    let rect = std::rc::Rc::new(std::cell::Cell::new(None));
-    let measure = rect.clone();
-    let field = field
-        .relative()
-        .child(
-            gpui::canvas(
-                move |bounds, _, _| measure.set(Some(bounds)),
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.crawl_ui.choice = rect.get().map(|bounds| (key, bounds));
-            cx.notify();
-        }));
-    let Some((_, bounds)) = app.crawl_ui.choice.filter(|(k, _)| *k == key) else {
-        return field;
+    let current = match key {
+        Choice::Grok => &app.state.crawl_options.grok_search_mode,
+        Choice::Preset => &app.crawl_ui.preset_selected,
+        Choice::Model(i, w) | Choice::Proxy(i, w) => &app.state.settings.roles[i].slot(w).model,
+        Choice::Detail(i, w, Field::Provider) => &app.state.settings.roles[i].slot(w).provider,
+        Choice::Detail(i, w, Field::Effort) => &app.state.settings.roles[i].slot(w).effort,
     };
     let mut options: Vec<(String, String)> = Vec::new();
     let mut presets = serde_json::Map::new();
@@ -937,65 +933,40 @@ fn select_field(
                 .map(|e| (e.into(), e.into())),
         ),
     }
-    let menu = div()
-        .id("crawl-choice")
-        .min_w(bounds.size.width)
-        .max_h(css_px(320.))
-        .overflow_y_scroll()
-        .bg(rgb(TOP))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .occlude()
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.crawl_ui.choice = None;
-            cx.notify();
-        }))
-        .children(options.into_iter().enumerate().map(|(n, (value, label))| {
-            let model = presets.remove(&value);
-            div()
-                .id(("crawl-option", n))
-                .cursor_pointer()
-                .px_2()
-                .py_1()
-                .hover(|d| d.bg(rgb(BG_HOVER)))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    match key {
-                        Choice::Grok => {
-                            this.state.crawl_options.grok_search_mode.clone_from(&value)
-                        }
-                        Choice::Preset => {
-                            if let Some(data) = model.as_ref() {
-                                apply_preset(this, &value, data, cx)
-                            } else {
-                                this.crawl_ui.preset_selected.clear()
-                            }
-                        }
-                        Choice::Model(idx, which) | Choice::Proxy(idx, which) => {
-                            this.choose_role_model(idx, which, &value, cx);
-                            if which == Which::Fallback
-                                && let Some(draft) = this.state.settings.roles.get_mut(idx)
-                            {
-                                draft.set_fallback_enabled(true);
-                            }
-                        }
-                        Choice::Detail(idx, which, Field::Provider) => {
-                            this.choose_role_provider(idx, which, &value, cx)
-                        }
-                        Choice::Detail(idx, which, Field::Effort) => {
-                            this.choose_role_effort(idx, which, &value, cx)
-                        }
-                    }
-                    this.crawl_ui.choice = None;
-                    cx.notify();
-                }))
-        }));
-    field.child(gpui::deferred(
-        gpui::anchored()
-            .attach(bounds, gpui::Anchor::BottomLeft)
-            .snap_to_window()
-            .child(menu),
-    ))
+    let selected = options
+        .iter()
+        .position(|(value, _)| value == current)
+        .unwrap_or(0);
+    let (values, labels): (Vec<_>, Vec<_>) = options.into_iter().unzip();
+    super::select::field(field, labels, selected, cx, move |this, index, cx| {
+        let value = values[index].clone();
+        let model = presets.get(&value);
+        match key {
+            Choice::Grok => this.state.crawl_options.grok_search_mode.clone_from(&value),
+            Choice::Preset => {
+                if let Some(data) = model {
+                    apply_preset(this, &value, data, cx)
+                } else {
+                    this.crawl_ui.preset_selected.clear()
+                }
+            }
+            Choice::Model(idx, which) | Choice::Proxy(idx, which) => {
+                this.choose_role_model(idx, which, &value, cx);
+                if which == Which::Fallback
+                    && let Some(draft) = this.state.settings.roles.get_mut(idx)
+                {
+                    draft.set_fallback_enabled(true);
+                }
+            }
+            Choice::Detail(idx, which, Field::Provider) => {
+                this.choose_role_provider(idx, which, &value, cx)
+            }
+            Choice::Detail(idx, which, Field::Effort) => {
+                this.choose_role_effort(idx, which, &value, cx)
+            }
+        }
+        cx.notify();
+    })
 }
 fn preset_editor(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
     let presets = app
@@ -1122,7 +1093,7 @@ enum Field {
 }
 fn close_dialog(ui: &mut CrawlUi) {
     ui.presets = false;
-    ui.choice = None;
+
     ui.details = None;
     ui.edit_event = None;
     ui.new_source = None;
@@ -1238,7 +1209,7 @@ fn model_details(
                                     if let Some(draft) = this.state.settings.roles.get_mut(idx) {
                                         draft.set_fallback_enabled(!draft.fallback_enabled);
                                     }
-                                    this.crawl_ui.choice = None;
+
                                     cx.notify();
                                 })),
                         ),
@@ -1288,7 +1259,11 @@ fn model_details(
                     .bg(rgb(INNER))
                     .px_2()
                     .py_1()
-                    .child(format!("{}  ⌄", selected));
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(selected.to_owned())
+                    .child(super::select::arrow());
                 let select = div().flex_1().child(if enabled {
                     select_field(app, key, field.cursor_pointer(), cx)
                 } else {
@@ -1310,7 +1285,11 @@ fn model_details(
                         .bg(rgb(INNER))
                         .px_2()
                         .py_1()
-                        .child(format!("{}  ⌄", slot.model));
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(slot.model.clone())
+                        .child(super::select::arrow());
                     section = section.child(
                         div()
                             .flex()
@@ -1631,7 +1610,7 @@ fn model_summary_table(
                                             }),
                                     ),
                             )
-                            .child(div().flex_none().w(css_px(12.)).text_center().child("⌄")),
+                            .child(super::select::arrow().w(css_px(12.))),
                         cx,
                     ))
                     .when(primary, |d| {
@@ -1642,7 +1621,7 @@ fn model_summary_table(
                                 .bg(rgb(TOP))
                                 .text_size(css_px(11.))
                                 .line_height(css_px(11. * 20. / 14.))
-                                .text_color(rgb(TEXT_SECONDARY))
+                                .text_color(rgb(0xb7c4d5))
                                 .child(format!("effort : {effort}")),
                         )
                     }),
@@ -1667,7 +1646,7 @@ fn model_summary_table(
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.crawl_ui.details = Some(Some(idx));
                         this.crawl_ui.dialog_scroll = Default::default();
-                        this.crawl_ui.choice = None;
+
                         cx.notify();
                     })),
             ),
@@ -1918,8 +1897,12 @@ pub fn render(
                     div()
                         .id(("remove-source", index))
                         .flex_none()
-                        .w(css_px(38.))
-                        .h(css_px(28.))
+                        .mx(css_px(5.))
+                        .size(css_px(28.))
+                        .rounded(css_px(7.))
+                        .bg(gradient(180., TOP, INNER))
+                        .border_1()
+                        .border_color(rgb(BORDER))
                         .flex()
                         .justify_center()
                         .items_center()
@@ -2065,7 +2048,7 @@ pub fn render(
                             toggle_button(
                                 cx,
                                 "opt-twitter",
-                                "𝕏    Twitter / X 収集設定",
+                                "Twitter / X 収集設定",
                                 options.enable_twitter_catalog,
                                 |o| o.enable_twitter_catalog = !o.enable_twitter_catalog,
                             )
@@ -2150,7 +2133,7 @@ pub fn render(
                                             "bot" => "Grok Bot",
                                             _ => "API",
                                         })
-                                        .child("⌄")
+                                        .child(super::select::arrow())
                                         .text_xs()
                                         .line_height(css_px(20.)),
                                     cx,
@@ -2168,7 +2151,7 @@ pub fn render(
                                 div()
                                     .text_size(css_px(11.))
                                     .line_height(css_px(16.))
-                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .text_color(rgb(0xb7c4d5))
                                     .child(status),
                             )
                         })
@@ -2316,11 +2299,15 @@ pub fn render(
                                 .px(css_px(7.))
                                 .py(css_px(5.))
                                 .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_2()
                                 .child(if app.crawl_ui.preset_selected.is_empty() {
-                                    "標準設定  ⌄".to_owned()
+                                    "標準設定".to_owned()
                                 } else {
-                                    format!("{}  ⌄", app.crawl_ui.preset_selected)
-                                }),
+                                    app.crawl_ui.preset_selected.clone()
+                                })
+                                .child(super::select::arrow()),
                             cx,
                         )),
                 ),
@@ -2338,7 +2325,7 @@ pub fn render(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.crawl_ui.details = Some(None);
                             this.crawl_ui.dialog_scroll = Default::default();
-                            this.crawl_ui.choice = None;
+
                             cx.notify();
                         })),
                 )

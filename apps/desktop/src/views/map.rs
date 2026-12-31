@@ -405,6 +405,24 @@ fn map_select(
                         keyboard.read(cx).set(key_bounds.get());
                     }
                 }
+                digit
+                    if keyboard.read(cx).get().is_some()
+                        && last < 10
+                        && digit.len() == 1
+                        && digit.as_bytes()[0].is_ascii_digit() =>
+                {
+                    let index = (usize::from(digit.as_bytes()[0] - b'0') + 9) % 10;
+                    if index <= last {
+                        keyboard.read(cx).set(None);
+                        keyboard_set(app, index, cx);
+                    }
+                }
+                "tab" => {
+                    keyboard.read(cx).set(None);
+                    cx.propagate();
+                    cx.notify();
+                    return;
+                }
                 "up" | "left" | "down" | "right" | "home" | "end" | "pageup" | "pagedown" => {
                     let index = match key {
                         "up" | "left" => current.saturating_sub(1),
@@ -491,7 +509,7 @@ fn map_select(
                         .gap_0()
                 })
                 .child(values.get(selected).cloned().unwrap_or_default())
-                .child("⌄")
+                .child(super::select::arrow())
                 .child(
                     canvas(move |b, _, _| rect.set(Some(b)), |_, _, _, _| {})
                         .absolute()
@@ -509,12 +527,12 @@ fn map_select(
             el.child(gpui::deferred(
                 gpui::anchored()
                     .attach(at, gpui::Anchor::BottomLeft)
-                    .snap_to_window()
+                    .snap_to_window_with_margin(px(4.))
                     .child(
                         div()
                             .id((id, 100_000usize))
                             .w(at.size.width)
-                            .max_h(px(260.0))
+                            .max_h(window.viewport_size().height / 2.)
                             .overflow_y_scroll()
                             .bg(rgb(BG_ELEVATED))
                             .border_1()
@@ -532,8 +550,10 @@ fn map_select(
                                     .px_2()
                                     .py_1()
                                     .cursor_pointer()
-                                    .when(i == highlighted, |d| d.bg(rgb(ACCENT)))
-                                    .hover(|d| d.bg(rgb(BG_HOVER)))
+                                    .when(i == highlighted, |d| {
+                                        d.bg(rgb(0x5478a8)).text_color(rgb(0xffffff))
+                                    })
+                                    .hover(|d| d.bg(rgb(0x5478a8)).text_color(rgb(0xffffff)))
                                     .child(label)
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         menu.read(cx).set(None);
@@ -732,6 +752,7 @@ pub fn render(
     let bounds_slot = app.last_map_bounds.clone();
     let map_scroll = app.map_scroll.clone();
     let pin_add_modal = app.state.map_pin_add_modal;
+    let owner = cx.weak_entity();
 
     let color_filter_defs = [
         (3, "低", 5, 0xd9effb),
@@ -788,6 +809,7 @@ pub fn render(
                             let active = app.state.map_color_filter[slot];
                             let color = if slot==4 {0x666666} else {crate::theme::priority_color(&app.state.desktop_config, priority)};
                             div().id(("map-cfilter",slot)).px_2().py_1().rounded_sm().cursor_pointer()
+                                .w(px((16.+12.*label.chars().count() as f32)*ui_scale+2.)).flex().items_center().justify_center().whitespace_nowrap()
                                 .border_1().border_color(rgb(if slot==4 {0x999999} else {color})).bg(rgb(bg))
                                 .opacity(if active {1.0} else {0.35}).text_xs().line_height(gpui::rems(1.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(color))
@@ -919,9 +941,11 @@ pub fn render(
                                 cx.notify();
                             }
                         }))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                        // ピンのクリックが伝播を止める前に、旧版 document.mouseup と同じく確定する。
+                        .child(canvas(|_,_,_|{}, move |bounds,_,window,_| {
+                            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                                if !phase.capture() || event.button!=MouseButton::Left || !bounds.contains(&event.position) { return; }
+                                let _ = owner.update(cx, |this, cx| {
                                 pan_end.read(cx).set(None);
                                 let Some(mut drag) = this.state.map_dragging_pin.take() else {
                                     return;
@@ -950,8 +974,9 @@ pub fn render(
                                     }
                                 }
                                 cx.notify();
-                            }),
-                        )
+                                });
+                            });
+                        }).absolute().inset_0())
                         .child(if active_map.is_none() {
                             div()
                                 .p_6()
@@ -1156,7 +1181,6 @@ pub fn render(
                                             cx.listener(
                                                 move |this, event: &MouseDownEvent, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.select_circle_index(idx, cx);
                                                     let pos = (
                                                         f32::from(event.position.x),
                                                         f32::from(event.position.y),
@@ -1234,7 +1258,7 @@ pub fn render(
                                         // 旧 .map-pin-tooltip は mapInner と共に拡縮する。
                                         .when_some(opacities.get(&idx).copied(), |el, alpha| {
                                             el.child(div().absolute()
-                                                .bottom(px(height + 8.0 * scale))
+                                                .bottom(px(height + 7.0 * scale))
                                                 .left(px(width / 2.0 - 104.0 * scale))
                                                 .w(px(208.0 * scale))
                                                 .px(px(10.0 * scale)).py(px(8.0 * scale))
@@ -1242,7 +1266,8 @@ pub fn render(
                                                 .bg(rgb(0x0f172a).opacity(0.72))
                                                 .border(px(scale)).border_l(px(4.0 * scale))
                                                 .border_color(rgb(0xffffff).opacity(0.22))
-                                                .shadow_xl().flex().flex_col().items_center()
+                                                .shadow(vec![gpui::BoxShadow { inset:false, color:gpui::rgba(0x0000001a).into(), offset:gpui::point(px(0.),px(20.*scale)), blur_radius:px(25.*scale), spread_radius:px(-5.*scale) }])
+                                                .flex().flex_col().items_center()
                                                 .child(div().absolute().left(px(-4.0 * scale)).top_0().bottom_0().w(px(4.0 * scale)).bg(pin_color.opacity(0.86)))
                                                 .when_some(pin.cut_thumb, |d, decoded| {
                                                     d.child(div().child(centered_cut(decoded))
@@ -1698,7 +1723,7 @@ fn render_map_sidebar(
                             };
                             div()
                                 .id(("map-circle-row", idx))
-                                .h(gpui::rems(49. / 16.))
+                                .h(window.rem_size() * 3. + px(1.))
                                 .relative()
                                 .flex_none()
                                 .pl(gpui::rems(13. / 16.))

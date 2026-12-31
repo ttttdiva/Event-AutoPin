@@ -1,0 +1,292 @@
+//! 旧 numeric-select.ts の単一選択。欄の実測値・マウス座標はすべてウィンドウ座標。
+use crate::app::{
+    CircleNext, CirclePrev, CloseOverlay, EventAutoPinApp, FocusNext, FocusPrev, ToggleCircleExpand,
+};
+use crate::theme::{BG_ELEVATED, BORDER_STRONG, TEXT_PRIMARY, rgb};
+use gpui::{
+    Bounds, Context, Div, FocusHandle, Pixels, ScrollHandle, Size, Stateful, Window, div,
+    prelude::*, px, rems,
+};
+use std::{cell::Cell, rc::Rc, time::Instant};
+
+type Choose = Rc<dyn Fn(&mut EventAutoPinApp, usize, &mut Context<EventAutoPinApp>)>;
+
+pub(crate) struct Popup {
+    rect: Bounds<Pixels>,
+    viewport: Size<Pixels>,
+    focus: FocusHandle,
+    previous: Option<FocusHandle>,
+    labels: Rc<Vec<String>>,
+    active: usize,
+    choose: Choose,
+    scroll: ScrollHandle,
+    search: String,
+    typed: Instant,
+}
+
+pub(crate) fn arrow() -> Div {
+    div()
+        .flex_none()
+        .font_family("Segoe MDL2 Assets")
+        .text_size(rems(0.55))
+        .text_center()
+        .child("\u{e70d}")
+}
+
+pub(crate) fn field(
+    field: Stateful<Div>,
+    labels: Vec<String>,
+    selected: usize,
+    cx: &mut Context<EventAutoPinApp>,
+    choose: impl Fn(&mut EventAutoPinApp, usize, &mut Context<EventAutoPinApp>) + 'static,
+) -> Stateful<Div> {
+    let rect = Rc::new(Cell::new(None));
+    let measure = rect.clone();
+    let labels = Rc::new(labels);
+    let choose: Choose = Rc::new(choose);
+    let change = choose.clone();
+    let last = labels.len().saturating_sub(1);
+    let open =
+        move |app: &mut EventAutoPinApp, window: &mut Window, cx: &mut Context<EventAutoPinApp>| {
+            let Some(rect) = rect.get() else { return };
+            if labels.is_empty() {
+                return;
+            }
+            let previous = window.focused(cx);
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            let scroll = ScrollHandle::new();
+            scroll.scroll_to_item(selected.min(last));
+            app.select_popup = Some(Popup {
+                rect,
+                viewport: window.viewport_size(),
+                focus,
+                previous,
+                labels: labels.clone(),
+                active: selected.min(last),
+                choose: choose.clone(),
+                scroll,
+                search: String::new(),
+                typed: Instant::now(),
+            });
+            cx.stop_propagation();
+            cx.notify();
+        };
+    let enter = open.clone();
+    let key = open.clone();
+    let prev = change.clone();
+    let next = change.clone();
+    field
+        .relative()
+        .focusable()
+        .child(
+            gpui::canvas(
+                move |bounds, _, _| measure.set(Some(bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .on_click(cx.listener(move |app, _, window, cx| open(app, window, cx)))
+        .on_action(
+            cx.listener(move |app, _: &ToggleCircleExpand, window, cx| enter(app, window, cx)),
+        )
+        .on_action(cx.listener(move |app, _: &CirclePrev, _, cx| {
+            if selected > 0 {
+                prev(app, selected - 1, cx);
+                cx.notify();
+            }
+        }))
+        .on_action(cx.listener(move |app, _: &CircleNext, _, cx| {
+            if selected < last {
+                next(app, selected + 1, cx);
+                cx.notify();
+            }
+        }))
+        .on_key_down(
+            cx.listener(move |app, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.is_held || ev.keystroke.modifiers.control {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "space" | "f4" => key(app, window, cx),
+                    "down" if ev.keystroke.modifiers.alt => key(app, window, cx),
+                    "home" if selected > 0 => change(app, 0, cx),
+                    "end" if selected < last => change(app, last, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+}
+
+fn close(
+    app: &mut EventAutoPinApp,
+    window: &mut Window,
+    cx: &mut Context<EventAutoPinApp>,
+    choose: Option<usize>,
+) {
+    let Some(popup) = app.select_popup.take() else {
+        return;
+    };
+    if let Some(focus) = popup.previous {
+        window.focus(&focus, cx);
+    }
+    if let Some(i) = choose.filter(|&i| i < popup.labels.len()) {
+        (popup.choose)(app, i, cx);
+    }
+    cx.notify();
+}
+fn key(
+    app: &mut EventAutoPinApp,
+    key: &str,
+    window: &mut Window,
+    cx: &mut Context<EventAutoPinApp>,
+) {
+    let Some(menu) = &mut app.select_popup else {
+        return;
+    };
+    let last = menu.labels.len() - 1;
+    let active = menu.active;
+    let index = match key {
+        "escape" => return close(app, window, cx, None),
+        "space" | "enter" => return close(app, window, cx, Some(active)),
+        "up" => active.saturating_sub(1),
+        "down" => (active + 1).min(last),
+        "home" => 0,
+        "end" => last,
+        "pageup" => active.saturating_sub(8),
+        "pagedown" => (active + 8).min(last),
+        s if s.chars().count() == 1 => {
+            if last < 10
+                && let Ok(digit) = s.parse::<usize>()
+            {
+                let index = (digit + 9) % 10;
+                if index <= last {
+                    close(app, window, cx, Some(index));
+                }
+                return;
+            }
+            if menu.typed.elapsed().as_secs() >= 1 {
+                menu.search.clear();
+            }
+            menu.typed = Instant::now();
+            menu.search.push_str(&s.to_lowercase());
+            menu.labels
+                .iter()
+                .position(|v| v.trim().to_lowercase().starts_with(&menu.search))
+                .unwrap_or(active)
+        }
+        _ => return,
+    };
+    menu.active = index;
+    menu.scroll.scroll_to_item(index);
+    cx.notify();
+}
+
+pub(crate) fn render(
+    menu: &Popup,
+    window: &Window,
+    cx: &mut Context<EventAutoPinApp>,
+) -> impl IntoElement + use<> {
+    let margin = window.rem_size() / 4.;
+    let width = (menu.viewport.width - margin * 2.).max(px(1.));
+    let room = menu
+        .rect
+        .top()
+        .max(menu.viewport.height - menu.rect.bottom())
+        - margin;
+    let height = (menu.viewport.height / 2.).min(room).max(px(1.));
+    let scroll = menu.scroll.clone();
+    let watching = scroll.clone();
+    let list = div()
+        .id("numeric-select-popup")
+        .occlude()
+        .track_focus(&menu.focus)
+        .min_w(menu.rect.size.width.min(width))
+        .max_w(width)
+        .max_h(height)
+        .bg(rgb(BG_ELEVATED))
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
+        .rounded(rems(0.25))
+        .shadow_lg()
+        .text_sm()
+        .text_color(rgb(TEXT_PRIMARY))
+        .line_height(rems(1.25))
+        .whitespace_nowrap()
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+            app.select_popup = None;
+            cx.notify();
+        }))
+        .on_action(cx.listener(|app, _: &CirclePrev, w, cx| key(app, "up", w, cx)))
+        .on_action(cx.listener(|app, _: &CircleNext, w, cx| key(app, "down", w, cx)))
+        .on_action(cx.listener(|app, _: &ToggleCircleExpand, w, cx| key(app, "enter", w, cx)))
+        .on_action(cx.listener(|app, _: &CloseOverlay, w, cx| key(app, "escape", w, cx)))
+        .on_action(cx.listener(|app, _: &FocusNext, w, cx| {
+            close(app, w, cx, None);
+            cx.propagate();
+        }))
+        .on_action(cx.listener(|app, _: &FocusPrev, w, cx| {
+            close(app, w, cx, None);
+            cx.propagate();
+        }))
+        .on_key_down(cx.listener(|app, ev: &gpui::KeyDownEvent, w, cx| {
+            let m = ev.keystroke.modifiers;
+            if !ev.is_held && !m.control && !m.alt && !m.platform {
+                key(app, &ev.keystroke.key, w, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .children(menu.labels.iter().enumerate().map(|(i, label)| {
+            div()
+                .id(("select-option", i))
+                .px_2()
+                .py_1()
+                .cursor_pointer()
+                .when(i == menu.active, |d| {
+                    d.bg(rgb(0x5478a8)).text_color(rgb(0xffffff))
+                })
+                .hover(|d| d.bg(rgb(0x5478a8)).text_color(rgb(0xffffff)))
+                .child(label.clone())
+                .on_click(cx.listener(move |app, _, w, cx| {
+                    cx.stop_propagation();
+                    close(app, w, cx, Some(i));
+                }))
+        }));
+    let app = cx.weak_entity();
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            gpui::anchored()
+                .attach(menu.rect, gpui::Anchor::BottomLeft)
+                .snap_to_window_with_margin(margin)
+                .child(list),
+        )
+        .child(crate::scrollbar::render(scroll, cx))
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |_, _, w, _| {
+                    w.on_mouse_event(move |ev: &gpui::ScrollEvent, phase, w, cx| {
+                        if phase.capture()
+                            && (!watching.bounds().contains(&ev.position) || ev.modifiers.control)
+                        {
+                            let _ = app.update(cx, |app, cx| close(app, w, cx, None));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+impl Popup {
+    pub(crate) fn resized(&self, window: &Window) -> bool {
+        self.viewport != window.viewport_size()
+    }
+}

@@ -198,6 +198,7 @@ pub fn rgb(value: u32) -> Rgba {
             0x0d1724 | 0x101c2b => 0xffffff,
             0x182534 => 0xf1f5f9,
             0x33475d => 0xcbd5e1,
+            0xb7c4d5 => 0x526175,
             _ => value,
         }
     } else {

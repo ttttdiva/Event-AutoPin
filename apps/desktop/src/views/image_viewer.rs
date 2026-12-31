@@ -133,12 +133,21 @@ pub fn render(
         .unwrap_or((1., 1.));
     let fit = (vw * 0.9 / w).min(vh * 0.9 / h).clamp(f32::EPSILON, 1.);
     let (width, height) = (w * fit * zoom, h * fit * zoom);
-    // 旧WebViewは縦スクロールバーを除いた幅で中央寄せする。
-    let usable = if height > vh { (vw - 16.).max(1.) } else { vw };
+    // overflow:auto は一方のバーで反対側もはみ出す場合がある。
+    let viewport = move |w: f32, h: f32| {
+        let bar = 15. * rem / 16.;
+        let vertical = h > vh || (w > vw && h > vh - bar);
+        let horizontal = w > vw || (h > vh && w > vw - bar);
+        (
+            if vertical { (vw - bar).max(1.) } else { vw },
+            if horizontal { (vh - bar).max(1.) } else { vh },
+        )
+    };
+    let (usable, usable_h) = viewport(width, height);
     let offset = app.viewer_scroll.offset();
     let (left, top) = (
         origin(usable, width, offset.x.into()),
-        origin(vh, height, offset.y.into()),
+        origin(usable_h, height, offset.y.into()),
     );
     let ready = decoded.is_some();
 
@@ -148,7 +157,13 @@ pub fn render(
         .inset_0()
         .occlude()
         .overflow_hidden()
-        .bg(rgba(0x000000bf))
+        .bg(rgba(
+            if crate::theme::scheme() == eap_core::row_theme::Scheme::Light {
+                0x00000080
+            } else {
+                0x000000bf
+            },
+        ))
         .flex()
         .items_center()
         .justify_center()
@@ -174,18 +189,15 @@ pub fn render(
                 let ratio = v.zoom / before;
                 let x = f32::from(ev.position.x);
                 let y = f32::from(ev.position.y);
+                let (next_w, next_h) = viewport(width * ratio, height * ratio);
                 (
-                    origin(
-                        if height * ratio > vh { vw - 16. } else { vw },
-                        width * ratio,
-                        x - (x - left) * ratio,
-                    ),
-                    origin(vh, height * ratio, y - (y - top) * ratio),
+                    origin(next_w, width * ratio, x - (x - left) * ratio),
+                    origin(next_h, height * ratio, y - (y - top) * ratio),
                 )
             } else {
                 (
                     origin(usable, width, left + dx),
-                    origin(vh, height, top + dy),
+                    origin(usable_h, height, top + dy),
                 )
             };
             this.viewer_scroll.set_offset(point(px(x), px(y)));
@@ -193,7 +205,7 @@ pub fn render(
         }))
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            if height > vh && f32::from(ev.position().x) >= usable {
+            if f32::from(ev.position().x) >= usable || f32::from(ev.position().y) >= usable_h {
                 return;
             }
             if let ClickEvent::Mouse(m) = ev
@@ -236,10 +248,20 @@ pub fn render(
                 .child("画像を準備中")
                 .into_any_element()
         })
-        .when(height > vh, |d| {
+        .when(height > usable_h, |d| {
             d.child(crate::scrollbar::viewer(
                 app.viewer_scroll.clone(),
-                px(height - vh),
+                px(height - usable_h),
+                false,
+                px(vh - usable_h),
+            ))
+        })
+        .when(width > usable, |d| {
+            d.child(crate::scrollbar::viewer(
+                app.viewer_scroll.clone(),
+                px(width - usable),
+                true,
+                px(vw - usable),
             ))
         })
         .when(arrows, |d| {

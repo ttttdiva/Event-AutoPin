@@ -17,8 +17,8 @@ use serde_json::Value;
 use crate::app::EventAutoPinApp;
 use crate::state::{CatalogFilter, CircleFilter, ContextMenuAction, ContextMenuItem};
 use crate::theme::{
-    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER,
-    SKIPPED, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger,
+    ACCENT, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER, SKIPPED,
+    SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger,
     btn_primary, choice_chip, priority_color_rgb, row_gradient,
 };
 
@@ -67,7 +67,7 @@ pub fn configure_inputs(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>
 }
 
 const ITEM_HEADER: f32 = 52.5;
-const ITEM_HEIGHT: f32 = 30.;
+const ITEM_HEIGHT: f32 = 30.5;
 const ITEM_THUMB: f32 = 36.;
 
 fn item_height(raw: &Value, dir: &std::path::Path) -> f32 {
@@ -106,116 +106,49 @@ fn filter_menu(
     id: impl Into<gpui::SharedString>,
     label: String,
     options: Vec<String>,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<EventAutoPinApp>,
     choose: impl Fn(&mut EventAutoPinApp, usize, &mut Context<EventAutoPinApp>) + 'static,
 ) -> impl IntoElement {
     let id = id.into();
     let compact = id.starts_with("row-genre-") || id.starts_with("item-category-");
-    let state = window.use_keyed_state(id.clone(), cx, |_, _| None::<gpui::Point<gpui::Pixels>>);
-    let pos = *state.read(cx);
-    let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
-    let measure = bounds.clone();
-    let toggle = state.clone();
-    let close = state.clone();
-    let choose = std::rc::Rc::new(choose);
-    div()
+    let selected = options.iter().position(|v| v == &label).unwrap_or(0);
+    let genre = id.starts_with("row-genre-");
+    let field = div()
         .id(id.clone())
-        .relative()
         .flex_none()
         .flex()
         .items_center()
         .text_xs()
-        .gap_2()
-        .when(id.as_ref() == "catalog-select", |d| d.ml_1())
-        .px_1p5()
+        .justify_between()
+        .when(!compact, |d| {
+            d.min_w(css(if id.as_ref() == "genre-select" {
+                81.
+            } else {
+                141.
+            }))
+            .gap_2()
+        })
+        .pl(css(if compact { 7. } else { 9. }))
+        .pr_1()
         .py(css(2.))
-        .line_height(css(16.))
+        .line_height(css(if genre { 19.2 } else { 18. }))
         .rounded(css(4.))
         .bg(rgb(BG_ELEVATED))
         .border_1()
         .border_color(rgb(BORDER_STRONG))
         .cursor_pointer()
-        .when(compact, |d| {
-            d.w_full()
-                .justify_between()
-                .gap_0()
-                .px_1()
-                .py(css(2.))
-                .text_size(css(if id.starts_with("item-category-") {
-                    12.
-                } else {
-                    12.8
-                }))
-        })
+        .when(compact, |d| d.w_full().gap(css(6.)))
+        .when(genre, |d| d.text_size(css(12.8)))
         .child(
             div()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .child(label.clone()),
+                .child(label),
         )
-        .child(div().flex_none().w(css(13.)).text_center().child("⌄"))
-        .child(
-            gpui::canvas(
-                move |rect, _, _| measure.set(Some(rect.bottom_left())),
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.stop_propagation();
-            toggle.update(cx, |value, _| {
-                *value = if value.is_none() { bounds.get() } else { None }
-            });
-            cx.notify();
-        }))
-        .when_some(pos, |d, pos| {
-            d.child(gpui::deferred(
-                gpui::anchored().position(pos).snap_to_window().child(
-                    div()
-                        .id((id.clone(), 0usize))
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .w(css(if id.as_ref() == "genre-select" || compact {
-                            80.
-                        } else {
-                            180.
-                        }))
-                        .bg(rgb(BG_ELEVATED))
-                        .border_1()
-                        .border_color(rgb(BORDER_STRONG))
-                        .max_h(css(300.))
-                        .overflow_y_scroll()
-                        .on_mouse_down_out(cx.listener(move |_, _, _, cx| {
-                            close.update(cx, |v, _| *v = None);
-                            cx.notify();
-                        }))
-                        .children(options.into_iter().enumerate().map(|(i, option)| {
-                            let state = state.clone();
-                            let choose = choose.clone();
-                            div()
-                                .id((id.clone(), i + 1))
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .when(option == label, |d| {
-                                    d.bg(rgb(0x1967d2)).text_color(rgb(0xffffff))
-                                })
-                                .hover(|s| s.bg(rgb(BG_HOVER)))
-                                .child(option)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    choose(this, i, cx);
-                                    state.update(cx, |v, _| *v = None);
-                                    cx.notify();
-                                }))
-                        })),
-                ),
-            ))
-        })
+        .child(super::select::arrow());
+    super::select::field(field, options, selected, cx, choose)
 }
 
 #[derive(Default)]
@@ -742,7 +675,11 @@ pub fn render(
             .flex_col()
             .bg(rgb(BG_BASE))
             .p_4()
-            .pb_0()
+            // WebView のスクロールバーは15 CSS pxの幅を占める。
+            .when(
+                total_height * unit > f32::from(scroll.bounds().size.height - body_top.get()),
+                |d| d.pr(css(31.)),
+            )
             .child(
                 div()
                     .flex_none()
@@ -765,6 +702,7 @@ pub fn render(
                         div()
                             .id("toggle-event-memo")
                             .line_height(css(16.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .py_1()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
@@ -782,7 +720,7 @@ pub fn render(
                     .when(app.state.event_memo_expanded, |d| {
                         d.child(
                             div()
-                                .h(css(64.))
+                                .h(px(64. * unit + 2.))
                                 .mb_2()
                                 .bg(rgb(BG_ELEVATED))
                                 .rounded_sm()
@@ -796,7 +734,7 @@ pub fn render(
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(css(4.))
+                    .gap_2()
                     .py_1()
                     .mb_1()
                     .when(
@@ -807,7 +745,14 @@ pub fn render(
                             .and_then(Value::as_bool)
                             .unwrap_or(false)
                             || !query.is_empty(),
-                        |d| d.child(div().w(css(150.)).child(app.circle_search_input.clone())),
+                        |d| {
+                            d.child(
+                                div()
+                                    .w(css(256.))
+                                    .max_w(window.viewport_size().width * 0.36)
+                                    .child(app.circle_search_input.clone()),
+                            )
+                        },
                     )
                     .child(filter_menu(
                         "genre-select",
@@ -827,100 +772,133 @@ pub fn render(
                     ))
                     .child(
                         div()
-                            .ml_1()
-                            .mr_0p5()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("色"),
-                    )
-                    .children(
-                        prio_filter_items
-                            .into_iter()
-                            .map(|(slot, prio_val, label)| {
-                                let active = app.state.priority_filters[slot];
-                                let pcolor =
-                                    priority_color_rgb(&app.state.desktop_config, prio_val);
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(
                                 div()
-                                    .id(("prio-filter", slot))
+                                    .mr_0p5()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("色"),
+                            )
+                            .children(prio_filter_items.into_iter().map(
+                                |(slot, prio_val, label)| {
+                                    let active = app.state.priority_filters[slot];
+                                    let pcolor =
+                                        priority_color_rgb(&app.state.desktop_config, prio_val);
+                                    div()
+                                        .id(("prio-filter", slot))
+                                        .px_2()
+                                        .w(px(
+                                            (28. + 12. * label.chars().count() as f32) * unit + 2.
+                                        ))
+                                        .whitespace_nowrap()
+                                        .flex_none()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .line_height(css(20.))
+                                        .py(css(2.0))
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(pcolor)
+                                        .bg(if active {
+                                            pcolor.opacity(0.18)
+                                        } else {
+                                            rgb(BG_ELEVATED)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap(css(4.0))
+                                        .text_xs()
+                                        .text_color(pcolor)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.state.priority_filters[slot] =
+                                                !this.state.priority_filters[slot];
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .size(css(8.))
+                                                .rounded_full()
+                                                .bg(pcolor),
+                                        )
+                                        .child(label)
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .mr_0p5()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child("状態"),
+                            )
+                            .child(
+                                choice_chip(
+                                    "btn-check-except-skipped",
+                                    "見送り以外",
+                                    exclude_skipped_active,
+                                )
+                                .w(px((16. + 12. * 5.) * unit + 2.))
+                                .whitespace_nowrap()
+                                .flex_none()
+                                .border_color(rgb(BORDER_STRONG))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .line_height(css(20.))
+                                .when(exclude_skipped_active, |d| {
+                                    d.border_color(rgb(BORDER_STRONG)).bg(rgb(BG_ELEVATED))
+                                })
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.state.set_check_filters_except_skipped();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .children(check_filter_items.into_iter().map(|(slot, st)| {
+                                let active = app.state.check_filters[slot];
+                                let scolor = rgb(check_ink(st.code()));
+                                div()
+                                    .id(("check-filter", slot))
                                     .px_2()
+                                    .w(px(
+                                        (16. + 12. * st.label().chars().count() as f32) * unit + 2.
+                                    ))
+                                    .whitespace_nowrap()
+                                    .flex_none()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .line_height(css(20.))
                                     .py(css(2.0))
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .border_1()
-                                    .border_color(pcolor)
+                                    .border_color(scolor)
                                     .bg(if active {
-                                        pcolor.opacity(0.18)
+                                        scolor.opacity(0.18)
                                     } else {
                                         rgb(BG_ELEVATED)
                                     })
-                                    .flex()
-                                    .items_center()
-                                    .gap(css(4.0))
                                     .text_xs()
-                                    .text_color(pcolor)
+                                    .text_color(scolor)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.state.priority_filters[slot] =
-                                            !this.state.priority_filters[slot];
+                                        this.state.check_filters[slot] =
+                                            !this.state.check_filters[slot];
                                         cx.notify();
                                     }))
-                                    .child(div().size(css(8.)).rounded_full().bg(pcolor))
-                                    .child(label)
-                            }),
+                                    .child(st.label())
+                            })),
                     )
-                    .child(
-                        div()
-                            .ml_1()
-                            .mr_0p5()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("状態"),
-                    )
-                    .child(
-                        choice_chip(
-                            "btn-check-except-skipped",
-                            "見送り以外",
-                            exclude_skipped_active,
-                        )
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .line_height(css(20.))
-                        .when(exclude_skipped_active, |d| {
-                            d.border_color(rgb(BORDER_STRONG)).bg(rgb(BG_ELEVATED))
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.set_check_filters_except_skipped();
-                            cx.notify();
-                        })),
-                    )
-                    .children(check_filter_items.into_iter().map(|(slot, st)| {
-                        let active = app.state.check_filters[slot];
-                        let scolor = rgb(check_ink(st.code()));
-                        div()
-                            .id(("check-filter", slot))
-                            .px_2()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .line_height(css(20.))
-                            .py(css(2.0))
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(scolor)
-                            .bg(if active {
-                                scolor.opacity(0.18)
-                            } else {
-                                rgb(BG_ELEVATED)
-                            })
-                            .text_xs()
-                            .text_color(scolor)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.check_filters[slot] = !this.state.check_filters[slot];
-                                cx.notify();
-                            }))
-                            .child(st.label())
-                    }))
                     .child(filter_menu(
                         "catalog-select",
                         app.state.catalog_filter.label().into(),
@@ -963,7 +941,8 @@ pub fn render(
                         div()
                             .flex()
                             .items_center()
-                            .ml_1()
+                            .when(!has_active_filter, |d| d.ml_2())
+                            .line_height(css(16.))
                             .gap(css(2.))
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
@@ -999,19 +978,27 @@ pub fn render(
                     .flex()
                     .justify_between()
                     .px_2()
-                    .py(css(6.))
-                    .text_xs()
+                    .py_1()
+                    .mb_1()
+                    .text_size(css(13.))
+                    .line_height(css(13. * 20. / 14.))
+                    .items_center()
                     .cursor_pointer()
                     .child(if app.state.budget_panel_expanded {
                         "▼ 予算"
                     } else {
                         "▶ 予算"
                     })
-                    .child(format!(
-                        "予定 {} (残 {})",
-                        format_yen(detailed_budget.planned),
-                        format_yen(detailed_budget.remaining)
-                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .child(format!(
+                                "予定 {} (残 {})",
+                                format_yen(detailed_budget.planned),
+                                format_yen(detailed_budget.remaining)
+                            )),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.budget_panel_expanded = !this.state.budget_panel_expanded;
                         cx.notify();
@@ -1162,6 +1149,7 @@ pub fn render(
             div()
                 .id("th-fav-sort")
                 .w(css(30.))
+                .text_center()
                 .flex_none()
                 .cursor_pointer()
                 .text_color(if app.state.favorite_sort {
@@ -1626,8 +1614,9 @@ pub fn render(
                                 gpui::canvas(
                                     move |bounds, _, _| {
                                         measured.set(Some((
-                                            f32::from(bounds.left()),
-                                            f32::from(bounds.center().y) + 12. * unit,
+                                            // 16px のスウォッチはホバーで中央から125%に拡大。
+                                            f32::from(bounds.left()) - 2. * unit,
+                                            f32::from(bounds.center().y) + (10. + 4.) * unit,
                                         )));
                                     },
                                     |_, _, _, _| {},
@@ -1781,8 +1770,13 @@ pub fn render(
             .children(rows)
             .into_any_element()
     };
+    let horizontal = window.use_keyed_state("circle-columns-scroll", cx, |_, _| {
+        gpui::ScrollHandle::new()
+    });
+    let horizontal = horizontal.read(cx).clone();
     let table = grid::table(cx)
         .id("circle-table-scroll")
+        .track_scroll(&horizontal)
         .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
             // WebView の Windows ホイールは1行40px。精密スクロールと拡大は親へ渡す。
             if let gpui::ScrollDelta::Lines(lines) = ev.delta
@@ -1810,7 +1804,14 @@ pub fn render(
                 .child(body),
         );
     controls
-        .child(table)
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w_full()
+                .child(table)
+                .child(crate::scrollbar::horizontal(horizontal)),
+        )
         .when_some(
             app.state
                 .selected_circle_index
@@ -2216,7 +2217,7 @@ fn item_panel_row(
                         .text_center()
                         .border_color(rgb(item_ink))
                         .text_color(rgb(item_ink))
-                        .line_height(css(16.))
+                        .line_height(css(12. * 20. / 14.))
                         .child(format!(
                             "{} {}",
                             ["○", "✓", "✗", "−"][status.code() as usize],

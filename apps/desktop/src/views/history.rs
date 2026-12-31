@@ -608,7 +608,7 @@ pub fn render(
                     .child(help_trigger("help-history-search", HELP_HISTORY_SEARCH, cx)))
                 .child(div().mt_2().px_3().py_1().text_xs().line_height(gpui::rems(1.)).text_color(rgb(TEXT_SECONDARY)).bg(rgb(0x2a2f3e)).border_1().border_color(rgb(BORDER_STRONG)).rounded_full().child("ローカル検索")))
             .child(form)
-            .child(div().px_1().py_3().min_h(px(40.0)).text_xs()
+            .child(div().px_1().py_3().min_h(gpui::rems(2.5)).text_xs().line_height(gpui::rems(1.))
                 .text_color(rgb(if app.state.history_error.is_some(){DANGER}else{TEXT_MUTED}))
                 .child(summary_text))
             .when(group_cards.is_empty() && app.state.history_result.is_some(), |el| el.child(

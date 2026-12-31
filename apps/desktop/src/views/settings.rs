@@ -206,7 +206,6 @@ pub struct SettingsForm {
     revision: Entity<TextInput>,
     selections: [String; 3],
     select_focus: [gpui::FocusHandle; 3],
-    open: Option<(usize, gpui::Bounds<gpui::Pixels>)>,
     colors: bool,
     #[cfg(windows)]
     choosing: bool,
@@ -264,7 +263,7 @@ impl SettingsForm {
                 cfg.unlimited_ocr_mode.clone(),
                 cfg.unlimited_ocr_strategy.clone(),
             ],
-            open: None,
+
             menu: None,
             colors: false,
             #[cfg(windows)]
@@ -290,7 +289,7 @@ impl SettingsForm {
         if self.picker.take().is_some() {
             return true;
         }
-        self.open.take().is_some() || self.menu.take().is_some()
+        self.menu.take().is_some()
     }
 }
 
@@ -323,130 +322,37 @@ fn select(
     options: &'static [(&'static str, &'static str)],
     cx: &mut Context<EventAutoPinApp>,
 ) -> Div {
-    let rect = std::rc::Rc::new(std::cell::Cell::new(None));
-    let measure = rect.clone();
-    let keys = rect.clone();
     let current = &app.settings_form.selections[id];
-    let label = options
-        .iter()
-        .find(|x| x.0 == current.as_str())
-        .map(|x| x.1)
-        .unwrap_or(current);
-    div()
-        .relative()
+    let selected = options.iter().position(|v| v.0 == current.as_str());
+    let field = div()
+        .id(("ocr-select", id))
+        .track_focus(&app.settings_form.select_focus[id])
+        .flex()
+        .justify_between()
+        .items_center()
+        .pl_3()
+        .pr_1()
+        .py_1()
+        .bg(rgb(BG_INPUT))
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
+        .rounded(rems(0.25))
+        .cursor_pointer()
         .child(
-            div()
-                .id(("ocr-select", id))
-                .track_focus(&app.settings_form.select_focus[id])
-                .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
-                    let form = &mut this.settings_form;
-                    let current = options
-                        .iter()
-                        .position(|o| o.0 == form.selections[id])
-                        .unwrap_or(0);
-                    let last = options.len() - 1;
-                    match ev.keystroke.key.as_str() {
-                        "enter" | "space" => {
-                            form.open = if form.open.is_some() {
-                                None
-                            } else {
-                                keys.get().map(|r| (id, r))
-                            };
-                        }
-                        "up" | "down" | "home" | "end" => {
-                            let index = match ev.keystroke.key.as_str() {
-                                "up" => current.saturating_sub(1),
-                                "down" => (current + 1).min(last),
-                                "home" => 0,
-                                _ => last,
-                            };
-                            form.selections[id] = options[index].0.to_string();
-                        }
-                        "tab" => {
-                            form.open = None;
-                            cx.notify();
-                            return;
-                        }
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
-                .relative()
-                .child(
-                    gpui::canvas(
-                        move |bounds, _, _| measure.set(Some(bounds)),
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .flex()
-                .justify_between()
-                .px_2()
-                .py_1()
-                .bg(rgb(BG_INPUT))
-                .border_1()
-                .border_color(rgb(BORDER_STRONG))
-                .rounded(px(4.))
-                .cursor_pointer()
-                .child(label.to_owned())
-                .child(
-                    div()
-                        .font_family("Segoe MDL2 Assets")
-                        .text_size(rems(0.55))
-                        .child("\u{e70d}"),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.settings_form.select_focus[id], cx);
-                    this.settings_form.open =
-                        if this.settings_form.open.is_some_and(|(key, _)| key == id) {
-                            None
-                        } else {
-                            rect.get().map(|r| (id, r))
-                        };
-                    cx.notify();
-                })),
+            selected
+                .map_or(current.as_str(), |i| options[i].1)
+                .to_owned(),
         )
-        .when_some(
-            app.settings_form.open.filter(|(key, _)| *key == id),
-            |d, (_, bounds)| {
-                d.child(gpui::deferred(
-                    gpui::anchored()
-                        .attach(bounds, gpui::Anchor::BottomLeft)
-                        .snap_to_window()
-                        .child(
-                            div()
-                                .w(bounds.size.width)
-                                .bg(rgb(BG_INPUT))
-                                .border_1()
-                                .border_color(rgb(BORDER_STRONG))
-                                .occlude()
-                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                    this.settings_form.dismiss();
-                                    cx.notify();
-                                }))
-                                .children(options.iter().enumerate().map(
-                                    |(index, &(value, label))| {
-                                        div()
-                                            .id(("ocr-value", index))
-                                            .px_2()
-                                            .py_1()
-                                            .cursor_pointer()
-                                            .when(value == current.as_str(), |d| d.bg(rgb(ACCENT)))
-                                            .hover(|d| d.bg(rgb(BG_HOVER)))
-                                            .child(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.settings_form.selections[id] = value.into();
-                                                this.settings_form.dismiss();
-                                                cx.notify();
-                                            }))
-                                    },
-                                )),
-                        ),
-                ))
-            },
-        )
+        .child(super::select::arrow());
+    div().child(super::select::field(
+        field,
+        options.iter().map(|o| o.1.to_owned()).collect(),
+        selected.unwrap_or(0),
+        cx,
+        move |app, i, _| {
+            app.settings_form.selections[id] = options[i].0.into();
+        },
+    ))
 }
 
 fn save_priority_color(
@@ -791,23 +697,32 @@ fn heading(title: &'static str) -> Div {
 
 pub fn render(
     app: &mut EventAutoPinApp,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
     let form = &app.settings_form;
     let updater = update_panel(app, cx);
     let shortcuts = shortcuts_table_panel();
     let hint = "専用venv・モデルキャッシュはPCごとに異なるため、配布先で設定してください。モデルパスを指定した場合はHub IDより優先します。";
+    // 旧CSSの行ピッチは (20px + 上下4px + gap-y-2) × 倍率 + 枠2px。
+    // 各行で高さとgapを個別に丸めると端数が累積するので、行の先頭を基準にする。
+    let scale = window.scale_factor();
+    let unit = f32::from(window.rem_size()) / 16.;
+    let gap = |row: usize| {
+        let pitch = (36. * unit + 2.) * scale;
+        let start = |i: usize| (pitch * i as f32).round();
+        px((start(row + 1) - start(row) - ((28. * unit + 2.) * scale).round()) / scale)
+    };
     let grid = div()
         .flex()
         .flex_col()
         .flex_none()
-        .gap_2()
         .child(row("Python実行ファイル", app.cfg_python_input.clone()))
-        .child(row("プロジェクトルート", form.root.clone()))
-        .child(row("タイムアウト（ms）", app.cfg_timeout_input.clone()))
+        .child(row("プロジェクトルート", form.root.clone()).mt(gap(0)))
+        .child(row("タイムアウト（ms）", app.cfg_timeout_input.clone()).mt(gap(1)))
         .child(
             div()
+                .mt(gap(2))
                 .flex()
                 .items_center()
                 .gap_4()
@@ -820,101 +735,116 @@ pub fn render(
                 )
                 .child(div().flex_1().min_w_0().child(hint)),
         )
-        .child(row("モデル名（Hub ID）", app.cfg_ocr_model_input.clone()))
-        .child(row("モデルパス（任意）", form.model_path.clone()))
-        .child(row("OCR専用venv（任意）", form.venv.clone()))
-        .child(row("HFキャッシュ（任意）", form.hf.clone()))
-        .child(row("モデルrevision", form.revision.clone()))
-        .child(row(
-            "実行デバイス",
-            select(
-                app,
-                0,
-                &[
-                    ("auto", "自動（CUDA優先 / 既定モデルはCUDA必須）"),
-                    ("cuda", "CUDA"),
-                    ("cpu", "CPU（CPU対応モデルのみ）"),
-                ],
-                cx,
-            ),
-        ))
-        .child(row(
-            "画像モード",
-            select(
-                app,
-                1,
-                &[
-                    ("gundam", "gundam（高解像度マップ）"),
-                    ("base", "base（標準）"),
-                ],
-                cx,
-            ),
-        ))
-        .child(row(
-            "小文字連番戦略",
-            select(
-                app,
-                2,
-                &[
-                    ("small_digits", "small_digits（推奨）"),
-                    ("gundam_then_base", "gundam → base"),
-                    ("balanced", "指定モードのみ"),
-                ],
-                cx,
-            ),
-        ))
-        .child(row(
-            "",
-            btn("btn-ocr-doctor", "OCR環境を診断")
-                .text_center()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let config = form_config(this, cx).normalized();
-                    let payload = eap_pipeline::crawl::ocr_doctor_payload(
-                        this.state.root.path(),
-                        &config.ocr_payload(),
-                    );
-                    let job = this.state.enqueue_job(
-                        eap_pipeline::queue::Kind::UnlimitedOcrDoctor,
-                        payload,
-                        1,
-                    );
-                    this.after_enqueue("Unlimited OCR の診断", job, cx);
-                })),
-        ))
-        .child(row("感想フォルダ（Foam）", app.cfg_foam_input.clone()))
-        .child(row(
-            "全体検索",
-            div()
-                .id("toggle-global-search")
-                .track_focus(&form.search_focus)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .size(rems(13. / 16.))
-                        .rounded(px(2.))
-                        .border_1()
-                        .border_color(rgb(if form.search { ACCENT } else { 0x858585 }))
-                        .bg(rgb(if form.search { ACCENT } else { 0x3b3b3b }))
-                        .text_size(rems(0.625))
-                        .line_height(rems(0.6875))
-                        .text_center()
-                        .when(form.search, |el| el.child("✓")),
-                )
-                .child("サークルリストに全体検索バーを表示")
-                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "space" {
+        .child(row("モデル名（Hub ID）", app.cfg_ocr_model_input.clone()).mt_2())
+        .child(row("モデルパス（任意）", form.model_path.clone()).mt(gap(3)))
+        .child(row("OCR専用venv（任意）", form.venv.clone()).mt(gap(4)))
+        .child(row("HFキャッシュ（任意）", form.hf.clone()).mt(gap(5)))
+        .child(row("モデルrevision", form.revision.clone()).mt(gap(6)))
+        .child(
+            row(
+                "実行デバイス",
+                select(
+                    app,
+                    0,
+                    &[
+                        ("auto", "自動（CUDA優先 / 既定モデルはCUDA必須）"),
+                        ("cuda", "CUDA"),
+                        ("cpu", "CPU（CPU対応モデルのみ）"),
+                    ],
+                    cx,
+                ),
+            )
+            .mt(gap(7)),
+        )
+        .child(
+            row(
+                "画像モード",
+                select(
+                    app,
+                    1,
+                    &[
+                        ("gundam", "gundam（高解像度マップ）"),
+                        ("base", "base（標準）"),
+                    ],
+                    cx,
+                ),
+            )
+            .mt(gap(8)),
+        )
+        .child(
+            row(
+                "小文字連番戦略",
+                select(
+                    app,
+                    2,
+                    &[
+                        ("small_digits", "small_digits（推奨）"),
+                        ("gundam_then_base", "gundam → base"),
+                        ("balanced", "指定モードのみ"),
+                    ],
+                    cx,
+                ),
+            )
+            .mt(gap(9)),
+        )
+        .child(
+            row(
+                "",
+                btn("btn-ocr-doctor", "OCR環境を診断")
+                    .text_center()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let config = form_config(this, cx).normalized();
+                        let payload = eap_pipeline::crawl::ocr_doctor_payload(
+                            this.state.root.path(),
+                            &config.ocr_payload(),
+                        );
+                        let job = this.state.enqueue_job(
+                            eap_pipeline::queue::Kind::UnlimitedOcrDoctor,
+                            payload,
+                            1,
+                        );
+                        this.after_enqueue("Unlimited OCR の診断", job, cx);
+                    })),
+            )
+            .mt(gap(10)),
+        )
+        .child(row("感想フォルダ（Foam）", app.cfg_foam_input.clone()).mt_2())
+        .child(
+            row(
+                "全体検索",
+                div()
+                    .id("toggle-global-search")
+                    .track_focus(&form.search_focus)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(rems(13. / 16.))
+                            .rounded(px(2.))
+                            .border_1()
+                            .border_color(rgb(if form.search { ACCENT } else { 0x858585 }))
+                            .bg(rgb(if form.search { ACCENT } else { 0x3b3b3b }))
+                            .text_size(rems(0.625))
+                            .line_height(rems(0.6875))
+                            .text_center()
+                            .when(form.search, |el| el.child("✓")),
+                    )
+                    .child("サークルリストに全体検索バーを表示")
+                    .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                        if ev.keystroke.key == "space" {
+                            toggle_search(this, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.settings_form.search_focus, cx);
                         toggle_search(this, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    window.focus(&this.settings_form.search_focus, cx);
-                    toggle_search(this, cx);
-                })),
-        ));
+                    })),
+            )
+            .mt(gap(11)),
+        );
     div()
         .id("settings-tab-scroll")
         .size_full()
@@ -931,7 +861,7 @@ pub fn render(
             div()
                 .flex_none()
                 .pt_2()
-                .pb(rems(6. / 16.))
+                .pb_2()
                 .text_base()
                 .line_height(rems(1.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)

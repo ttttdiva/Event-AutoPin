@@ -1177,13 +1177,13 @@ impl Render for TextInput {
             } else {
                 0.25
             }))
-            .h(rems(if self.compact_cell {
-                1.375
+            .h(if self.compact_cell {
+                window.rem_size() * 1.375
             } else if self.large {
-                2.625
+                window.rem_size() * 2.625
             } else {
-                1.875
-            }))
+                window.rem_size() * 1.75 + px(2.)
+            })
             .rounded(rems(if self.crawl_field { 5. / 16. } else { 4. / 16. }))
             .bg(rgb(if self.crawl_field { 0x101c2b } else { BG_INPUT }))
             .border_1()
@@ -1199,11 +1199,7 @@ impl Render for TextInput {
                 d.h(rems(26. / 16.)).px_1p5().py(rems(2. / 16.))
             })
             .when(self.small_field, |d| {
-                d.h(rems(26. / 16.))
-                    .px(rems(5. / 16.))
-                    .py(rems(2. / 16.))
-                    .text_xs()
-                    .line_height(rems(1.25))
+                d.h(rems(28. / 16.)).text_xs().line_height(rems(1.1))
             })
             .when(self.crawl_field, |d| {
                 d.px(rems(7. / 16.))
@@ -1211,6 +1207,12 @@ impl Render for TextInput {
                     .text_size(rems(0.75))
                     .line_height(rems(if self.preserve_lines { 18. / 16. } else { 1. }))
                     .border_color(rgb(if focused { ACCENT } else { 0x33475d }))
+                    .when(self.small_field, |d| {
+                        d.h(rems(26. / 16.))
+                            .px(rems(5. / 16.))
+                            .py(rems(2. / 16.))
+                            .line_height(rems(1.25))
+                    })
             })
             .when(
                 self.preserve_lines && !self.compact_cell && !self.crawl_field,
