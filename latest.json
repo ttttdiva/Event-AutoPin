@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.63",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.63/EventAutoPin.exe",
-    "notes": "サークル表の行高とTab移動、クロールのURLとモデル表示、画像拡大、設定の折り返しを修正",
+    "version": "0.1.64",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.64/EventAutoPin.exe",
+    "notes": "サークル一覧の画像を旧版と同じ角度で重ね、ホバー時の動き、原寸画像のスクロールと位置、地図・設定の行間を修正",
     "date": "2026-12-31"
   },
   "mobile": {
