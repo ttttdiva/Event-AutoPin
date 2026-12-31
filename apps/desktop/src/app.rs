@@ -4,12 +4,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::theme::rgb;
 use eap_core::reprocess_history::ReprocessState;
 use eap_core::row_theme::PRIORITY_OPTIONS;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
     MouseDownEvent, Pixels, Render, ScrollHandle, Window, actions, div, point, prelude::*, px,
-    relative, rgb,
+    relative,
 };
 
 use crate::features::anchored_offset;
@@ -104,6 +105,7 @@ pub struct EventAutoPinApp {
     pub focus_handle: FocusHandle,
     pub state: AppState,
     pub images: ImageStore,
+    pub catalog_ui: crate::catalog_ui::CatalogUi,
     pub last_map_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub sidebar_collapsed: bool,
     pub log_drawer_expanded: bool,
@@ -149,6 +151,16 @@ pub struct EventAutoPinApp {
     /// circle_master のジャンル（サークル名ごと。Enter か「ジャンル保存」で保存）。
     pub circle_genre_input: Entity<TextInput>,
     /// 画像ビューアの本体のスクロール位置（拡大縮小で表示の中心を保つために使う）。
+    pub circle_extra: views::circles::GridFields,
+    pub image_paste: crate::image_paste::ImagePaste,
+    sidebar_scroll: ScrollHandle,
+    pub circle_scroll: gpui::UniformListScrollHandle,
+    pub settings_scroll: ScrollHandle,
+    pub settings_form: views::settings::SettingsForm,
+    pub(crate) crawl_ui: views::queue::CrawlUi,
+    sort_open: bool,
+    sort_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    zoom_index: usize,
     pub viewer_scroll: ScrollHandle,
     /// マップキャンバスのスクロール位置（サイドバー選択時のパン等に使う）。
     pub map_scroll: ScrollHandle,
@@ -213,8 +225,8 @@ impl EventAutoPinApp {
         let circle_search_input =
             cx.new(|cx| TextInput::new("サークル名・作家・スペース・頒布物で検索...", cx));
         let history_search_input =
-            cx.new(|cx| TextInput::new("過去出展検索（サークル名・ペンネーム・頒布物名）", cx));
-        let map_circle_search_input = cx.new(|cx| TextInput::new("サークル検索...", cx));
+            cx.new(|cx| TextInput::new("例: ことのはしまい / ひなぎく書房", cx).large());
+        let map_circle_search_input = cx.new(|cx| TextInput::new("検索...", cx));
         let map_pin_add_search_input = cx.new(|cx| TextInput::new("未配置サークルを検索...", cx));
         let sidebar_edit_name = cx.new(|cx| TextInput::new("イベント名", cx));
         let sidebar_edit_date = cx.new(|cx| TextInput::new("開催日 (YYYY-MM-DD)", cx));
@@ -248,6 +260,7 @@ impl EventAutoPinApp {
         .detach();
         cx.subscribe(&history_search_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Submitted(query) = ev {
+                this.state.expanded_history_keys.clear();
                 this.state.run_history_search(query);
                 cx.notify();
             }
@@ -319,6 +332,7 @@ impl EventAutoPinApp {
         let dist_file_input =
             cx.new(|cx| TextInput::new("配布する APK / ZIP パス", cx).with_value(apk_default));
 
+        let settings_form = views::settings::SettingsForm::new(&state.desktop_config, cx);
         let cfg_python_input = cx.new(|cx| {
             TextInput::new("python / py", cx).with_value(state.desktop_config.python_exe.clone())
         });
@@ -331,33 +345,32 @@ impl EventAutoPinApp {
                 .with_value(state.desktop_config.unlimited_ocr_mode.clone())
         });
         let cfg_ocr_model_input = cx.new(|cx| {
-            TextInput::new("OCRモデル名", cx)
+            TextInput::new("baidu/Unlimited-OCR", cx)
                 .with_value(state.desktop_config.unlimited_ocr_model.clone())
         });
         let cfg_yaml_patch_input =
             cx.new(|cx| TextInput::new("YAML 追記/更新パッチ (例: days_before: 14)", cx));
         let cfg_foam_input = cx.new(|cx| {
-            TextInput::new("感想フォルダ（Foam の Inbox。空欄で未設定）", cx)
-                .with_value(state.desktop_config.foam_dir.clone())
+            TextInput::new("<path-to-inbox>", cx).with_value(state.desktop_config.foam_dir.clone())
         });
 
         let env_openai_input = cx.new(|cx| {
-            TextInput::new("OPENAI_API_KEY", cx)
+            TextInput::new("sk-...", cx)
                 .masked(true)
                 .with_value(state.env_keys.openai_api_key.clone())
         });
         let env_gemini_input = cx.new(|cx| {
-            TextInput::new("GEMINI_API_KEY", cx)
+            TextInput::new("AIza...", cx)
                 .masked(true)
                 .with_value(state.env_keys.gemini_api_key.clone())
         });
         let env_anthropic_input = cx.new(|cx| {
-            TextInput::new("ANTHROPIC_API_KEY", cx)
+            TextInput::new("sk-ant-...", cx)
                 .masked(true)
                 .with_value(state.env_keys.anthropic_api_key.clone())
         });
         let env_xai_input = cx.new(|cx| {
-            TextInput::new("XAI_API_KEY", cx)
+            TextInput::new("xai-...", cx)
                 .masked(true)
                 .with_value(state.env_keys.xai_api_key.clone())
         });
@@ -384,6 +397,7 @@ impl EventAutoPinApp {
             focus_handle: cx.focus_handle(),
             state,
             images: ImageStore::new(256),
+            catalog_ui: crate::catalog_ui::CatalogUi::default(),
             last_map_bounds: Arc::new(Mutex::new(None)),
             sidebar_collapsed: false,
             log_drawer_expanded: false,
@@ -421,6 +435,16 @@ impl EventAutoPinApp {
             circle_website_input,
             circle_memo_input,
             circle_genre_input,
+            circle_extra: views::circles::GridFields::new(cx),
+            image_paste: Default::default(),
+            sidebar_scroll: ScrollHandle::new(),
+            circle_scroll: Default::default(),
+            settings_scroll: ScrollHandle::new(),
+            settings_form,
+            crawl_ui: Default::default(),
+            sort_open: false,
+            sort_bounds: Default::default(),
+            zoom_index: 7,
             viewer_scroll: ScrollHandle::new(),
             map_scroll: ScrollHandle::new(),
             preview_feedback_input,
@@ -456,6 +480,8 @@ impl EventAutoPinApp {
             role_model_inputs,
             event_monitor_input,
         };
+        app.circle_extra.subscribe(cx);
+        views::circles::configure_inputs(&app, cx);
         cx.subscribe(
             &app.circle_genre_input,
             |this, _, ev: &TextInputEvent, cx| {
@@ -602,19 +628,8 @@ impl EventAutoPinApp {
 
     /// 画像ビューアで前（-1）・次（+1）の画像へ。サークルの画像なら、端で前後のサークルへ移る。
     pub fn viewer_step(&mut self, direction: i32, cx: &mut Context<Self>) {
-        if !self.state.viewer_step(direction) {
-            self.state.set_info(if direction >= 0 {
-                "これが最後の画像です"
-            } else {
-                "これが最初の画像です"
-            });
-        } else {
-            self.viewer_scroll.set_offset(point(px(0.0), px(0.0)));
-            self.sync_circle_inputs(cx);
-        }
-        cx.notify();
+        views::image_viewer::navigate(self, direction, cx);
     }
-
     fn on_viewer_prev(&mut self, _: &ViewerPrev, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.viewer.is_some() {
             self.viewer_step(-1, cx);
@@ -770,6 +785,7 @@ impl EventAutoPinApp {
             let venue = ev.text("venue").to_string();
             let url = ev.text("event_url").to_string();
             let memo = ev.text("memo").to_string();
+            self.state.event_memo_expanded = !memo.is_empty();
             self.edit_event_name
                 .update(cx, |i, cx| i.set_text(name, cx));
             self.edit_event_date
@@ -796,6 +812,7 @@ impl EventAutoPinApp {
             return;
         }
         self.crawl_bound_dir = current;
+        self.crawl_ui = Default::default();
         let defaults = self.state.crawl_defaults();
         self.crawl_url_input
             .update(cx, |i, cx| i.set_text(defaults.urls, cx));
@@ -818,16 +835,19 @@ impl EventAutoPinApp {
 
     /// 現在の入力欄と収集オプションから、巡回・解析フォームを作る。
     pub fn crawl_form(&self, cx: &App) -> eap_pipeline::crawl::CrawlForm {
-        self.state.crawl_form(
+        let mut form = self.state.crawl_form(
             self.crawl_url_input.read(cx).text(),
             self.crawl_output_input.read(cx).text(),
             self.crawl_date_input.read(cx).text(),
             self.crawl_days_before_input.read(cx).text(),
             self.crawl_days_after_input.read(cx).text(),
-        )
+        );
+        self.crawl_ui.apply(&mut form, cx);
+        form
     }
 
     pub fn sync_circle_inputs(&mut self, cx: &mut Context<Self>) {
+        self.circle_extra.sync(&self.state, cx);
         self.syncing_inputs = true;
         if let Some(circle) = self.state.selected_circle() {
             let name = circle.name().to_string();
@@ -868,6 +888,7 @@ impl EventAutoPinApp {
     }
 
     pub fn sync_settings_inputs(&mut self, cx: &mut Context<Self>) {
+        self.settings_form = views::settings::SettingsForm::new(&self.state.desktop_config, cx);
         let py = self.state.desktop_config.python_exe.clone();
         let timeout = self.state.desktop_config.timeout_ms.to_string();
         let ocr_mode = self.state.desktop_config.unlimited_ocr_mode.clone();
@@ -1260,8 +1281,16 @@ impl EventAutoPinApp {
         let penname = self.circle_penname_input.read(cx).text().to_string();
         let space = self.circle_space_input.read(cx).text().to_string();
         let hall = self.circle_hall_input.read(cx).text().to_string();
-        let twitter = self.circle_twitter_input.read(cx).text().to_string();
-        let website = self.circle_website_input.read(cx).text().to_string();
+        let twitter = self
+            .state
+            .selected_circle()
+            .map(|c| c.text("twitter_url").to_owned())
+            .unwrap_or_default();
+        let website = self
+            .state
+            .selected_circle()
+            .map(|c| c.text("website_url").to_owned())
+            .unwrap_or_default();
         let memo = self.circle_memo_input.read(cx).text().to_string();
         if self
             .state
@@ -1330,9 +1359,14 @@ impl EventAutoPinApp {
     /// タブを切り替え、保留中の自動保存をフラッシュし、適切なフォーカス先へ移す。
     pub fn switch_tab(&mut self, tab: ActiveTab, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.flush_autosave(cx);
+        if self.state.active_tab == ActiveTab::CatalogNotices && tab != ActiveTab::CatalogNotices {
+            self.catalog_ui.menu = None;
+            self.catalog_ui.stop_session();
+        }
         self.state.open_help_popover = None;
         self.state.context_menu = None;
         self.state.priority_dropdown = None;
+        self.state.close_viewer();
         self.state.active_tab = tab;
         if tab == ActiveTab::Queue {
             self.state.refresh_queue();
@@ -1362,6 +1396,8 @@ impl EventAutoPinApp {
         self.state.priority_dropdown = None;
         match self.state.select_event(index) {
             Ok(()) => {
+                self.image_paste = Default::default();
+                self.catalog_ui.reset();
                 self.confirm_discard_reload = false;
                 self.sync_event_meta_inputs(cx);
                 self.sync_circle_inputs(cx);
@@ -1517,8 +1553,43 @@ impl EventAutoPinApp {
             ContextMenuAction::CircleToggleFavorite(idx) => {
                 self.toggle_favorite(idx, cx);
             }
+            ContextMenuAction::CircleImageOpen(idx, catalog) => {
+                views::circles::open_image(self, idx, catalog, window, cx);
+            }
+            ContextMenuAction::CircleImagePick(idx, catalog) => {
+                self.select_circle_index(idx, cx);
+                crate::image_paste::select(self, idx, catalog, window, cx);
+                crate::image_paste::pick(self, cx);
+            }
+            ContextMenuAction::CircleImageRemove(idx, catalog) => {
+                self.select_circle_index(idx, cx);
+                crate::image_paste::select(self, idx, catalog, window, cx);
+                crate::image_paste::remove(self, cx);
+            }
+            ContextMenuAction::CircleRegisterCut(idx) => {
+                self.select_circle_index(idx, cx);
+                match self.state.register_selected_default_cut() {
+                    Ok(true) => self.state.set_info("標準カットを登録しました"),
+                    Ok(false) => self.state.set_info("登録済みです"),
+                    Err(e) => self.state.set_error(e.to_string()),
+                }
+                cx.notify();
+            }
+            ContextMenuAction::CircleReprocess(idx) => {
+                self.select_circle_index(idx, cx);
+                let url = self.reprocess_url_input.read(cx).text().to_owned();
+                let job = self.state.enqueue_reprocess_x_url(&url);
+                self.after_enqueue("X URL 再処理", job, cx);
+            }
             ContextMenuAction::CircleOpenPriority(idx) => {
-                self.open_priority_dropdown(idx, (260.0, 140.0), cx);
+                self.open_priority_dropdown(
+                    idx,
+                    (
+                        window.mouse_position().x.into(),
+                        window.mouse_position().y.into(),
+                    ),
+                    cx,
+                );
             }
             ContextMenuAction::CircleExpandItems(idx) => {
                 self.select_circle_index(idx, cx);
@@ -1607,6 +1678,7 @@ impl EventAutoPinApp {
         cx: &mut Context<Self>,
     ) {
         if path.is_file() {
+            self.viewer_scroll.set_offset(point(px(0.), px(0.)));
             self.state
                 .open_viewer(title.clone(), vec![ViewerImage { label: title, path }], 0);
             cx.notify();
@@ -1683,8 +1755,35 @@ impl EventAutoPinApp {
         window.focus_prev(cx);
     }
 
+    pub(crate) fn save_models_for_run(&mut self, cx: &mut Context<Self>) -> bool {
+        for index in 0..self.role_model_inputs.len() {
+            let (primary, fallback) = &self.role_model_inputs[index];
+            if self.state.settings.role_dirty(
+                index,
+                primary.read(cx).text(),
+                fallback.read(cx).text(),
+            ) {
+                self.save_role_from_inputs(index, cx);
+                if self
+                    .state
+                    .banner
+                    .as_ref()
+                    .is_some_and(|banner| banner.is_error)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn on_run_pipeline(&mut self, _: &RunPipeline, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.active_tab != ActiveTab::Queue {
+            return;
+        }
+        if let Some(error) = self.crawl_ui.source_error(cx) {
+            self.state.set_error(error);
+            cx.notify();
             return;
         }
         let form = self.crawl_form(cx);
@@ -1695,6 +1794,9 @@ impl EventAutoPinApp {
                     .set_error(format!("巡回・解析を開始できません: {first_err}"));
             }
             cx.notify();
+            return;
+        }
+        if !self.save_models_for_run(cx) {
             return;
         }
         let job = self.state.enqueue_run_pipeline(&form);
@@ -1849,6 +1951,19 @@ impl EventAutoPinApp {
     /// ①ヘルプポップオーバー → ②コンテキストメニュー → ③優先度ドロップダウン
     /// → ④画像ビューア → ⑤マップ配置モード/ピン追加モーダル → ⑥展開中パネル・インライン編集・フォーム
     fn on_close_overlay(&mut self, _: &CloseOverlay, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.sort_open {
+            self.sort_open = false;
+            cx.notify();
+            return;
+        }
+        if self.settings_form.dismiss() {
+            cx.notify();
+            return;
+        }
+        if views::queue::dismiss(self, cx) || views::catalog_notices::dismiss(self, cx) {
+            return;
+        }
+
         if self.state.open_help_popover.take().is_some()
             || self.state.context_menu.take().is_some()
             || self.state.priority_dropdown.take().is_some()
@@ -1915,6 +2030,15 @@ impl EventAutoPinApp {
         cx.notify();
     }
 
+    fn light_theme(&self) -> bool {
+        self.state
+            .desktop_config
+            .extra
+            .get("theme")
+            .and_then(|v| v.as_str())
+            == Some("light")
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.sidebar_collapsed {
             return div()
@@ -1966,7 +2090,7 @@ impl EventAutoPinApp {
             .collect();
 
         div()
-            .w(px(224.0))
+            .w(gpui::rems(14.))
             .h_full()
             .flex_none()
             .flex()
@@ -1974,109 +2098,19 @@ impl EventAutoPinApp {
             .bg(rgb(BG_SURFACE))
             .border_r_1()
             .border_color(rgb(BORDER_SUBTLE))
-            .child(
-                div()
-                    .px_2()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .id("btn-sidebar-collapse")
-                                            .w(px(24.0))
-                                            .h(px(24.0))
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_sm()
-                                            .text_color(rgb(TEXT_SECONDARY))
-                                            .hover(|s| {
-                                                s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.sidebar_collapsed = true;
-                                                cx.notify();
-                                            }))
-                                            .child("☰"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child("イベント一覧"),
-                                    ),
-                            )
-                            .child(btn_primary("btn-new-event-toggle", "+ 新規").on_click(
+            .child(div().id("btn-sidebar-collapse").p_1().text_xs().text_color(rgb(TEXT_MUTED)).cursor_pointer().hover(|s|s.text_color(rgb(TEXT_PRIMARY))).on_click(cx.listener(|this,_,_,cx|{this.sidebar_collapsed=true;cx.notify();})).child("☰ イベント"))
+.child(div().px_2().py_1().border_b_1().border_color(rgb(BORDER_STRONG)).flex().flex_col().gap_2()
+.child(div().flex().items_center().justify_between().child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).child("イベント一覧"))
+.child(btn("btn-new-event-toggle", "+ 新規").px_2().py_1().text_xs().line_height(px(16.)).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.show_new_event_form = !this.show_new_event_form;
                                     cx.notify();
                                 }),
                             )),
                     )
-                    .child(self.event_search_input.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(3.0))
-                            .children(EventSortOrder::ALL.into_iter().map(|order| {
-                                let active = self.state.event_sort == order;
-                                div()
-                                    .id(("ev-sort", order as usize))
-                                    .px(px(5.0))
-                                    .py(px(2.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .bg(if active {
-                                        rgb(ACCENT)
-                                    } else {
-                                        rgb(BG_ELEVATED)
-                                    })
-                                    .text_color(if active {
-                                        rgb(0xffffff)
-                                    } else {
-                                        rgb(TEXT_MUTED)
-                                    })
-                                    .hover(|s| {
-                                        if active {
-                                            s
-                                        } else {
-                                            s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
-                                        }
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.state.set_event_sort(order);
-                                        cx.notify();
-                                    }))
-                                    .child(order.label())
-                            })),
-                    )
-                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(format!(
-                        "{} / {} 件",
-                        filtered.len(),
-                        self.state.events.len()
-                    ))),
-            )
-            .when(self.show_new_event_form, |el| {
+                    .child(div().id("event-sort").relative().child({let rect=self.sort_bounds.clone();gpui::canvas(move|b,_,_|rect.set(b),|_,_,_,_|{}).absolute().inset_0()}).w_full().px_2().py_1().text_xs().bg(rgb(BG_ELEVATED)).rounded(px(4.)).border_1().border_color(rgb(BORDER_STRONG)).flex().justify_between().child(self.state.event_sort.label()).child("⌄").cursor_pointer().on_click(cx.listener(|this,_,_,cx|{this.sort_open = !this.sort_open;cx.notify();})))
+)
+.when(self.show_new_event_form, |el| {
                 el.child(
                     div()
                         .p_2()
@@ -2143,14 +2177,11 @@ impl EventAutoPinApp {
             })
             .child(
                 div()
-                    .id("event-list-scroll")
+                    .id("event-list-scroll").track_scroll(&self.sidebar_scroll)
                     .flex_1()
                     .overflow_y_scroll()
-                    .p_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(filtered.into_iter().map(|(orig_idx, ev)| {
+                    .flex().flex_col()
+.children(filtered.into_iter().map(|(orig_idx, ev)| {
                         let selected = self.state.selected_event_index == Some(orig_idx);
                         let is_editing = self.editing_sidebar_event == Some(orig_idx);
 
@@ -2201,18 +2232,10 @@ impl EventAutoPinApp {
                         } else {
                             0.0
                         };
-                        let meta_line = match (ev.date.is_empty(), ev.venue.is_empty()) {
-                            (false, false) => format!("{} ・ {}", ev.date, ev.venue),
-                            (false, true) => ev.date.clone(),
-                            (true, false) => ev.venue.clone(),
-                            (true, true) => "日付未設定".to_string(),
-                        };
-
                         div()
                             .id(("ev-row", orig_idx))
-                            .p_2()
-                            .rounded_md()
-                            .cursor_pointer()
+                            .flex_none().px(px(10.)).py_2()
+.cursor_pointer()
                             .bg(if selected {
                                 rgb(BG_SELECTED)
                             } else if completed {
@@ -2278,11 +2301,13 @@ impl EventAutoPinApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(
+                                     .child(div().id(("event-thumbnail",orig_idx)).when_some(ev.thumbnail.clone(),|d,path|d.on_click(cx.listener(move |this,_,_,cx|{cx.stop_propagation();this.open_single_image_viewer("イベント画像".into(),path.clone(),cx);}))).size(gpui::rems(2.25)).flex_none().mr_2().rounded(px(4.)).overflow_hidden().bg(rgb(BG_HOVER)).flex().items_center().justify_center().text_xs().child(if let Some(path)=&ev.thumbnail{gpui::img(path.clone()).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element()}else{div().child(ev.name.chars().take(1).collect::<String>()).into_any_element()}))
+.child(div().flex_1().min_w_0().overflow_hidden().when(completed,|s|s.opacity(0.4)).child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(ev.name.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(ev.date.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).truncate().child(ev.venue.clone())))
+.child(
                                         div()
                                             .id(("ev-done-toggle", orig_idx))
-                                            .w(px(18.0))
-                                            .h(px(18.0))
+                                            .w(px(20.0))
+                                            .h(px(20.0))
                                             .flex_none()
                                             .rounded_sm()
                                             .border_1()
@@ -2292,7 +2317,7 @@ impl EventAutoPinApp {
                                                 rgb(BORDER_STRONG)
                                             })
                                             .bg(if completed {
-                                                rgb(SUCCESS).opacity(0.2)
+                                                rgb(0x2e7d32)
                                             } else {
                                                 rgb(BG_ELEVATED)
                                             })
@@ -2301,7 +2326,7 @@ impl EventAutoPinApp {
                                             .justify_center()
                                             .text_xs()
                                             .text_color(if completed {
-                                                rgb(SUCCESS)
+                                                rgb(0xffffff)
                                             } else {
                                                 rgb(TEXT_MUTED)
                                             })
@@ -2315,48 +2340,7 @@ impl EventAutoPinApp {
                                                 }
                                                 cx.notify();
                                             }))
-                                            .child(if completed { "✓" } else { "" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(if completed {
-                                                rgb(TEXT_MUTED)
-                                            } else {
-                                                rgb(TEXT_PRIMARY)
-                                            })
-                                            .overflow_hidden()
-                                            .child(ev.name.clone()),
-                                    )
-                                    .when(ev.from_mobile, |d| {
-                                        d.child(badge("モバイルから", rgb(ACCENT)))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_1()
-                                    .text_xs()
-                                    .text_color(if completed {
-                                        rgb(TEXT_MUTED)
-                                    } else {
-                                        rgb(TEXT_SECONDARY)
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .child(meta_line),
-                                    )
-                                    .child(format!("{total}件")),
-                            )
-                            .when(total > 0, |d| {
+ .child(if completed { "✓" } else { "" }))) .when(total > 0, |d| {
                                 d.child(
                                     div()
                                         .w_full()
@@ -2439,19 +2423,6 @@ impl EventAutoPinApp {
     }
 
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current_title = self
-            .state
-            .current_event
-            .as_ref()
-            .map(|ev| {
-                let n = ev.document.event_name();
-                if n.is_empty() {
-                    ev.entry.dir_name.clone()
-                } else {
-                    n.to_string()
-                }
-            })
-            .unwrap_or_else(|| "イベント未選択".into());
         let circle_count = self
             .state
             .current_event
@@ -2462,8 +2433,6 @@ impl EventAutoPinApp {
             ("保存中...", WARNING)
         } else if self.state.dirty {
             ("未保存", WARNING)
-        } else if self.state.current_event.is_some() {
-            ("保存済", TEXT_MUTED)
         } else {
             ("", TEXT_MUTED)
         };
@@ -2479,7 +2448,7 @@ impl EventAutoPinApp {
                 // 1段のフラットなタブバー + 右側のコンパクトなイベント名・保存状態・再読込
                 div()
                     .w_full()
-                    .px_3()
+
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2488,7 +2457,7 @@ impl EventAutoPinApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+
                             .children(ActiveTab::ALL.into_iter().map(|tab| {
                                 let active = self.state.active_tab == tab;
                                 let label = if tab == ActiveTab::Circles {
@@ -2501,7 +2470,7 @@ impl EventAutoPinApp {
                                 };
                                 div()
                                     .id(("tab", tab as usize))
-                                    .px_3()
+                                    .px_4()
                                     .py_2()
                                     .cursor_pointer()
                                     .text_sm()
@@ -2517,9 +2486,9 @@ impl EventAutoPinApp {
                                         rgb(BG_SURFACE)
                                     })
                                     .text_color(if active {
-                                        rgb(TEXT_PRIMARY)
+                                        rgb(ACCENT)
                                     } else {
-                                        rgb(TEXT_SECONDARY)
+                                        rgb(TEXT_MUTED)
                                     })
                                     .hover(|s| {
                                         if active {
@@ -2539,31 +2508,20 @@ impl EventAutoPinApp {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(div().id("theme-toggle").cursor_pointer().p_1().text_base()
+                                .text_color(rgb(TEXT_MUTED)).hover(|s|s.text_color(rgb(TEXT_PRIMARY)))
+                                .child(if self.light_theme() {"☾"} else {"☼"})
+                                .on_click(cx.listener(|this,_,_,cx|{
+                                    let mut config = this.state.desktop_config.clone();
+                                    config.extra.insert("theme".into(), serde_json::json!(if this.light_theme() {"dark"} else {"light"}));
+                                    match eap_store::config_store::save_desktop_config(&this.state.desktop_config_path, &config) {
+                                        Ok(()) => this.state.desktop_config = config,
+                                        Err(e) => this.state.set_error(format!("配色を保存できませんでした {e}")),
+                                    }
+                                    cx.notify();
+                                })))
                             .when(!self.state.extras.foreign_instances.is_empty(), |d| {
                                 d.child(badge("別インスタンス起動中", rgb(DANGER)))
-                            })
-                            .when(self.state.current_event.is_some(), |d| {
-                                d.child(
-                                    div()
-                                        .id("btn-event-meta")
-                                        .px_2()
-                                        .py(px(3.0))
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .hover(|s| {
-                                            s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.show_event_meta_form = !this.show_event_meta_form;
-                                            if this.show_event_meta_form {
-                                                this.sync_event_meta_inputs(cx);
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(current_title.clone()),
-                                )
                             })
                             .when(!save_label.is_empty(), |d| {
                                 d.child(
@@ -2596,25 +2554,7 @@ impl EventAutoPinApp {
                                             cx.notify();
                                         }),
                                     ))
-                            } else {
-                                div().child(
-                                    div()
-                                        .id("btn-reload")
-                                        .px_2()
-                                        .py(px(3.0))
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .hover(|s| {
-                                            s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY))
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.request_reload(cx);
-                                        }))
-                                        .child("↻ 再読込"),
-                                )
-                            }),
+                            } else { div() }),
                     ),
             )
             .when(self.show_event_meta_form && self.state.current_event.is_some(), |el| {
@@ -2783,27 +2723,13 @@ impl EventAutoPinApp {
 
     /// 全タブ共通の折りたたみ式・色分けログドロワー。
     fn render_log_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let log_count = self.state.queue_logs.len();
         let history_lines = if self.log_drawer_expanded {
             self.state.reprocess_history_lines(40)
         } else {
             Vec::new()
         };
-        let latest_preview = self
-            .state
-            .queue_logs
-            .last()
-            .map(|(jid, _, level, msg)| {
-                let color = match level.as_str() {
-                    "error" => DANGER,
-                    "warn" => WARNING,
-                    _ => SUCCESS,
-                };
-                (color, format!("[#{jid} {level}] {msg}"))
-            })
-            .unwrap_or((TEXT_MUTED, "ログはありません".to_string()));
-
         div()
+            .min_h(gpui::rems(4.5))
             .w_full()
             .flex_none()
             .bg(rgb(BG_SURFACE))
@@ -2843,44 +2769,12 @@ impl EventAutoPinApp {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(TEXT_SECONDARY))
                                     .child(if self.log_drawer_expanded {
-                                        format!("▼ ログ ({log_count})")
+                                        "▼ 結果ログ"
                                     } else {
-                                        format!("▲ ログ ({log_count})")
+                                        "▶ 結果ログ"
                                     }),
                             )
-                            .child(
-                                div()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(rgb(latest_preview.0)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_xs()
-                                    .text_color(rgb(latest_preview.0))
-                                    .child(latest_preview.1),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("btn-refresh-log-drawer")
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.refresh_queue();
-                                cx.notify();
-                            }))
-                            .child("更新"),
+                            .child(div().text_sm().underline().child("再処理履歴を表示")),
                     ),
             )
             .when(self.log_drawer_expanded, |el| {
@@ -3046,56 +2940,63 @@ impl EventAutoPinApp {
                 }),
             )
             .child(
-                div()
-                    .id("context-menu-popup")
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .min_w(px(180.0))
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(BG_ELEVATED))
-                    .border_1()
-                    .border_color(rgb(BORDER_STRONG))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .flex()
-                    .flex_col()
-                    .when_some(menu.title, |d, title| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .py(px(4.0))
-                                .border_b_1()
-                                .border_color(rgb(BORDER_SUBTLE))
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(title),
-                        )
-                    })
-                    .children(menu.items.into_iter().enumerate().map(|(i, item)| {
-                        let action = item.action;
-                        let danger = item.danger;
+                gpui::anchored()
+                    .position(point(px(x), px(y)))
+                    .snap_to_window()
+                    .child(
                         div()
-                            .id(("ctx-menu-item", i))
-                            .px_3()
-                            .py(px(6.0))
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(if danger {
-                                rgb(DANGER)
-                            } else {
-                                rgb(TEXT_PRIMARY)
+                            .id("context-menu-popup")
+                            .min_w(gpui::rems(9.))
+                            .shadow_xl()
+                            .py_1()
+                            .rounded_lg()
+                            .bg(rgb(BG_ELEVATED))
+                            .border_1()
+                            .border_color(rgb(BORDER_STRONG))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                            )
+                            .flex()
+                            .flex_col()
+                            .when_some(menu.title, |d, title| {
+                                d.child(
+                                    div()
+                                        .px_3()
+                                        .py(px(4.0))
+                                        .border_b_1()
+                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .child(title),
+                                )
                             })
-                            .hover(|s| s.bg(rgb(BG_HOVER)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.execute_context_menu_action(action.clone(), window, cx);
-                            }))
-                            .child(item.label)
-                    })),
+                            .children(menu.items.into_iter().enumerate().map(|(i, item)| {
+                                let action = item.action;
+                                let danger = item.danger;
+                                div()
+                                    .id(("ctx-menu-item", i))
+                                    .px_3()
+                                    .py_1p5()
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(if danger {
+                                        rgb(0xef4444)
+                                    } else {
+                                        rgb(TEXT_PRIMARY)
+                                    })
+                                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.execute_context_menu_action(
+                                            action.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(item.label)
+                            })),
+                    ),
             )
     }
 
@@ -3118,71 +3019,72 @@ impl EventAutoPinApp {
                 }),
             )
             .child(
-                div()
-                    .id("priority-dropdown-popup")
-                    .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(150.0))
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(BG_ELEVATED))
-                    .border_1()
-                    .border_color(rgb(BORDER_STRONG))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .flex()
-                    .flex_col()
-                    .children(PRIORITY_OPTIONS.iter().enumerate().map(|(i, opt)| {
-                        let val = opt.value;
+                gpui::anchored()
+                    .position(point(px(x), px(y)))
+                    .snap_to_window()
+                    .child(
                         div()
-                            .id(("prio-dd-opt", i))
-                            .px_2()
-                            .py(px(5.0))
-                            .cursor_pointer()
+                            .id("priority-dropdown-popup")
+                            .w(px(150.0))
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(BG_ELEVATED))
+                            .border_1()
+                            .border_color(rgb(BORDER_STRONG))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                            )
                             .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .hover(|s| s.bg(rgb(BG_HOVER)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.priority_dropdown = None;
-                                if this.state.set_circle_priority(circle_index, val) {
-                                    this.schedule_autosave(cx);
-                                }
-                                cx.notify();
+                            .flex_col()
+                            .children(PRIORITY_OPTIONS.iter().enumerate().map(|(i, opt)| {
+                                let val = opt.value;
+                                div()
+                                    .id(("prio-dd-opt", i))
+                                    .px_2()
+                                    .py(px(5.0))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state.priority_dropdown = None;
+                                        if this.state.set_circle_priority(circle_index, val) {
+                                            this.schedule_autosave(cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(div().w(px(10.0)).h(px(10.0)).rounded_full().bg(
+                                        crate::theme::priority_color_rgb(
+                                            &self.state.desktop_config,
+                                            opt.value,
+                                        ),
+                                    ))
+                                    .child(format!("{}: {}", i + 1, opt.label))
                             }))
                             .child(
                                 div()
-                                    .w(px(10.0))
-                                    .h(px(10.0))
-                                    .rounded_full()
-                                    .bg(rgb(opt.color)),
-                            )
-                            .child(format!("{}: {}", i + 1, opt.label))
-                    }))
-                    .child(
-                        div()
-                            .id("prio-dd-clear")
-                            .px_2()
-                            .py(px(5.0))
-                            .cursor_pointer()
-                            .border_t_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.state.priority_dropdown = None;
-                                if this.state.clear_circle_priority(circle_index) {
-                                    this.schedule_autosave(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .child("未設定に戻す"),
+                                    .id("prio-dd-clear")
+                                    .px_2()
+                                    .py(px(5.0))
+                                    .cursor_pointer()
+                                    .border_t_1()
+                                    .border_color(rgb(BORDER_SUBTLE))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state.priority_dropdown = None;
+                                        if this.state.clear_circle_priority(circle_index) {
+                                            this.schedule_autosave(cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("未設定に戻す"),
+                            ),
                     ),
             )
     }
@@ -3190,6 +3092,9 @@ impl EventAutoPinApp {
 
 impl Render for EventAutoPinApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const ZOOM: [f32; 12] = [0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.2, 1.33, 1.5, 1.75, 2.];
+        crate::theme::set_light(self.light_theme());
+        window.set_rem_size(px(16. * ZOOM[self.zoom_index]));
         let content: gpui::AnyElement = match self.state.active_tab {
             ActiveTab::Queue => views::queue::render(self, window, cx).into_any_element(),
             ActiveTab::Circles => views::circles::render(self, window, cx).into_any_element(),
@@ -3197,6 +3102,9 @@ impl Render for EventAutoPinApp {
             ActiveTab::History => views::history::render(self, window, cx).into_any_element(),
             ActiveTab::Mobile => views::mobile::render(self, window, cx).into_any_element(),
             ActiveTab::Settings => views::settings::render(self, window, cx).into_any_element(),
+            ActiveTab::CatalogNotices => {
+                views::catalog_notices::render(self, window, cx).into_any_element()
+            }
         };
 
         let _ = CircleFilter::ALL; // keep import active for subviews
@@ -3204,13 +3112,66 @@ impl Render for EventAutoPinApp {
         div()
             .relative()
             .size_full()
-            .font_family(FONT_UI)
+            .font(gpui::Font {
+                fallbacks: Some(gpui::FontFallbacks(std::sync::Arc::new(vec![
+                    "Meiryo".into(),
+                ]))),
+                ..gpui::font(FONT_UI)
+            })
+            .text_sm()
+            .line_height(gpui::rems(1.25))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if !ev.keystroke.modifiers.control || this.state.viewer.is_some() {
+                    return;
+                }
+                this.zoom_index = match ev.keystroke.key.as_str() {
+                    "=" | "+" => (this.zoom_index + 1).min(ZOOM.len() - 1),
+                    "-" => this.zoom_index.saturating_sub(1),
+                    "0" => 7,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child({
+                let app = cx.weak_entity();
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |ev: &gpui::ScrollEvent, phase, _, cx| {
+                            if phase.capture() && ev.modifiers.control {
+                                let _ = app.update(cx, |this, cx| {
+                                    if this.state.viewer.is_some()
+                                        || this.state.active_tab == ActiveTab::Map
+                                    {
+                                        return;
+                                    }
+                                    let dy = ev.delta.pixel_delta(px(20.)).y;
+                                    if dy == px(0.) {
+                                        return;
+                                    }
+                                    this.zoom_index = if dy > px(0.) {
+                                        (this.zoom_index + 1).min(ZOOM.len() - 1)
+                                    } else {
+                                        this.zoom_index.saturating_sub(1)
+                                    };
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0()
+            })
             .bg(rgb(BG_BASE))
             .text_color(rgb(TEXT_PRIMARY))
             .track_focus(&self.focus_handle)
             .when(self.state.priority_dropdown.is_some(), |d| {
                 d.key_context("PriorityDropdown")
             })
+            .on_key_down(cx.listener(crate::image_paste::handle_key))
             .on_action(cx.listener(Self::on_save_action))
             .on_action(cx.listener(Self::on_close_overlay))
             .on_action(cx.listener(Self::on_reload_action))
@@ -3239,6 +3200,9 @@ impl Render for EventAutoPinApp {
             .flex()
             .flex_row()
             .child(self.render_sidebar(cx))
+            .when(!self.sidebar_collapsed, |el| {
+                el.child(crate::scrollbar::render(self.sidebar_scroll.clone(), cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -3250,8 +3214,57 @@ impl Render for EventAutoPinApp {
                     .child(div().flex_1().min_h_0().overflow_hidden().child(content))
                     .child(self.render_log_drawer(cx)),
             )
+            .when(self.state.active_tab == ActiveTab::Circles, |el| {
+                el.child(crate::scrollbar::render(
+                    self.circle_scroll.0.borrow().base_handle.clone(),
+                    cx,
+                ))
+            })
+            .when(self.state.active_tab == ActiveTab::Settings, |el| {
+                el.child(crate::scrollbar::render(self.settings_scroll.clone(), cx))
+            })
+            .when(self.sort_open, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .id("sort-dismiss")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.sort_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(self.sort_bounds.get().bottom())
+                                .left(self.sort_bounds.get().left())
+                                .w(self.sort_bounds.get().size.width)
+                                .bg(rgb(BG_ELEVATED))
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .children(EventSortOrder::ALL.into_iter().map(|order| {
+                                    div()
+                                        .id(("ev-sort", order as usize))
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                                        .child(order.label())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.state.set_event_sort(order);
+                                            this.sort_open = false;
+                                            cx.notify();
+                                        }))
+                                })),
+                        ),
+                )
+            })
             .when(self.state.viewer.is_some(), |el| {
-                el.child(views::image_viewer::render(self, cx))
+                el.child(views::image_viewer::render(self, window, cx))
             })
             .when_some(self.state.priority_dropdown, |el, dd| {
                 el.child(self.render_priority_dropdown(dd, cx))

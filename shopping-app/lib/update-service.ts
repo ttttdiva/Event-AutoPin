@@ -1,23 +1,24 @@
 /**
- * 自動更新サービス（41_AoiTalk方式・標準方式）。
+ * アプリ内アップデートサービス（通知非依存）。
  *
  * Android ではネイティブ（MobileUpdater.kt）が公開リポジトリの
- * latest.json を読み、DownloadManager でダウンロードし、アプリ自身の
- * 完了通知タップで検証済みインストーラーを開く。JS側は結果を
- * update-core の基準で再検証してから Alert を出す。
+ * latest.json を読み、DownloadManager で通知なしにダウンロードし、
+ * アプリ内モーダル（AppUpdateModal）が進捗・完了・失敗を表示して
+ * 検証済みインストーラーを直接起動する。通知権限は要求しない。
  * ネイティブが無い環境（Web等）では latest.json を直接読んで
  * ブラウザで開くフォールバックになる。
- * Releases API へのフォールバックは標準方式では使わない。
  */
 import Constants from "expo-constants";
-import { Alert, Linking, PermissionsAndroid, Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 import ApkInstaller, {
   type UpdateDownloadState,
 } from "../modules/apk-installer";
 import {
+  formatProgressLabel,
   isCanonicalUpdateUrl,
   isValidSemver,
   mobileUpdateFromLatest,
+  normalizeInstallResult,
   UPDATE_CHECK_URL,
   updateDescription,
   validateNativeUpdate,
@@ -25,11 +26,14 @@ import {
 } from "./update-core";
 
 export {
+  formatProgressLabel,
   isNewerVersion,
   isTrustedMobileDownloadUrl,
   parseLatestJson,
+  statusDetailLabel,
 } from "./update-core";
 
+export type UpdateUiKind = "idle" | "available" | "running" | "ready" | "failed";
 export type UpdateCheckState = "update" | "ready" | "running" | "failed";
 
 type UpdateFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -51,9 +55,32 @@ export interface UpdateCheckResult {
   bytes?: number | null;
   description?: string;
   state?: UpdateCheckState;
-  /** 手動チェックで取得に失敗した場合だけ true。自動チェックは無言。 */
   error?: boolean;
 }
+
+export interface UpdateUiState {
+  kind: UpdateUiKind;
+  update: MobileUpdateInfo | null;
+  download: UpdateDownloadState | null;
+  failureReason: string | null;
+  canRequestInstalls: boolean | null;
+  visible: boolean;
+  checking: boolean;
+  error: boolean;
+  errorMessage: string | null;
+}
+
+const idleState = (): UpdateUiState => ({
+  kind: "idle",
+  update: null,
+  download: null,
+  failureReason: null,
+  canRequestInstalls: null,
+  visible: false,
+  checking: false,
+  error: false,
+  errorMessage: null,
+});
 
 const nativeAvailable =
   Platform.OS === "android" && typeof ApkInstaller?.checkUpdate === "function";
@@ -62,111 +89,63 @@ export function getCurrentVersion(): string {
   return Constants.expoConfig?.version ?? "0.0.0";
 }
 
-let busy = false;
-let watching: string | null = null;
+let snapshot: UpdateUiState = idleState();
+let hiddenKey: string | null = null;
+let starting = false;
+let refreshInFlight: Promise<UpdateUiState> | null = null;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+const listeners = new Set<() => void>();
 
-function failedDialog(update: { version: string; url: string }, retry?: () => void) {
-  const buttons: { text: string; style?: "cancel"; onPress?: () => void }[] = [
-    { text: "閉じる", style: "cancel" },
-  ];
-  if (retry) buttons.push({ text: "再試行", onPress: retry });
-  buttons.push({
-    text: "ブラウザで開く",
-    onPress: () => void Linking.openURL(update.url).catch(() => {}),
-  });
-  Alert.alert(
-    "ダウンロードに失敗",
-    "バージョン " + update.version + " を取得できませんでした。",
-    buttons,
-  );
+function stateKey(kind: UpdateUiKind, version: string | null): string {
+  return `${kind}:${version ?? ""}`;
 }
 
-function readyDialog(version: string) {
-  Alert.alert(
-    "更新のダウンロードが完了しました",
-    "バージョン " + version + " をインストールできます。",
-    [
-      {
-        text: "後で",
-        style: "cancel",
-        onPress: () => void ApkInstaller.dismissUpdate(version).catch(() => {}),
-      },
-      {
-        text: "インストール",
-        onPress: () =>
-          void ApkInstaller.installDownloadedUpdate()
-            .then((opened) => {
-              if (!opened) {
-                Alert.alert(
-                  "更新APKを確認できません",
-                  "設定からもう一度更新を確認してください。",
-                );
-              }
-            })
-            .catch(() =>
-              Alert.alert(
-                "インストーラを開けませんでした",
-                "設定からもう一度お試しください。",
-              ),
-            ),
-      },
-    ],
-  );
+function emit(next: UpdateUiState) {
+  snapshot = next;
+  for (const listener of listeners) listener();
 }
 
-// アプリを開いたままダウンロードが終わった場合も、完了通知が出せない
-// 環境ではアプリ内ダイアログでインストールを案内する。
-function watchDownload(version: string, url: string) {
-  if (watching === version) return;
-  watching = version;
-  let attempts = 0;
-  const timer = setInterval(() => {
-    attempts++;
-    void ApkInstaller.updateDownloadState()
-      .then((state: UpdateDownloadState) => {
-        if (state.version !== version || attempts >= 900) {
-          clearInterval(timer);
-          if (watching === version) watching = null;
-          return;
-        }
-        if (state.state === "ready") {
-          clearInterval(timer);
-          watching = null;
-          if (!state.dismissed) readyDialog(version);
-        } else if (state.state === "failed" || state.state === "none") {
-          clearInterval(timer);
-          watching = null;
-          if (state.state === "failed") failedDialog({ version, url });
-        }
-      })
-      .catch(() => {});
-  }, 2000);
+function isVisible(kind: UpdateUiKind, version: string | null, dismissed: boolean): boolean {
+  if (kind === "idle") return false;
+  if (hiddenKey !== null && hiddenKey === stateKey(kind, version)) return false;
+  if ((kind === "available" || kind === "ready") && dismissed) return false;
+  return true;
 }
 
-async function beginDownload(update: MobileUpdateInfo) {
-  // 完了通知はアプリ自身が出すため、Android 13+ では通知権限が要る。
-  // 許可されなくてもダウンロードは進み、アプリ内ダイアログが案内する。
-  if (
-    Number(Platform.Version) >= 33 &&
-    !(await PermissionsAndroid.check(
-      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-    ))
-  ) {
-    try {
-      await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-      );
-    } catch {
-      // 設定画面から確認できるので、そのまま進める。
-    }
+export function subscribeUpdateUi(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getUpdateUiState(): UpdateUiState {
+  return snapshot;
+}
+
+function stopWatching() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
   }
-  try {
-    await ApkInstaller.startUpdateDownload(update);
-  } catch {
-    failedDialog(update, () => void beginDownload(update));
-    return;
-  }
-  watchDownload(update.version, update.url);
+}
+
+function startWatching() {
+  if (pollTimer !== null || !nativeAvailable) return;
+  pollTimer = setInterval(() => {
+    void refreshUpdateState(false).catch(() => {});
+  }, 1500);
+}
+
+function toUpdateInfo(download: UpdateDownloadState): MobileUpdateInfo | null {
+  if (!download.version) return null;
+  return {
+    version: download.version,
+    url: download.url ?? "",
+    notes: "",
+    bytes: download.bytes ?? null,
+    description: updateDescription(download.version, download.bytes ?? null, ""),
+  };
 }
 
 function toResult(
@@ -189,14 +168,10 @@ function toResult(
   };
 }
 
-async function fetchWithTimeout(
-  fetchImpl: UpdateFetch,
-): Promise<Response> {
+async function fetchWithTimeout(fetchImpl: UpdateFetch): Promise<Response> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
   try {
-    // React Native 0.81 uses whatwg-fetch, which supports cache: "no-store"
-    // for GET by adding a cache-busting query parameter before native dispatch.
     return await fetchImpl(UPDATE_CHECK_URL, {
       cache: "no-store",
       headers: {
@@ -236,144 +211,244 @@ export async function checkForUpdateWithDependencies(
   }
 }
 
-/**
- * 更新チェック。manual=true は設定画面からの手動確認で、
- * 「後で」した版やダウンロード済み・失敗状態も提示対象になる。
- * 自動チェック（起動時）の失敗は無言で available:false。
- */
-export async function checkForUpdate(
-  manual = false,
-): Promise<UpdateCheckResult> {
-  const current = getCurrentVersion();
-  if (busy) return { available: false, currentVersion: current };
-  busy = true;
-  try {
-    if (nativeAvailable) {
-      const state = await ApkInstaller.updateDownloadState();
-      if (!state.enabled) return { available: false, currentVersion: current };
-      if (state.state === "ready" && state.version && (manual || !state.dismissed)) {
-        return toResult(
-          current,
-          {
-            version: state.version,
-            url: state.url ?? "",
-            notes: "",
-            bytes: state.bytes,
-            description: updateDescription(state.version, state.bytes, ""),
-          },
-          "ready",
-        );
-      }
-      if (state.state === "running" && state.version) {
-        if (manual) {
-          return toResult(
-            current,
-            {
-              version: state.version,
-              url: state.url ?? "",
-              notes: "",
-              bytes: state.bytes,
-              description: updateDescription(state.version, state.bytes, ""),
-            },
-            "running",
-          );
-        }
-        watchDownload(state.version, state.url ?? "");
-        return { available: false, currentVersion: current };
-      }
-      if (state.state === "failed" && state.version && state.url && manual) {
-        return toResult(
-          current,
-          {
-            version: state.version,
-            url: state.url,
-            notes: "",
-            bytes: state.bytes,
-            description: updateDescription(state.version, state.bytes, ""),
-          },
-          "failed",
-        );
-      }
-      const update = validateNativeUpdate(
-        await ApkInstaller.checkUpdate(manual),
-        current,
-      );
-      if (!update) return { available: false, currentVersion: current };
-      return toResult(current, update, "update");
-    }
-
-    const result = await checkForUpdateWithDependencies(current);
-    if (result.errorMessage && !manual) {
-      return { available: false, currentVersion: current };
-    }
-    return { ...result, error: manual && !!result.errorMessage };
-  } catch (e) {
-    const errorMessage = e instanceof Error ? e.message : String(e);
+async function refreshNative(manual: boolean): Promise<UpdateUiState> {
+  const download = await ApkInstaller.updateDownloadState();
+  if (!download.enabled) {
+    stopWatching();
+    return { ...idleState(), download };
+  }
+  if (download.state === "running") {
+    const update = toUpdateInfo(download);
+    startWatching();
     return {
-      available: false,
-      currentVersion: current,
-      error: manual,
-      errorMessage: manual ? errorMessage : undefined,
+      kind: "running",
+      update,
+      download,
+      failureReason: null,
+      canRequestInstalls: download.canRequestPackageInstalls ?? null,
+      visible: update !== null && isVisible("running", update.version, false),
+      checking: false,
+      error: false,
+      errorMessage: null,
     };
+  }
+  if (download.state === "ready") {
+    stopWatching();
+    const update = toUpdateInfo(download);
+    return {
+      kind: "ready",
+      update,
+      download,
+      failureReason: null,
+      canRequestInstalls: download.canRequestPackageInstalls ?? null,
+      visible: update !== null && isVisible("ready", update.version, download.dismissed),
+      checking: false,
+      error: false,
+      errorMessage: null,
+    };
+  }
+  if (download.state === "failed") {
+    stopWatching();
+    const update = toUpdateInfo(download);
+    return {
+      kind: "failed",
+      update,
+      download,
+      failureReason: download.failureReason ?? "ダウンロードに失敗しました。もう一度お試しください。",
+      canRequestInstalls: download.canRequestPackageInstalls ?? null,
+      visible: update !== null && isVisible("failed", update.version, false),
+      checking: false,
+      error: false,
+      errorMessage: null,
+    };
+  }
+  stopWatching();
+  const current = getCurrentVersion();
+  const update = validateNativeUpdate(await ApkInstaller.checkUpdate(manual), current);
+  if (!update) return { ...idleState(), download };
+  return {
+    kind: "available",
+    update,
+    download,
+    failureReason: null,
+    canRequestInstalls: download.canRequestPackageInstalls ?? null,
+    visible: isVisible("available", update.version, false),
+    checking: false,
+    error: false,
+    errorMessage: null,
+  };
+}
+
+async function refreshWeb(manual: boolean): Promise<UpdateUiState> {
+  const result = await checkForUpdateWithDependencies(getCurrentVersion());
+  if (result.errorMessage) {
+    throw new Error(result.errorMessage);
+  }
+  if (!result.available || !result.version || !result.url) {
+    return idleState();
+  }
+  const update: MobileUpdateInfo = {
+    version: result.version,
+    url: result.url,
+    notes: result.notes ?? "",
+    bytes: result.bytes ?? null,
+    description: result.description ?? updateDescription(result.version, result.bytes ?? null, ""),
+  };
+  void manual;
+  return {
+    kind: "available",
+    update,
+    download: null,
+    failureReason: null,
+    canRequestInstalls: null,
+    visible: isVisible("available", update.version, false),
+    checking: false,
+    error: false,
+    errorMessage: null,
+  };
+}
+
+export function refreshUpdateState(manual = false): Promise<UpdateUiState> {
+  if (refreshInFlight) return refreshInFlight;
+  if (manual) hiddenKey = null;
+  emit({ ...snapshot, checking: true, error: false, errorMessage: null });
+  refreshInFlight = (async () => {
+    try {
+      const next = nativeAvailable
+        ? await refreshNative(manual)
+        : await refreshWeb(manual);
+      if (manual && (next.kind === "ready" || next.kind === "available") && next.update) {
+        next.visible = isVisible(next.kind, next.update.version, false);
+      }
+      emit(next);
+      return next;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const next: UpdateUiState = {
+        ...snapshot,
+        checking: false,
+        error: manual,
+        errorMessage: manual ? msg : null,
+      };
+      emit(next);
+      return next;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+export async function startUpdateDownload(update: MobileUpdateInfo): Promise<void> {
+  if (starting) return;
+  if (!isCanonicalUpdateUrl(update.url, update.version)) return;
+  const verified: MobileUpdateInfo = {
+    version: update.version,
+    url: update.url,
+    notes: update.notes,
+    bytes: update.bytes,
+    description: update.description,
+  };
+  if (!nativeAvailable) {
+    await Linking.openURL(verified.url).catch(() => {});
+    return;
+  }
+  starting = true;
+  hiddenKey = null;
+  try {
+    await ApkInstaller.startUpdateDownload(verified);
+  } catch {
+    stopWatching();
+    emit({
+      kind: "failed",
+      update: verified,
+      download: snapshot.download,
+      failureReason: "ダウンロードを開始できませんでした。もう一度お試しください。",
+      canRequestInstalls: snapshot.canRequestInstalls,
+      visible: true,
+      checking: false,
+      error: false,
+      errorMessage: null,
+    });
+    return;
   } finally {
-    busy = false;
+    starting = false;
+  }
+  await refreshUpdateState(false);
+}
+
+export async function cancelCurrentUpdate(): Promise<void> {
+  stopWatching();
+  const version = snapshot.update?.version ?? null;
+  if (version) hiddenKey = stateKey("available", version);
+  if (nativeAvailable) {
+    await ApkInstaller.cancelUpdateDownload().catch(() => {});
+  }
+  emit({ ...idleState(), download: snapshot.download });
+}
+
+export async function installCurrentUpdate(): Promise<
+  "started" | "permission_required" | "invalid"
+> {
+  if (!nativeAvailable) return "invalid";
+  try {
+    const result = normalizeInstallResult(await ApkInstaller.installDownloadedUpdate());
+    if (result !== "started") {
+      await refreshUpdateState(false);
+    }
+    return result;
+  } catch {
+    await refreshUpdateState(false).catch(() => {});
+    return "invalid";
   }
 }
 
-export function showUpdateAlert(result: UpdateCheckResult): void {
-  if (!result.available) return;
-  const version = result.version ?? result.latestVersion;
-  const url = result.url ?? result.downloadUrl ?? "";
-  if (!version) return;
+export async function openInstallPermissionSettings(): Promise<boolean> {
+  if (!nativeAvailable || typeof ApkInstaller.openInstallPermissionSettings !== "function") {
+    return false;
+  }
+  const opened = await ApkInstaller.openInstallPermissionSettings().catch(() => false);
+  return opened === true;
+}
 
-  if (result.state === "ready") {
-    readyDialog(version);
+export async function dismissCurrentUpdate(): Promise<void> {
+  const { kind, update } = snapshot;
+  if (!update) return;
+  if (kind === "available" || kind === "ready") {
+    if (nativeAvailable) {
+      await ApkInstaller.dismissUpdate(update.version).catch(() => {});
+    }
+    hiddenKey = stateKey(kind, update.version);
+    emit({ ...snapshot, visible: false });
     return;
   }
-  if (result.state === "running") {
-    Alert.alert(
-      "ダウンロード中です",
-      "完了後、通知をタップしてインストールしてください。",
-    );
-    return;
-  }
-  // 外部から渡された結果でも、正規URLでなければ Alert に到達させない。
-  // 検証済みの値をコピーして使うので、後から結果objectが
-  // 変更されても installer には検証済みURLだけが渡る。
-  if (!isCanonicalUpdateUrl(url, version)) return;
-  const update: MobileUpdateInfo = {
-    version,
-    url,
-    notes: result.notes ?? result.releaseNotes ?? "",
-    bytes: result.bytes ?? null,
-    description:
-      result.description ??
-      updateDescription(version, result.bytes ?? null, result.notes ?? result.releaseNotes ?? ""),
-  };
-  if (result.state === "failed") {
-    failedDialog(update, () => void beginDownload(update));
-    return;
-  }
+  closeUpdateModal();
+}
 
-  Alert.alert("アプリの更新があります", update.description, [
-    {
-      text: "後で",
-      style: "cancel",
-      onPress: () => {
-        if (nativeAvailable) {
-          void ApkInstaller.dismissUpdate(version).catch(() => {});
-        }
-      },
-    },
-    {
-      text: "更新する",
-      onPress: () => {
-        if (nativeAvailable) {
-          void beginDownload(update);
-        } else {
-          void Linking.openURL(url).catch(() => {});
-        }
-      },
-    },
-  ]);
+export function closeUpdateModal(): void {
+  const { kind, update } = snapshot;
+  if (update) hiddenKey = stateKey(kind, update.version);
+  emit({ ...snapshot, visible: false });
+}
+
+export function remindUpdateModal(): void {
+  hiddenKey = null;
+  if (snapshot.kind !== "idle" && snapshot.update) {
+    emit({ ...snapshot, visible: true });
+  }
+}
+
+export async function openUpdateInBrowser(): Promise<void> {
+  const url = snapshot.update?.url ?? snapshot.download?.url ?? "";
+  if (url) await Linking.openURL(url).catch(() => {});
+}
+
+export function currentProgressLabel(): string {
+  const download = snapshot.download;
+  if (!download) return "ダウンロード中…";
+  return formatProgressLabel(
+    download.downloadedBytes ?? null,
+    download.totalBytes ?? null,
+    download.statusDetail ?? null,
+  );
 }

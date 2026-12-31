@@ -98,6 +98,15 @@ pub fn first_event_identifier(root: &Value) -> Option<String> {
     None
 }
 
+/// 40・48・モバイルで共通に使うイベント UID。48 の通知やモバイル同期が記録する
+/// 明示 ID（`assign_event_uid` / `export` / `locate` と同じ値）を優先し、どこにも
+/// 無いときは `assign_event_uid` と同じ `ev_<16桁>`（ディレクトリ名から決まる）に
+/// 落とす。連携の照合はこの値で行う。
+pub fn catalog_event_uid(root: &Value, dir_name: &str) -> String {
+    first_event_identifier(root)
+        .unwrap_or_else(|| format!("ev_{}", &sha256_hex(dir_name.as_bytes())[..16]))
+}
+
 /// スラッグ（ディレクトリ名）に依存しない決定的な UID。ディレクトリ名を変えても
 /// モバイル側のイベントキーが変わらない。
 pub fn stable_event_uid(root: &Value) -> String {
@@ -274,6 +283,39 @@ mod tests {
         let first = json!({"event": {"name": "n", "event_urls": ["b", "a", "a"]}});
         let second = json!({"event": {"name": "n", "event_urls": ["a", "b"]}});
         assert_eq!(stable_event_uid(&first), stable_event_uid(&second));
+    }
+
+    // 連携で使う UID は、48 の通知・モバイル同期・`assign_event_uid` が記録する
+    // 明示 ID と同じ値でなければ照合が一致しない。無いときだけ
+    // `assign_event_uid` と同じ `ev_<16桁>` に落とす。
+    #[test]
+    fn catalog_uid_prefers_the_explicit_identifier_used_by_sync_and_provenance() {
+        let explicit =
+            json!({"event_uid": "0d0230455ec44845a44778eb2993fa7c", "event": {"name": "n"}});
+        assert_eq!(
+            catalog_event_uid(&explicit, "dir-a"),
+            "0d0230455ec44845a44778eb2993fa7c"
+        );
+        assert_ne!(
+            catalog_event_uid(&explicit, "dir-a"),
+            stable_event_uid(&explicit)
+        );
+        let nested = json!({"event": {"event_id": "ev_0123456789abcdef"}});
+        assert_eq!(catalog_event_uid(&nested, "dir-b"), "ev_0123456789abcdef");
+        let bare = json!({"event": {"name": "n", "date": "2027-01-24", "venue": "v"}});
+        assert_eq!(
+            catalog_event_uid(&bare, "yukari-3"),
+            format!("ev_{}", &sha256_hex(b"yukari-3")[..16])
+        );
+        assert_ne!(
+            catalog_event_uid(&bare, "yukari-3"),
+            stable_event_uid(&bare)
+        );
+        // 同じディレクトリ名なら常に同じ値（再送・再表示で変わらない）。
+        assert_eq!(
+            catalog_event_uid(&bare, "yukari-3"),
+            catalog_event_uid(&bare, "yukari-3")
+        );
     }
 
     #[test]

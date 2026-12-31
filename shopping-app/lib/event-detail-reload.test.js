@@ -29,6 +29,12 @@ async function runEventDetailReloadTests() {
     "expo-router": { useLocalSearchParams: () => ({ id: String(eventId) }), useRouter: () => ({}) },
     "@react-navigation/native": { useFocusEffect() {} },
     "expo-image": { Image: "Image" },
+    "expo-camera": { CameraView: "CameraView", useCameraPermissions: () => [null, () => {}] },
+    // お品書き参照はDB層（expo-sqlite）を引き込むため、この試験では読み取り専用の偽物に置き換える。
+    "@/lib/catalog-refs-store": {
+      readCatalogSnapshot: async () => null,
+      saveCatalogSnapshot: async () => {},
+    },
     "@expo/vector-icons/FontAwesome": "Icon",
     "@/components/ScreenSafeArea": { ScreenSafeArea: "ScreenSafeArea" },
     "@/components/KeyboardLayout": { InputTextInput: "InputTextInput", InputModal: "InputModal", InputScrollView: "InputScrollView" },
@@ -70,14 +76,20 @@ async function runEventDetailReloadTests() {
     const Screen = require("../app/event/[id].tsx").default;
     await act(async () => { tree = create(React.createElement(Screen)); });
     const props = (name) => tree.root.findByType(name).props;
-    const listSpaces = () => props("FlatList").data.map((row) => row.space);
+    // お品書き参照パネルもFlatListを持つため、サークル一覧は refreshControl の有無で選ぶ。
+    const listProps = () => {
+      const node = tree.root.findAllByType("FlatList").find((candidate) => candidate.props.refreshControl);
+      if (!node) throw new Error("サークル一覧のFlatListが見つかりません");
+      return node.props;
+    };
+    const listSpaces = () => listProps().data.map((row) => row.space);
     await act(async () => {
       props("BottomBar").onViewModeChange("split");
       props("CollapsibleHeader").onHallFilterChange("北");
       props("CollapsibleHeader").onGenreFilterChange("漫画");
     });
     assert.deepEqual(listSpaces(), ["A-02", "A-10"]);
-    assert.deepEqual(props("MapView").circles, props("FlatList").data);
+    assert.deepEqual(props("MapView").circles, listProps().data);
     await act(async () => { props("CollapsibleHeader").onSortChange("priority"); });
     assert.deepEqual(listSpaces(), ["A-10", "A-02"]);
     await act(async () => {
@@ -90,15 +102,15 @@ async function runEventDetailReloadTests() {
     delayMapRefresh = true;
     const oldMaps = structuredClone(maps);
     maps[1].filename = "maps/replaced.png";
-    await act(async () => { await props("FlatList").refreshControl.props.onRefresh(); });
+    await act(async () => { await listProps().refreshControl.props.onRefresh(); });
     assert.deepEqual(props("MapView").maps, oldMaps, "地図を再取得中も選択肢を保持する");
     await act(async () => { releaseMapRefresh(); });
     await waitForSearch();
     assert.deepEqual(searchRequests, [[eventId, "無料"], [eventId, "無料"]]);
     assert.deepEqual(statsRequests, [eventId]);
     assert.deepEqual(listSpaces(), ["A-10"]);
-    assert.equal(props("FlatList").data[0].purchaseStatus, 1);
-    assert.deepEqual(props("MapView").circles, props("FlatList").data);
+    assert.equal(listProps().data[0].purchaseStatus, 1);
+    assert.deepEqual(props("MapView").circles, listProps().data);
     assert.deepEqual(props("MapView").maps, maps);
     assert.equal(props("CollapsibleHeader").sortBy, "priority");
   } finally {

@@ -9,7 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class ApkInstallerModule : Module() {
-  // 自動更新（41_AoiTalk方式）の実体は MobileUpdater。ここはJSへの薄い橋渡し。
+  // 自動更新（通知非依存・アプリ内進捗方式）の実体は MobileUpdater。ここはJSへの薄い橋渡し。
   private fun updater(context: Context) = MobileUpdater(context)
   private fun updateUiPrefs(context: Context) =
     context.getSharedPreferences("app.update-ui", Context.MODE_PRIVATE)
@@ -31,7 +31,6 @@ class ApkInstallerModule : Module() {
         val update = updater(context).available()
         when {
           update == null -> null
-          // 「後で」した版は自動チェックでは再提示しない（手動では出す）。
           !manual && updateUiPrefs(context).getString("dismissedVersion", null) == update.version -> null
           else -> updateMap(update)
         }
@@ -51,28 +50,52 @@ class ApkInstallerModule : Module() {
       }
     }
 
+    AsyncFunction("cancelUpdateDownload") Coroutine { ->
+      val context = appContext.reactContext ?: throw Exception("Context is null")
+      withContext(Dispatchers.IO) {
+        updater(context).cancelDownload()
+      }
+    }
+
+    AsyncFunction("canRequestPackageInstalls") Coroutine { ->
+      val context = appContext.reactContext ?: throw Exception("Context is null")
+      updater(context).canRequestPackageInstalls()
+    }
+
+    AsyncFunction("openInstallPermissionSettings") Coroutine { ->
+      val context = appContext.reactContext ?: throw Exception("Context is null")
+      updater(context).openInstallPermissionSettings()
+    }
+
     AsyncFunction("updateDownloadState") Coroutine { ->
       val context = appContext.reactContext ?: throw Exception("Context is null")
       withContext(Dispatchers.IO) {
         val updater = updater(context)
-        val recorded = updater.downloadState()
+        val snapshot = updater.downloadState()
         val prefs = updateUiPrefs(context)
-        if (recorded == null) {
+        val canInstall = updater.canRequestPackageInstalls()
+        if (snapshot == null) {
           mapOf<String, Any?>(
             "enabled" to updater.enabled,
             "state" to "none",
             "version" to null,
             "url" to null,
             "bytes" to null,
+            "downloadedBytes" to null,
+            "totalBytes" to null,
+            "progressPercent" to null,
+            "statusDetail" to "none",
+            "failureReason" to null,
+            "canRequestPackageInstalls" to canInstall,
             "dismissed" to false,
             "installedVersion" to updater.installedVersion,
             "installedCode" to updater.installedCode.toDouble()
           )
         } else {
-          val (update, state) = recorded
+          val update = snapshot.update
           mapOf<String, Any?>(
             "enabled" to updater.enabled,
-            "state" to when (state) {
+            "state" to when (snapshot.state) {
               UpdateDownloadState.None -> "none"
               UpdateDownloadState.Running -> "running"
               UpdateDownloadState.Ready -> "ready"
@@ -81,6 +104,12 @@ class ApkInstallerModule : Module() {
             "version" to update.version,
             "url" to update.url,
             "bytes" to update.bytes?.toDouble(),
+            "downloadedBytes" to snapshot.downloadedBytes?.toDouble(),
+            "totalBytes" to snapshot.totalBytes?.toDouble(),
+            "progressPercent" to snapshot.progressPercent,
+            "statusDetail" to snapshot.statusDetail,
+            "failureReason" to snapshot.failureReason,
+            "canRequestPackageInstalls" to snapshot.canRequestPackageInstalls,
             "dismissed" to (
               prefs.getString("updateReadyDismissed", null) == update.version ||
                 prefs.getString("dismissedVersion", null) == update.version
@@ -94,15 +123,19 @@ class ApkInstallerModule : Module() {
 
     AsyncFunction("installDownloadedUpdate") Coroutine { ->
       val context = appContext.reactContext ?: throw Exception("Context is null")
-      val intent = withContext(Dispatchers.IO) { updater(context).installer() }
-        ?: return@Coroutine false
+      val updater = updater(context)
+      if (!updater.canRequestPackageInstalls()) {
+        return@Coroutine "permission_required"
+      }
+      val intent = withContext(Dispatchers.IO) { updater.installer() }
+        ?: return@Coroutine "invalid"
       val activity = appContext.currentActivity
       if (activity != null) {
         activity.startActivity(intent)
       } else {
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
       }
-      true
+      "started"
     }
 
     AsyncFunction("dismissUpdate") { version: String ->

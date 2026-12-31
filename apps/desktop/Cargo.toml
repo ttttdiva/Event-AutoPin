@@ -15,7 +15,7 @@ eap-store.workspace = true
 eap-pipeline.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["bmp"] }
 smallvec.workspace = true
 serde.workspace = true
 serde_json.workspace = true

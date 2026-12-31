@@ -64,6 +64,7 @@ function addSplashBehaviorTargetApi(styles) {
 function withAndroidPlatformCompatibility(config) {
   config = withAppBuildGradle(config, (gradleConfig) => {
     gradleConfig.modResults.contents = addWindowsNativeBuildDirectory(gradleConfig.modResults.contents);
+    gradleConfig.modResults.contents = addNativeLibPickFirsts(gradleConfig.modResults.contents);
     return gradleConfig;
   });
   config = withAndroidManifest(config, (manifestConfig) => {
@@ -100,6 +101,15 @@ if (System.getProperty('os.name').toLowerCase().contains('windows')) {
 `;
 }
 
+function addNativeLibPickFirsts(contents) {
+  const marker = '// EventAutoPin: Deduplicate worklets JNI library';
+  contents = contents.replace(/\n?\/\/ EventAutoPin: Deduplicate worklets JNI library\nandroid\.packagingOptions\.jniLibs\.pickFirsts\.add\('\*\*\/libworklets\.so'\)\n?/, '');
+  return contents.trimEnd() + `
+${marker}
+android.packagingOptions.jniLibs.pickFirsts.add('**/libworklets.so')
+`;
+}
+
 module.exports = createRunOncePlugin(
   withAndroidPlatformCompatibility,
   "with-android-platform-compatibility",
@@ -108,3 +118,4 @@ module.exports = createRunOncePlugin(
 module.exports.addSplashBehaviorTargetApi = addSplashBehaviorTargetApi;
 module.exports.upsertOptionalCameraFeature = upsertOptionalCameraFeature;
 module.exports.addWindowsNativeBuildDirectory = addWindowsNativeBuildDirectory;
+module.exports.addNativeLibPickFirsts = addNativeLibPickFirsts;

@@ -10,17 +10,22 @@ apps/cli/src/main.rs
 apps/desktop/Cargo.toml
 apps/desktop/build.rs
 apps/desktop/src/app.rs
+apps/desktop/src/catalog_ui.rs
 apps/desktop/src/features.rs
 apps/desktop/src/image_cache.rs
+apps/desktop/src/image_paste.rs
 apps/desktop/src/legacy_sync.rs
 apps/desktop/src/lib.rs
 apps/desktop/src/main.rs
 apps/desktop/src/mobile_sync.rs
 apps/desktop/src/notice.rs
+apps/desktop/src/scrollbar.rs
 apps/desktop/src/settings_model.rs
 apps/desktop/src/state.rs
 apps/desktop/src/text_input.rs
 apps/desktop/src/theme.rs
+apps/desktop/src/views/catalog_notices.rs
+apps/desktop/src/views/circle_grid.rs
 apps/desktop/src/views/circles.rs
 apps/desktop/src/views/history.rs
 apps/desktop/src/views/image_viewer.rs
@@ -58,6 +63,8 @@ crates/core/src/row_theme.rs
 crates/core/src/validate.rs
 crates/pipeline/Cargo.toml
 crates/pipeline/src/archive.rs
+crates/pipeline/src/catalog_links.rs
+crates/pipeline/src/catalog_refs.rs
 crates/pipeline/src/crawl.rs
 crates/pipeline/src/diff.rs
 crates/pipeline/src/export.rs
@@ -153,7 +160,9 @@ shopping-app/app/event/[id].tsx
 sha256:a1fe7e92e58ab59f28c0bc26639075fe70ef1ff277aec83bfcf9fd98ca0a784f shopping-app/assets/images/adaptive-icon.png
 sha256:0d7c1c9812be9b2419351dfc9e0a13b1d72a96fda3ff788113f95bd4e6eec6c1 shopping-app/assets/images/icon.png
 sha256:974eb696f42b1fe3f242af6fd73f70daf4155b9262979003ed44e6171eab721f shopping-app/assets/images/splash-icon.png
+shopping-app/components/AppUpdateModal.tsx
 shopping-app/components/BottomBar.tsx
+shopping-app/components/CatalogReferencesPanel.tsx
 shopping-app/components/CircleExpandedDetail.tsx
 shopping-app/components/CircleRow.tsx
 shopping-app/components/CollapsibleHeader.tsx
@@ -172,6 +181,9 @@ shopping-app/components/useColorScheme.ts
 shopping-app/components/useColorScheme.web.ts
 shopping-app/constants/Colors.ts
 shopping-app/eas.json
+shopping-app/lib/catalog-refs-store.ts
+shopping-app/lib/catalog-refs.test.js
+shopping-app/lib/catalog-refs.ts
 shopping-app/lib/circle-expanded-actions.test.js
 shopping-app/lib/circle-reprocess-lifecycle.test.js
 shopping-app/lib/crawl/adapter-factory.ts

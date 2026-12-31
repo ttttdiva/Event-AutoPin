@@ -3,27 +3,27 @@
 use std::fs;
 use std::path::PathBuf;
 
+use crate::theme::rgb;
 use eap_core::identity::first_event_identifier;
 use eap_pipeline::archive::{MAX_UPLOAD, stage};
 use eap_pipeline::publish::Preview;
 use eap_pipeline::sync::{DOWNLOAD_PORT, Direction, UPLOAD_PORT};
 use gpui::{
-    ClipboardItem, Context, Div, IntoElement, PathPromptOptions, Window, div, prelude::*, px, rgb,
+    ClipboardItem, Context, Div, IntoElement, PathPromptOptions, Window, div, prelude::*, px,
 };
 
 use crate::app::EventAutoPinApp;
 use crate::legacy_sync::{LegacySync, LegacySyncStatus};
 use crate::mobile_sync::{PreviewState, QrMatrix, diff_sections, qr_view, status_label};
 use crate::theme::{
-    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER,
-    SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger,
-    btn_primary, panel,
+    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BORDER_STRONG, DANGER, SUCCESS, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger, btn_primary, panel,
 };
 
 /// 1 分類あたり画面に出す差分の行数。残りは件数だけ示す。
 const DIFF_LINES: usize = 8;
 
-const HELP_MOBILE_TRANSFER: &str = "① モバイルに送信: 選択イベントを PC からモバイルへ送信します（QR 読取）。\n② モバイルから受信: PC の QR をモバイル側で読み取り、差分確認後に PC へ反映します。\n③ 全イベント同期: 全イベント一括 ZIP を作成し LAN 配布を開始します。\n④ ZIP エクスポート / インポート: 選択イベントの ZIP 書き出し・読み込みを行います。\n※ 通信は暗号化されない HTTP のため、同一の信頼できる LAN 内で使用してください。";
+const HELP_MOBILE_TRANSFER: &str = "① モバイルに送信: 選択イベントを PC からモバイルへ送信します（QR 読取）。\n② モバイルから受信: PC の QR をモバイル側で読み取り、差分確認後に PC へ反映します。\n③ 全イベント同期: 全イベント一括 ZIP を作成し LAN 配布を開始します。\n④ ZIP エクスポート / インポート: 選択イベントの ZIP 書き出し・読み込みを行います。\n※ 通信は暗号化されない HTTP のため、同一の信頼できる LAN 内で使用してください。\n「モバイルに送信」の右クリックでファイル配布・旧 Android 受信を開閉します。Shift を押しながら ZIP エクスポートを選ぶと標準カットも含めます。";
 
 const HELP_SYNC_PAIRING: &str = "端末のアプリで対応する方向を選び、この QR を読み取ってください。\nQR にはこの同期専用の合言葉が含まれます。有効期限は開始から 20 分です。\n通信中はこの画面を開いたままにしてください。";
 
@@ -40,12 +40,12 @@ fn help_btn(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .w(px(20.0))
-        .h(px(20.0))
+        .w(px(28.0))
+        .h(px(28.0))
         .rounded_full()
-        .bg(rgb(BG_ELEVATED))
+        .bg(rgb(0x2a2f3e))
         .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
+        .border_color(rgb(BORDER_STRONG))
         .flex()
         .items_center()
         .justify_center()
@@ -66,12 +66,13 @@ fn help_btn(
 
 pub fn render(
     app: &mut EventAutoPinApp,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
     let dist = app.state.distribution_server.clone();
-    let local_ip = app.state.local_ip;
-
+    let tools = window.use_state(cx, |_, _| false);
+    let expanded = *tools.read(cx);
+    let show_legacy = app.state.legacy_sync.is_some();
     div()
         .id("mobile-tab-scroll")
         .size_full()
@@ -80,71 +81,50 @@ pub fn render(
         .bg(rgb(BG_BASE))
         .flex()
         .flex_col()
-        .gap_4()
         .child(
-            // ヘッダー行: タイトル + ? ヘルプ + LAN IP バッジ
             div()
                 .flex()
-                .flex_wrap()
                 .items_center()
-                .justify_between()
                 .gap_2()
+                .py_2()
+                .flex_none()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child("モバイルと同期"),
-                        )
-                        .child(help_btn("help-mobile-transfer", HELP_MOBILE_TRANSFER, cx)),
+                        .text_base()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("モバイルと同期"),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(badge(
-                            format!("LAN IP: {local_ip}"),
-                            if local_ip.is_loopback() {
-                                rgb(WARNING)
-                            } else {
-                                rgb(ACCENT)
-                            },
-                        ))
-                        .child(badge(
-                            format!("Port {UPLOAD_PORT}/{DOWNLOAD_PORT}"),
-                            rgb(TEXT_SECONDARY),
-                        )),
-                ),
+                .child(help_btn("help-mobile-transfer", HELP_MOBILE_TRANSFER, cx)),
         )
-        .when(local_ip.is_loopback(), |el| {
-            el.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(BG_ELEVATED))
-                    .border_1()
-                    .border_color(rgb(WARNING))
-                    .text_xs()
-                    .text_color(rgb(WARNING))
-                    .child("LAN IP を検出できません。端末から接続できない場合があります。"),
-            )
-        })
+        .when(
+            app.state.local_ip.is_loopback() && app.state.sync_session.is_some(),
+            |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(BG_ELEVATED))
+                        .border_1()
+                        .border_color(rgb(WARNING))
+                        .text_xs()
+                        .text_color(rgb(WARNING))
+                        .child("LAN IP を検出できません。端末から接続できない場合があります。"),
+                )
+            },
+        )
         .child(active_event_box(app))
-        .child(main_action_panel(app, cx))
+        .child(main_action_panel(app, tools, cx))
         .when(app.state.sync_session.is_some(), |el| {
             el.child(sync_stage_card(app, cx))
         })
         .when_some(dist, |el, handle| {
             el.child(distribution_qr_card(handle, cx))
         })
-        .child(extra_tools_panel(app, cx))
+        .when(expanded, |el| el.child(extra_tools_panel(app, cx)))
+        .when(show_legacy || expanded, |el| {
+            el.child(legacy_sync_section(app, cx))
+        })
         .into_any_element()
 }
 
@@ -153,16 +133,14 @@ fn active_event_box(app: &EventAutoPinApp) -> Div {
     let box_el = div()
         .px_3()
         .py_2()
-        .rounded_md()
-        .bg(rgb(BG_SURFACE))
+        .rounded_lg()
+        .mb_3()
+        .flex_none()
+        .bg(rgb(BG_ELEVATED))
         .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
+        .border_color(rgb(BORDER_STRONG))
         .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2();
-
+        .flex_col();
     let Some(ev) = app.state.current_event.as_ref() else {
         return box_el.child(
             div()
@@ -179,40 +157,51 @@ fn active_event_box(app: &EventAutoPinApp) -> Div {
         name.to_string()
     };
     let date = ev.document.event_date().trim().to_string();
-    let circles = ev.document.circles().len();
-
+    let meta = ev.document.event();
+    let venue = meta.text("venue").trim();
+    let parts = [display_name.as_str(), date.as_str(), venue]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let start = meta.text("shopping_started_at");
+    let end = meta.text("shopping_ended_at");
     box_el
         .child(
             div()
                 .flex()
                 .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(badge("対象イベント", rgb(ACCENT)))
+                .gap_1()
+                .text_sm()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child(display_name),
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child("対象イベント:"),
                 )
-                .when(!date.is_empty(), |d| {
-                    d.child(div().text_xs().text_color(rgb(TEXT_SECONDARY)).child(date))
-                }),
+                .child(parts),
         )
-        .child(badge(format!("{circles} サークル"), rgb(TEXT_SECONDARY)))
+        .when(!start.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(format!(
+                        "買い物: {start} ～ {}",
+                        if end.is_empty() { "進行中" } else { end }
+                    )),
+            )
+        })
 }
 
 /// 旧 UI の 5 ボタン構成パネル（モバイルに送信 / モバイルから受信 / 全イベント同期 / ZIPエクスポート / ZIPインポート）。
-fn main_action_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
-    let has_sync = app.state.sync_session.is_some();
-    let finished = matches!(
-        app.state.sync_ui.status,
-        "mobile-applied" | "cancelled" | "expired" | "error"
-    );
-
-    panel()
-        .p_4()
+fn main_action_panel(
+    app: &EventAutoPinApp,
+    tools: gpui::Entity<bool>,
+    cx: &mut Context<EventAutoPinApp>,
+) -> Div {
+    div()
+        .mt_4()
+        .flex_none()
         .flex()
         .flex_col()
         .gap_3()
@@ -223,45 +212,67 @@ fn main_action_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -
                 .items_center()
                 .gap_2()
                 .child(
-                    btn_primary("btn-sync-send", "モバイルに送信").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    btn_primary("btn-sync-send", "モバイルに送信")
+                        .min_h(gpui::rems(2.35))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |_, _, _, cx| {
+                                tools.update(cx, |open, _| *open = !*open);
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.begin_sync(Direction::Send, cx);
-                        },
-                    )),
+                        })),
                 )
                 .child(
-                    btn("btn-sync-recv", "モバイルから受信").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    btn("btn-sync-recv", "モバイルから受信")
+                        .min_h(gpui::rems(2.35))
+                        .flex()
+                        .items_center()
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.begin_sync(Direction::Receive, cx);
-                        },
-                    )),
+                        })),
                 )
-                .child(btn("btn-zip-full", "全イベント同期").on_click(cx.listener(
-                    |this, _, _, cx| match this.state.export_full_sync_zip() {
-                        Ok(p) => {
-                            let path_str = p.to_string_lossy().into_owned();
-                            this.dist_file_input
-                                .update(cx, |i, cx| i.set_text(path_str, cx));
-                            match this.state.start_file_distribution(&p, DOWNLOAD_PORT) {
-                                Ok(url) => this
-                                    .state
-                                    .set_info(format!("全イベント同期の配布を開始しました: {url}")),
-                                Err(e) => this.state.set_error(format!(
-                                    "一括 ZIP は生成しましたが配布を開始できません: {e}"
-                                )),
-                            }
-                            cx.notify();
-                        }
-                        Err(e) => {
-                            this.state.set_error(format!("{e}"));
-                            cx.notify();
-                        }
-                    },
-                )))
                 .child(
-                    btn("btn-zip-single", "ZIPエクスポート").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            match this.state.export_current_event_zip(false) {
+                    btn("btn-zip-full", "全イベント同期")
+                        .min_h(gpui::rems(2.35))
+                        .flex()
+                        .items_center()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            match this.state.export_full_sync_zip() {
+                                Ok(p) => {
+                                    let path_str = p.to_string_lossy().into_owned();
+                                    this.dist_file_input
+                                        .update(cx, |i, cx| i.set_text(path_str, cx));
+                                    match this.state.start_file_distribution(&p, DOWNLOAD_PORT) {
+                                        Ok(url) => this.state.set_info(format!(
+                                            "全イベント同期の配布を開始しました: {url}"
+                                        )),
+                                        Err(e) => this.state.set_error(format!(
+                                            "一括 ZIP は生成しましたが配布を開始できません: {e}"
+                                        )),
+                                    }
+                                    cx.notify();
+                                }
+                                Err(e) => {
+                                    this.state.set_error(format!("{e}"));
+                                    cx.notify();
+                                }
+                            }
+                        })),
+                )
+                .child(
+                    btn("btn-zip-single", "ZIPエクスポート")
+                        .min_h(gpui::rems(2.35))
+                        .flex()
+                        .items_center()
+                        .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                            match this.state.export_current_event_zip(ev.modifiers().shift) {
                                 Ok(p) => this.state.set_info(format!(
                                     "モバイル ZIP を出力しました: {}",
                                     p.display()
@@ -269,46 +280,17 @@ fn main_action_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -
                                 Err(e) => this.state.set_error(format!("{e}")),
                             }
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
-                .child(btn("btn-zip-import", "ZIPインポート").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.prompt_import_local_zip(cx);
-                    },
-                )))
                 .child(
-                    btn("btn-zip-single-shared", "標準カット付きZIP").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            match this.state.export_current_event_zip(true) {
-                                Ok(p) => this.state.set_info(format!(
-                                    "共通設定付き ZIP を出力しました: {}",
-                                    p.display()
-                                )),
-                                Err(e) => this.state.set_error(format!("{e}")),
-                            }
-                            cx.notify();
-                        },
-                    )),
-                )
-                .when(has_sync, |d| {
-                    let label = if finished {
-                        "セッションを閉じる"
-                    } else {
-                        "同期を中断"
-                    };
-                    d.child(btn_danger("btn-sync-stop", label).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.state.stop_single_event_sync();
-                            this.state.set_info(if finished {
-                                "同期セッションを閉じました"
-                            } else {
-                                "同期を中断しました"
-                            });
-                            cx.notify();
-                        },
-                    )))
-                }),
+                    btn("btn-zip-import", "ZIPインポート")
+                        .min_h(gpui::rems(2.35))
+                        .flex()
+                        .items_center()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.prompt_import_local_zip(cx);
+                        })),
+                ),
         )
         .when_some(app.state.last_export_report.clone(), |el, report| {
             el.child(
@@ -338,7 +320,7 @@ fn sync_stage_card(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> 
         "pending" => WARNING,
         _ => ACCENT,
     };
-    let url_for_copy = handle.qr_url.clone();
+
     let direction = handle.direction;
     let is_preview_ready = matches!(
         app.state.sync_ui.preview.as_ref().map(|p| &p.state),
@@ -430,39 +412,25 @@ fn sync_stage_card(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> 
                                 .bg(rgb(BG_ELEVATED))
                                 .text_xs()
                                 .text_color(rgb(TEXT_SECONDARY))
-                                .child(handle.qr_url.clone()),
+                                .child(copy_link("sync-url", handle.qr_url.clone(), cx)),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(btn("btn-copy-sync-url", "URL コピー").on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            url_for_copy.clone(),
-                                        ));
-                                        this.state.set_info("同期 URL をコピーしました");
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(btn_danger("btn-sync-cancel-stage", "同期を中断").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.state.stop_single_event_sync();
-                                        this.state.set_info("同期を中断しました");
-                                        cx.notify();
-                                    }),
-                                )),
-                        ),
+                        .child(div().flex().gap_2().child(
+                            btn_danger("btn-sync-cancel-stage", "同期を中断").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.state.stop_single_event_sync();
+                                    this.state.set_info("同期を中断しました");
+                                    cx.notify();
+                                }),
+                            ),
+                        )),
                 ),
         );
     }
 
-    if status == "mobile-applied" {
-        card =
-            card.child(div().text_xs().text_color(rgb(SUCCESS)).child(
-                "端末へ送信が完了しました。端末側の表示を確認後にセッションを閉じてください。",
-            ));
+    if finished {
+        card = card.child(div().id("sync-finished").text_sm().text_color(rgb(TEXT_SECONDARY)).cursor_pointer().hover(|s| s.underline())
+            .child(if status=="mobile-applied" {"端末へ送信が完了しました。端末側の表示を確認後、ここをクリックして同期を終了します。"}else{"クリックして同期を終了します。"})
+            .on_click(cx.listener(|this,_,_,cx|{this.state.stop_single_event_sync();cx.notify();})));
     }
 
     card =
@@ -547,7 +515,6 @@ fn distribution_qr_card(
     handle: crate::state::DistributionHandle,
     cx: &mut Context<EventAutoPinApp>,
 ) -> Div {
-    let copy_url = handle.url.clone();
     let qr = QrMatrix::encode(&handle.url).ok().map(std::sync::Arc::new);
 
     panel()
@@ -607,59 +574,58 @@ fn distribution_qr_card(
                                 .bg(rgb(BG_ELEVATED))
                                 .text_xs()
                                 .text_color(rgb(SUCCESS))
-                                .child(handle.url),
-                        )
-                        .child(div().child(btn("btn-copy-dist-url", "URL コピー").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
-                                this.state.set_info("配布 URL をコピーしました");
-                                cx.notify();
-                            }),
-                        ))),
+                                .child(copy_link("distribution-url", handle.url, cx)),
+                        ),
                 ),
         )
 }
 
+fn copy_link(id: &'static str, url: String, cx: &mut Context<EventAutoPinApp>) -> impl IntoElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .child(url.clone())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+            this.state.set_info("URL をコピーしました");
+            cx.notify();
+        }))
+}
+
 /// 補助ツール（任意ファイル/APK の LAN 配布・旧 Android アプリ受信）。
 fn extra_tools_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            panel()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
+    div().flex().flex_col().gap_3().child(
+        panel()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child(format!(
+                                "APK / ファイル LAN 配布（Port {DOWNLOAD_PORT}、Enter で配布開始）"
+                            )),
+                    )
+                    .child(help_btn("help-lan-dist", HELP_LAN_DIST, cx)),
+            )
+            .child(
+                div().flex().flex_wrap().items_center().gap_2().child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(format!("APK / ファイル LAN 配布（Port {DOWNLOAD_PORT}）")),
-                        )
-                        .child(help_btn("help-lan-dist", HELP_LAN_DIST, cx)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(220.0))
-                                .child(app.dist_file_input.clone()),
-                        )
-                        .child(btn("btn-dist-start", "配布開始").on_click(cx.listener(
-                            |this, _, _, cx| {
+                        .flex_1()
+                        .min_w(px(220.0))
+                        .child(app.dist_file_input.clone())
+                        .capture_action(cx.listener(
+                            |this, _: &crate::text_input::Submit, _, cx| {
+                                cx.stop_propagation();
                                 let raw = this.dist_file_input.read(cx).text().trim().to_string();
                                 if raw.is_empty() {
                                     this.state
@@ -676,10 +642,10 @@ fn extra_tools_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -
                                 }
                                 cx.notify();
                             },
-                        ))),
+                        )),
                 ),
-        )
-        .child(legacy_sync_section(app, cx))
+            ),
+    )
 }
 
 fn legacy_sync_section(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
@@ -705,8 +671,13 @@ fn legacy_sync_section(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
             )
             .when(app.state.legacy_sync.is_none(), |d| {
                 d.child(
-                    btn("legacy-sync-start", "受信 QR を表示").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    div()
+                        .id("legacy-sync-start")
+                        .cursor_pointer()
+                        .text_color(rgb(ACCENT))
+                        .hover(|s| s.underline())
+                        .child("受信 QR を表示")
+                        .on_click(cx.listener(|this, _, _, cx| {
                             let result = (|| {
                                 anyhow::ensure!(
                                     this.state.sync_session.is_none(),
@@ -734,18 +705,21 @@ fn legacy_sync_section(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                                 Err(error) => this.state.set_error(format!("{error:#}")),
                             }
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
             })
             .when(app.state.legacy_sync.is_some(), |d| {
                 d.child(
-                    btn_danger("legacy-sync-stop", "受信を閉じる").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    div()
+                        .id("legacy-sync-stop")
+                        .cursor_pointer()
+                        .text_color(rgb(DANGER))
+                        .hover(|s| s.underline())
+                        .child("受信を閉じる")
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.state.legacy_sync = None;
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
             }),
     );

@@ -1,9 +1,12 @@
 pub mod app;
+pub mod catalog_ui;
 pub mod features;
 pub mod image_cache;
+pub mod image_paste;
 pub mod legacy_sync;
 pub mod mobile_sync;
 pub mod notice;
+pub mod scrollbar;
 pub mod settings_model;
 pub mod state;
 pub mod text_input;

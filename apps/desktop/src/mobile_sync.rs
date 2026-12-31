@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::theme::rgb;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use eap_pipeline::archive::Stage;
 use eap_pipeline::diff::SyncDiff;
@@ -16,7 +17,7 @@ use eap_pipeline::publish::{Preview, assign_event_uid};
 use eap_pipeline::sync::{Direction, Listeners, Session, Target};
 use eap_store::DataRoot;
 use eap_store::crawl_lock::CrawlLock;
-use gpui::{Context as UiContext, IntoElement, canvas, fill, point, prelude::*, px, rgb, size};
+use gpui::{Context as UiContext, IntoElement, canvas, fill, point, prelude::*, px, size};
 
 use crate::app::EventAutoPinApp;
 use crate::state::AppState;

@@ -3,19 +3,19 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::theme::rgb;
 use eap_core::history_search::{HistorySearchItem, HistorySearchResult};
 use eap_core::purchase::PurchaseStatus;
-use gpui::{Context, Div, IntoElement, Stateful, Window, div, img, prelude::*, px, rgb};
+use gpui::{Context, Div, IntoElement, Stateful, Window, div, img, prelude::*, px};
 
 use crate::app::EventAutoPinApp;
 use crate::state::ActiveTab;
 use crate::theme::{
     ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER,
-    SKIPPED, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_primary,
-    panel,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, btn, btn_primary, panel,
 };
 
-const HELP_HISTORY_SEARCH: &str = "保存済みイベントから、本タイトルやサークル名を探します。空白・記号・全角半角・ひらがな/カタカナの違いや、少しの入力違いを吸収します。（記号・空白を除いて2文字以上入力してください）";
+const HELP_HISTORY_SEARCH: &str = "保存済みイベントから、本タイトルやサークル名を探します。空白・記号・全角半角・ひらがな/カタカナの違いや、少しの入力違いを吸収します。";
 
 fn help_trigger(
     id: &'static str,
@@ -24,11 +24,11 @@ fn help_trigger(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .w(px(20.0))
-        .h(px(20.0))
+        .w(px(28.0))
+        .h(px(28.0))
         .flex_none()
         .rounded_full()
-        .bg(rgb(BG_ELEVATED))
+        .bg(rgb(0x2a2f3e))
         .border_1()
         .border_color(rgb(BORDER_STRONG))
         .text_xs()
@@ -49,13 +49,26 @@ fn help_trigger(
         .child("?")
 }
 
-fn score_label_and_color(score: f64) -> (&'static str, u32) {
+fn history_badge(label: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .text_xs()
+        .rounded_full()
+        .px_2()
+        .py(px(2.0))
+        .bg(rgb(0x2a2f3e))
+        .text_color(rgb(TEXT_SECONDARY))
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
+        .child(label.into())
+}
+
+fn score_label(score: f64) -> &'static str {
     if score >= 98.0 {
-        ("完全一致", SUCCESS)
+        "完全一致"
     } else if score >= 88.0 {
-        ("部分一致", ACCENT)
+        "部分一致"
     } else {
-        ("近い候補", WARNING)
+        "近い候補"
     }
 }
 
@@ -76,10 +89,10 @@ fn effective_item_status(item: &HistorySearchItem, circle_checked: Option<i64>) 
 
 fn item_status_symbol_and_color(status: PurchaseStatus) -> (&'static str, u32) {
     match status {
-        PurchaseStatus::Bought => ("○ 購入済", SUCCESS),
-        PurchaseStatus::CouldntBuy => ("× 買えなかった", DANGER),
-        PurchaseStatus::Skipped => ("− 見送り", SKIPPED),
-        PurchaseStatus::NotYet => ("未購入", ACCENT),
+        PurchaseStatus::Bought => ("✓ 買えた", 0x2e7d32),
+        PurchaseStatus::CouldntBuy => ("✗ 買えなかった", 0xc62828),
+        PurchaseStatus::Skipped => ("− 見送り", 0x6d4c41),
+        PurchaseStatus::NotYet => ("○ 未購入", 0x757575),
     }
 }
 
@@ -128,25 +141,28 @@ fn render_purchase_summary(hit: &HistorySearchResult) -> Div {
         .gap_2()
         .child(
             div()
-                .text_xs()
+                .text_sm()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(SUCCESS))
-                .child(format!("○ 購入済 {}/{}", summary.bought, summary.total)),
+                .text_color(rgb(item_status_symbol_and_color(PurchaseStatus::Bought).1))
+                .child(format!("✓ 買えた {}/{}", summary.bought, summary.total)),
         )
         .when(summary.couldnt_buy > 0, |el| {
             el.child(
                 div()
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(DANGER))
-                    .child(format!("× {}", summary.couldnt_buy)),
+                    .text_color(rgb(item_status_symbol_and_color(
+                        PurchaseStatus::CouldntBuy,
+                    )
+                    .1))
+                    .child(format!("✗ {}", summary.couldnt_buy)),
             )
         })
         .when(summary.skipped > 0, |el| {
             el.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(SKIPPED))
+                    .text_color(rgb(item_status_symbol_and_color(PurchaseStatus::Skipped).1))
                     .child(format!("− {}", summary.skipped)),
             )
         })
@@ -162,9 +178,12 @@ fn render_item_rows(hit: &HistorySearchResult) -> Div {
             .child("アイテム情報なし");
     }
     div()
-        .px_3()
-        .py_2()
-        .bg(rgb(BG_BASE))
+        .pl(px(60.0))
+        .pr_1()
+        .pt_2()
+        .pb_1()
+        .mt_2()
+        .bg(rgb(BG_SURFACE))
         .border_t_1()
         .border_color(rgb(BORDER_SUBTLE))
         .flex()
@@ -182,10 +201,12 @@ fn render_item_rows(hit: &HistorySearchResult) -> Div {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_2()
+                .gap_3()
+                .py(px(6.0))
                 .text_xs()
                 .child(
                     div()
+                        .text_sm()
                         .flex_1()
                         .min_w_0()
                         .text_color(rgb(TEXT_PRIMARY))
@@ -229,24 +250,33 @@ pub fn render(
         .map(|r| r.results.clone())
         .unwrap_or_default();
     let groups = group_results(&results);
-    let group_count = groups.len();
-
     let summary_text = match (&app.state.history_result, &app.state.history_error) {
-        (_, Some(err)) => format!("エラー: {err}"),
-        (Some(resp), None) => format!(
-            "一致 {} 件（{} サークル / 走査: イベント {} / サークル {} / 今後開催除外 {} / スキップ {}）{}",
-            resp.total_matches,
-            group_count,
-            resp.scanned_events,
-            resp.scanned_circles,
-            resp.excluded_upcoming_events,
-            resp.skipped_events,
-            if resp.truncated { " ※上限到達" } else { "" }
-        ),
-        (None, None) => {
-            "検索語を入力すると、events フォルダ内の履歴を横断します。（記号・空白を除いて2文字以上）"
-                .into()
+        (_, Some(err)) => format!("検索できませんでした: {err}"),
+        (Some(resp), None) => {
+            let skipped = if resp.skipped_events > 0 {
+                format!("・{}イベントを読めずスキップ", resp.skipped_events)
+            } else {
+                String::new()
+            };
+            let excluded = if resp.excluded_upcoming_events > 0 {
+                format!(
+                    "・今日以降の{}イベントを除外",
+                    resp.excluded_upcoming_events
+                )
+            } else {
+                String::new()
+            };
+            let suffix = if resp.truncated {
+                format!("（上位{}件を表示）", resp.results.len())
+            } else {
+                String::new()
+            };
+            format!(
+                "「{}」: {}件 / {}イベント・{}サークルを検索{skipped}{excluded} {suffix}",
+                resp.query, resp.total_matches, resp.scanned_events, resp.scanned_circles
+            )
         }
+        (None, None) => "検索語を入力すると、events フォルダ内の履歴を横断します。".into(),
     };
 
     let expanded_keys = app.state.expanded_history_keys.clone();
@@ -268,7 +298,7 @@ pub fn render(
                     (title, b.penname, b.score)
                 },
             );
-            let (score_label, score_color) = score_label_and_color(best_score);
+            let score_label = score_label(best_score);
             let event_count = hits.len();
 
             let event_rows: Vec<gpui::AnyElement> = hits
@@ -325,18 +355,18 @@ pub fn render(
                         .flex_col()
                         .child(
                             div()
-                                .px_3()
-                                .py_2()
+                                .px_4()
+                                .py_3()
                                 .hover(|s| s.bg(rgb(BG_HOVER)))
                                 .flex()
-                                .items_center()
+                                .items_stretch()
                                 .gap_3()
                                 .child(
                                     // サムネイル（クリックで拡大ビューア連携を維持）
                                     div()
                                         .id(("hist-thumb", row_idx))
-                                        .w(px(52.0))
-                                        .h(px(52.0))
+                                        .w(px(48.0))
+                                        .h(px(48.0))
                                         .flex_none()
                                         .rounded_sm()
                                         .bg(rgb(BG_ELEVATED))
@@ -362,12 +392,14 @@ pub fn render(
                                             }
                                         }))
                                         .child(if let Some(decoded) = thumb {
-                                            img(decoded.render).size_full().into_any_element()
+                                            img(decoded.render)
+                                                .object_fit(gpui::ObjectFit::Cover)
+                                                .size_full()
+                                                .into_any_element()
                                         } else {
                                             div()
                                                 .text_xs()
                                                 .text_color(rgb(TEXT_MUTED))
-                                                .child("無")
                                                 .into_any_element()
                                         }),
                                 )
@@ -380,7 +412,7 @@ pub fn render(
                                         .cursor_pointer()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(3.0))
+                                        .gap(px(6.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             open_history_circle(
                                                 this,
@@ -409,7 +441,12 @@ pub fn render(
                                                         .child(event_date),
                                                 )
                                                 .when(!place.is_empty(), |el| {
-                                                    el.child(badge(place, rgb(ACCENT)))
+                                                    el.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(TEXT_MUTED))
+                                                            .child(place),
+                                                    )
                                                 }),
                                         )
                                         .child(
@@ -418,7 +455,7 @@ pub fn render(
                                                 .flex_wrap()
                                                 .items_center()
                                                 .gap_2()
-                                                .child(badge(match_kind, rgb(TEXT_SECONDARY)))
+                                                .child(history_badge(match_kind))
                                                 .when(!matched_text.is_empty(), |el| {
                                                     el.child(
                                                         div()
@@ -435,16 +472,16 @@ pub fn render(
                                                     .flex()
                                                     .flex_wrap()
                                                     .items_center()
-                                                    .gap_1()
+                                                    .mt_2()
+                                                    .pl_1()
+                                                    .gap(px(6.0))
                                                     .children(matched_titles.into_iter().map(
                                                         |title| {
                                                             div()
                                                                 .px_2()
-                                                                .py(px(1.0))
-                                                                .rounded_sm()
-                                                                .bg(rgb(BG_ELEVATED))
-                                                                .border_1()
-                                                                .border_color(rgb(BORDER_SUBTLE))
+                                                                .py_1()
+                                                                .rounded(px(4.0))
+                                                                .bg(rgb(BG_HOVER))
                                                                 .text_xs()
                                                                 .text_color(rgb(TEXT_SECONDARY))
                                                                 .child(title)
@@ -454,48 +491,32 @@ pub fn render(
                                         }),
                                 )
                                 .child(
-                                    // 右側操作: インライン展開 ▶/▼ + イベントを開く
-                                    div()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            btn(
-                                                ("hist-expand", row_idx),
-                                                if is_expanded { "▼" } else { "▶" },
-                                            )
-                                            .px_2()
-                                            .text_xs()
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    if !this
-                                                        .state
-                                                        .expanded_history_keys
-                                                        .remove(&expand_key_for_btn)
-                                                    {
-                                                        this.state
-                                                            .expanded_history_keys
-                                                            .insert(expand_key_for_btn.clone());
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            btn(("hist-open", row_idx), "開く").text_xs().on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    open_history_circle(
-                                                        this,
-                                                        &dir_name,
-                                                        &circle_name,
-                                                        cx,
-                                                    );
-                                                }),
-                                            ),
-                                        ),
+                                    btn(
+                                        ("hist-expand", row_idx),
+                                        if is_expanded { "▼" } else { "▶" },
+                                    )
+                                    .w(px(36.0))
+                                    .flex_none()
+                                    .rounded_lg()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_sm()
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if !this
+                                                .state
+                                                .expanded_history_keys
+                                                .remove(&expand_key_for_btn)
+                                            {
+                                                this.state
+                                                    .expanded_history_keys
+                                                    .insert(expand_key_for_btn.clone());
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
                                 ),
                         )
                         .when(is_expanded, |el| el.child(render_item_rows(&hit)))
@@ -505,14 +526,18 @@ pub fn render(
 
             panel()
                 .id(("hist-group", group_idx))
+                .flex_none()
+                .rounded_xl()
+                .bg(rgb(BG_ELEVATED))
+                .border_color(rgb(BORDER_STRONG))
                 .overflow_hidden()
                 .flex()
                 .flex_col()
                 .child(
                     div()
-                        .px_3()
-                        .py_2()
-                        .bg(rgb(BG_ELEVATED))
+                        .px_4()
+                        .py_3()
+                        .bg(rgb(BG_SURFACE))
                         .flex()
                         .flex_wrap()
                         .items_center()
@@ -526,8 +551,8 @@ pub fn render(
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_base()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(rgb(TEXT_PRIMARY))
                                         .child(circle_title),
                                 )
@@ -545,8 +570,8 @@ pub fn render(
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(badge(score_label, rgb(score_color)))
-                                .child(badge(format!("{event_count}イベント"), rgb(ACCENT))),
+                                .child(history_badge(score_label))
+                                .child(history_badge(format!("{event_count}イベント"))),
                         ),
                 )
                 .children(event_rows)
@@ -554,132 +579,71 @@ pub fn render(
         })
         .collect();
 
-    div()
-        .size_full()
+    let form = div()
+        .p_4()
+        .rounded_xl()
+        .bg(rgb(BG_ELEVATED))
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
         .flex()
         .flex_col()
-        .bg(rgb(BG_BASE))
         .child(
             div()
-                .p_4()
-                .bg(rgb(BG_SURFACE))
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .mb_2()
+                .text_color(rgb(TEXT_SECONDARY))
+                .child("本タイトル / サークル名"),
+        )
+        .child(
+            div()
                 .flex()
-                .flex_col()
                 .gap_2()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child("過去出展検索"),
-                                )
-                                .child(help_trigger(
-                                    "help-history-search",
-                                    HELP_HISTORY_SEARCH,
-                                    cx,
-                                )),
-                        )
-                        .child(badge("ローカル検索", rgb(ACCENT))),
+                        .flex_1()
+                        .min_w_0()
+                        .child(app.history_search_input.clone()),
                 )
                 .child(
-                    div()
+                    btn_primary("btn-run-history-search", "検索")
+                        .px_5()
+                        .py_2()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child("本タイトル / サークル名"),
-                        )
-                        .child(div().flex_1().min_w_0().child(app.history_search_input.clone()))
-                        .child(btn_primary("btn-run-history-search", "検索").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                let query = this.history_search_input.read(cx).text().to_string();
-                                this.state.expanded_history_keys.clear();
-                                this.state.run_history_search(&query);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(btn("btn-clear-history", "クリア").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.history_search_input.update(cx, |i, cx| i.clear(cx));
-                                this.state.history_result = None;
-                                this.state.history_error = None;
-                                this.state.expanded_history_keys.clear();
-                                cx.notify();
-                            },
-                        ))),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if app.state.history_error.is_some() {
-                            rgb(DANGER)
-                        } else {
-                            rgb(TEXT_SECONDARY)
-                        })
-                        .child(summary_text),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let query = this.history_search_input.read(cx).text().to_string();
+                            this.state.expanded_history_keys.clear();
+                            this.state.run_history_search(&query);
+                            cx.notify();
+                        })),
                 ),
         )
         .child(
             div()
-                .flex_1()
-                .min_h_0()
-                .bg(rgb(BG_BASE))
-                .child(if group_cards.is_empty() {
-                    div()
-                        .p_6()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(if app.state.history_result.is_some() {
-                                    "候補が見つかりませんでした"
-                                } else {
-                                    "検索語を入力して Enter または「検索」を押してください"
-                                }),
-                        )
-                        .when(app.state.history_result.is_some(), |el| {
-                            el.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child("短い語にする、記号を外す、サークル名と本タイトルを入れ替える、などを試してください。"),
-                            )
-                        })
-                        .into_any_element()
-                } else {
-                    div()
-                        .id("history-results-scroll")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .children(group_cards)
-                        .into_any_element()
-                }),
-        )
-        .into_any_element()
+                .text_xs()
+                .mt_1()
+                .text_color(rgb(TEXT_MUTED))
+                .child("記号・空白を除いて2文字以上入力してください。"),
+        );
+    div().id("history-results-scroll").size_full().overflow_y_scroll().p_4()
+        .bg(rgb(BG_BASE)).flex().flex_col().items_center()
+        .child(div().w_full().max_w(gpui::rems(64.)).pb_10().flex_none().flex().flex_col()
+            .child(div().flex().justify_between().items_start().gap_4().mb_4()
+                .child(div().flex().gap_2().items_center()
+                    .child(div().text_xl().pt_2().pb_1().font_weight(gpui::FontWeight::SEMIBOLD).child("過去出展検索"))
+                    .child(help_trigger("help-history-search", HELP_HISTORY_SEARCH, cx)))
+                .child(div().mt_2().px_3().py_1().text_xs().text_color(rgb(TEXT_SECONDARY)).bg(rgb(0x2a2f3e)).border_1().border_color(rgb(BORDER_STRONG)).rounded_full().child("ローカル検索")))
+            .child(form)
+            .child(div().px_1().py_3().min_h(px(40.0)).text_xs()
+                .text_color(rgb(if app.state.history_error.is_some(){DANGER}else{TEXT_MUTED}))
+                .child(summary_text))
+            .when(group_cards.is_empty() && app.state.history_result.is_some(), |el| el.child(
+                div().flex().flex_col().items_center().px_5().py_10().gap_2()
+                    .bg(rgb(BG_SURFACE)).rounded_xl().border_1().border_color(rgb(BORDER_STRONG))
+                    .child(div().font_weight(gpui::FontWeight::BOLD).child("候補が見つかりませんでした"))
+                    .child(div().text_color(rgb(TEXT_MUTED)).child("短い語にする、記号を外す、サークル名と本タイトルを入れ替える、などを試してください。"))))
+            .child(div().flex().flex_col().gap_3().children(group_cards)))
 }
 
 fn open_history_circle(

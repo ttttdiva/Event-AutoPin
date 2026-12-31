@@ -17,6 +17,7 @@ const testCases = [
   ["lib/settings-store-model.test.ts", "runSettingsStoreModelTests"],
   ["lib/database-core.test.ts", "runDatabaseCoreTests"],
   ["lib/database-catalog.test.js", "runDatabaseCatalogTests"],
+  ["lib/catalog-refs.test.js", "runCatalogRefsTests"],
   ["lib/database-single-event-sync.test.js", "runDatabaseSingleEventSyncTests"],
   ["lib/database-filesystem.test.ts"],
   ["lib/database-instrumentation.test.ts"],

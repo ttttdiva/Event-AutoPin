@@ -76,6 +76,7 @@ pub fn backup_targets(root: &DataRoot) -> StoreResult<Vec<(String, PathBuf)>> {
     }
     for path in [
         root.circle_master_json(),
+        root.catalog_links_json(),
         root.config_yaml(),
         root.desktop_config_json(),
         root.dotenv(),
@@ -205,6 +206,7 @@ pub fn verify_backup(dir: &Path) -> StoreResult<BackupManifest> {
             "config.yaml"
                 | ".env"
                 | "circle_master.json"
+                | "catalog_links.json"
                 | "desktop.config.json"
                 | "learned_patterns/site_patterns.json"
         ) || matches!(parts.as_slice(),["events",name,"event.json"] if !name.starts_with('.') && !name.ends_with([' ','.']) && !name.contains(':'));

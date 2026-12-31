@@ -1,7 +1,8 @@
 //! 起動を続けられないときに出す小さな通知ウィンドウ（多重起動の拒否など）。
 //! 利用者が読んでから閉じるまで残る。主画面は開かない。
 
-use gpui::{Context, IntoElement, Render, Window, div, prelude::*, px, rgb};
+use crate::theme::rgb;
+use gpui::{Context, IntoElement, Render, Window, div, prelude::*, px};
 
 use crate::theme::{
     BG_BASE, BG_SURFACE, BORDER_SUBTLE, DANGER, FONT_UI, TEXT_PRIMARY, TEXT_SECONDARY, btn_primary,

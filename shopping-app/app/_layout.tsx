@@ -9,12 +9,12 @@ import * as SplashScreen from "expo-splash-screen";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
+import AppUpdateModal from "@/components/AppUpdateModal";
 import { KeyboardViewport } from "@/components/KeyboardLayout";
 import { getColors } from "@/constants/Colors";
 import { EventProvider } from "@/lib/event-context";
 import { ThemeProvider, useTheme } from "@/lib/theme-context";
 import { PriorityColorProvider } from "@/lib/priority-color-context";
-import { checkForUpdate, showUpdateAlert } from "@/lib/update-service";
 import {
   __sqlMetricsDevOnly,
   installDevPerformanceBridge,
@@ -47,15 +47,7 @@ export default function RootLayout() {
     if (error) throw error;
   }, [error]);
 
-  useEffect(() => {
-    if (loaded && themeHydrated) {
-      checkForUpdate().then((result) => {
-        if (result.available) {
-          showUpdateAlert(result);
-        }
-      });
-    }
-  }, [loaded, themeHydrated]);
+  void themeHydrated;
 
   if (!loaded) {
     return null;
@@ -86,6 +78,7 @@ function RootLayoutNav() {
               <Stack.Screen name="(tabs)" />
               <Stack.Screen name="event/[id]" />
             </Stack>
+            <AppUpdateModal />
           </EventProvider>
         </PriorityColorProvider>
       </View>

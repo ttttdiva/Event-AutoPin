@@ -39,6 +39,12 @@ impl DataRoot {
         self.root.join("desktop.config.json")
     }
 
+    /// 48 の通知に正しいイベントUIDが付かない投稿を、40 で人が確定した対応。
+    /// 正規ユーザーデータ（派生物 `.runtime/eap` ではない）。
+    pub fn catalog_links_json(&self) -> PathBuf {
+        self.root.join("catalog_links.json")
+    }
+
     pub fn dotenv(&self) -> PathBuf {
         self.root.join(".env")
     }

@@ -1,23 +1,24 @@
 //! タブ 2: サークルリスト編集（`uniform_list` 仮想化・優先度カラー行・直接編集＋自動保存・頒布物展開パネル）。
 
-use std::path::PathBuf;
+#[path = "circle_grid.rs"]
+mod grid;
+pub use grid::GridFields;
 
+use crate::theme::rgb;
 use eap_core::purchase::PurchaseStatus;
-use eap_core::row_theme::{PRIORITY_OPTIONS, Scheme, priority_option, row_theme, status_colors};
+use eap_core::row_theme::{priority_option, row_theme, status_colors};
 use gpui::{
-    ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Window, div, img, prelude::*,
-    px, rgb, uniform_list,
+    ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent, Window, div, img,
+    prelude::*, px, uniform_list,
 };
 use serde_json::Value;
 
 use crate::app::EventAutoPinApp;
-use crate::state::{
-    ActiveTab, CatalogFilter, CircleFilter, ContextMenuAction, ContextMenuItem, MapMode,
-};
+use crate::state::{CatalogFilter, CircleFilter, ContextMenuAction, ContextMenuItem};
 use crate::theme::{
-    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SELECTED, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE,
-    DANGER, SKIPPED, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn,
-    btn_danger, btn_primary, choice_chip, priority_color_rgb, row_gradient, status_color,
+    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER,
+    SKIPPED, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger,
+    btn_primary, choice_chip, priority_color_rgb, row_gradient, status_color,
 };
 
 const CIRCLE_GENRES: [&str; 8] = [
@@ -42,7 +43,137 @@ const ITEM_CATEGORIES: [&str; 8] = [
     "その他",
 ];
 
-const CIRCLES_HELP_TEXT: &str = "↑/↓: サークル移動 / Enter: 詳細・頒布物パネルを開閉 / 優先度クリック→1〜4: 即時変更 / 行を右クリック: 挿入・欠席・要再確認・マップ配置・削除 / 入力内容は自動で保存されます（Ctrl+S で即時保存）。";
+pub fn configure_inputs(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) {
+    for field in [
+        &app.circle_hall_input,
+        &app.circle_space_input,
+        &app.circle_name_input,
+        &app.circle_genre_input,
+        &app.circle_penname_input,
+        &app.circle_memo_input,
+        &app.circle_extra.link,
+        &app.circle_extra.tags,
+        &app.item_edit_name,
+        &app.item_edit_price,
+        &app.item_edit_description,
+    ] {
+        field.update(cx, |input, _| input.compact_cell());
+    }
+}
+
+fn css(n: f32) -> gpui::Rems {
+    gpui::rems(n / 16.)
+}
+
+fn field_face(value: String) -> gpui::Div {
+    div()
+        .w_full()
+        .h(css(22.))
+        .rounded(css(4.))
+        .bg(rgb(BG_ELEVATED))
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
+        .text_sm()
+        .text_color(rgb(TEXT_PRIMARY))
+        .truncate()
+        .child(value.replace(['\n', '\r'], " "))
+}
+
+fn filter_menu(
+    id: impl Into<gpui::SharedString>,
+    label: String,
+    options: Vec<String>,
+    window: &mut Window,
+    cx: &mut Context<EventAutoPinApp>,
+    choose: impl Fn(&mut EventAutoPinApp, usize, &mut Context<EventAutoPinApp>) + 'static,
+) -> impl IntoElement {
+    let id = id.into();
+    let compact = id.starts_with("row-genre-");
+    let state = window.use_keyed_state(id.clone(), cx, |_, _| None::<gpui::Point<gpui::Pixels>>);
+    let pos = *state.read(cx);
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+    let measure = bounds.clone();
+    let toggle = state.clone();
+    let close = state.clone();
+    let choose = std::rc::Rc::new(choose);
+    div()
+        .id(id.clone())
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .text_xs()
+        .gap_2()
+        .px_2()
+        .py(css(3.))
+        .rounded(css(4.))
+        .bg(rgb(BG_ELEVATED))
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
+        .cursor_pointer()
+        .when(compact, |d| {
+            d.w_full().gap_0().px_1().py(css(2.)).text_size(css(12.8))
+        })
+        .child(div().min_w_0().truncate().child(label))
+        .child("⌄")
+        .child(
+            gpui::canvas(
+                move |rect, _, _| measure.set(Some(rect.bottom_left())),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.stop_propagation();
+            toggle.update(cx, |value, _| {
+                *value = if value.is_none() { bounds.get() } else { None }
+            });
+            cx.notify();
+        }))
+        .when_some(pos, |d, pos| {
+            d.child(gpui::deferred(
+                gpui::anchored().position(pos).snap_to_window().child(
+                    div()
+                        .id((id.clone(), 0usize))
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .w(css(if id.as_ref() == "genre-select" || compact {
+                            80.
+                        } else {
+                            180.
+                        }))
+                        .bg(rgb(BG_ELEVATED))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
+                        .max_h(css(300.))
+                        .overflow_y_scroll()
+                        .on_mouse_down_out(cx.listener(move |_, _, _, cx| {
+                            close.update(cx, |v, _| *v = None);
+                            cx.notify();
+                        }))
+                        .children(options.into_iter().enumerate().map(|(i, option)| {
+                            let state = state.clone();
+                            let choose = choose.clone();
+                            div()
+                                .id((id.clone(), i + 1))
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .hover(|s| s.bg(rgb(BG_HOVER)))
+                                .child(option)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    choose(this, i, cx);
+                                    state.update(cx, |v, _| *v = None);
+                                    cx.notify();
+                                }))
+                        })),
+                ),
+            ))
+        })
+}
 
 #[derive(Default)]
 struct DetailedBudget {
@@ -59,10 +190,34 @@ struct DetailedBudget {
 fn compute_detailed_budget(app: &EventAutoPinApp) -> DetailedBudget {
     let mut b = DetailedBudget {
         by_priority: [
-            (15, "最優先", eap_core::row_theme::priority_color(15), 0, 0),
-            (10, "高", eap_core::row_theme::priority_color(10), 0, 0),
-            (11, "中", eap_core::row_theme::priority_color(11), 0, 0),
-            (5, "低", eap_core::row_theme::priority_color(5), 0, 0),
+            (
+                15,
+                "最優先",
+                crate::theme::priority_color(&app.state.desktop_config, 15),
+                0,
+                0,
+            ),
+            (
+                10,
+                "高",
+                crate::theme::priority_color(&app.state.desktop_config, 10),
+                0,
+                0,
+            ),
+            (
+                11,
+                "中",
+                crate::theme::priority_color(&app.state.desktop_config, 11),
+                0,
+                0,
+            ),
+            (
+                5,
+                "低",
+                crate::theme::priority_color(&app.state.desktop_config, 5),
+                0,
+                0,
+            ),
         ],
         ..Default::default()
     };
@@ -105,48 +260,149 @@ fn compute_detailed_budget(app: &EventAutoPinApp) -> DetailedBudget {
     b
 }
 
-/// サークルの最初のおしながき画像（`item_images` または頒布物の `image`）のパスを返す。
-fn first_catalog_image_path(app: &EventAutoPinApp, circle_idx: usize) -> Option<(PathBuf, usize)> {
-    let loaded = app.state.current_event.as_ref()?;
-    let circle = loaded.document.circles().get(circle_idx)?;
-    let has_cut = app.state.circle_cut_path(circle_idx).is_some();
-    let mut count = 0usize;
-    let mut first_path: Option<PathBuf> = None;
+pub(crate) fn open_image(
+    app: &mut EventAutoPinApp,
+    idx: usize,
+    catalog: bool,
+    window: &mut Window,
+    cx: &mut Context<EventAutoPinApp>,
+) {
+    app.select_circle_index(idx, cx);
+    crate::image_paste::select(app, idx, catalog, window, cx);
+    let cut = app.state.circle_cut_path(idx);
+    if catalog {
+        let first = usize::from(cut.is_some());
+        if app.state.circle_images(idx).len() > first {
+            app.open_circle_viewer(idx, first, cx);
+            return;
+        }
+    } else if let Some(path) = cut {
+        app.open_single_image_viewer("サークルカット".into(), path, cx);
+        return;
+    }
+    crate::image_paste::pick(app, cx);
+}
 
-    if let Some(arr) = circle.array("item_images") {
-        for val in arr {
-            let rel = match val {
-                Value::String(s) => s.as_str(),
-                Value::Object(obj) => obj.get("path").and_then(Value::as_str).unwrap_or(""),
-                _ => "",
-            };
-            if !rel.is_empty() {
-                let p = loaded.entry.dir.join(rel);
-                if p.is_file() {
-                    if first_path.is_none() {
-                        first_path = Some(p);
-                    }
-                    count += 1;
+fn image_cell(
+    app: &EventAutoPinApp,
+    idx: usize,
+    catalog: bool,
+    width: f32,
+    height: f32,
+    image_edge: u32,
+    cx: &mut Context<EventAutoPinApp>,
+) -> impl IntoElement {
+    let cut = app.state.circle_cut_path(idx);
+    let paths = if catalog {
+        app.state
+            .circle_images(idx)
+            .into_iter()
+            .skip(usize::from(cut.is_some()))
+            .map(|im| im.path)
+            .collect::<Vec<_>>()
+    } else {
+        cut.into_iter().collect()
+    };
+    let empty = paths.is_empty();
+    let stacked = paths.len() > 1;
+    let box_width = (width - if stacked { 12. } else { 0. }).min(height * 1.6);
+    let layers = paths
+        .into_iter()
+        .take(4)
+        .enumerate()
+        .rev()
+        .filter_map(|(i, path)| {
+            let frame = app.request_image(&path, image_edge, cx)?;
+            let offset = i as f32;
+            let ratio = frame.orig_width.max(1) as f32 / frame.orig_height.max(1) as f32;
+            let w = box_width.min(height * ratio);
+            let h = w / ratio;
+            let x = (box_width - w) / 2.;
+            let y = (height - h) / 2.;
+            Some(
+                div()
+                    .absolute()
+                    .left(css(x + offset * 2.))
+                    .top(css(y - offset))
+                    .w(css(w))
+                    .h(css(h))
+                    .group_hover("image-stack", move |s| {
+                        s.left(css(x + offset * 5.)).top(css(y - offset * 2.))
+                    })
+                    .child(
+                        img(frame.render)
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Contain)
+                            .rounded_sm(),
+                    ),
+            )
+        })
+        .collect::<Vec<_>>();
+    div()
+        .id((if catalog { "row-catalog" } else { "row-cut" }, idx))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .group("image-stack")
+        .rounded_sm()
+        .w(css(width))
+        .h(css(height))
+        .hover(|s| s.bg(rgb(0x3b82f6).opacity(0.2)))
+        .on_click(cx.listener(move |app, _, window, cx| {
+            cx.stop_propagation();
+            open_image(app, idx, catalog, window, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |app, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                app.select_circle_index(idx, cx);
+                crate::image_paste::select(app, idx, catalog, window, cx);
+                let mut items = Vec::new();
+                if !empty {
+                    items.push(ContextMenuItem {
+                        label: "拡大表示".into(),
+                        action: ContextMenuAction::CircleImageOpen(idx, catalog),
+                        danger: false,
+                    });
                 }
-            }
-        }
-    }
-    if first_path.is_none() {
-        for item in circle.items() {
-            if let Some(rel) = item.raw().get("image").and_then(Value::as_str)
-                && !rel.is_empty()
-            {
-                let p = loaded.entry.dir.join(rel);
-                if p.is_file() {
-                    first_path = Some(p);
-                    count += 1;
-                    break;
+                items.push(ContextMenuItem {
+                    label: "画像を差し替え".into(),
+                    action: ContextMenuAction::CircleImagePick(idx, catalog),
+                    danger: false,
+                });
+                if !empty {
+                    items.push(ContextMenuItem {
+                        label: "画像参照を削除（ファイルは保持）".into(),
+                        action: ContextMenuAction::CircleImageRemove(idx, catalog),
+                        danger: true,
+                    });
                 }
-            }
-        }
-    }
-    let _ = has_cut;
-    first_path.map(|p| (p, count))
+                app.open_context_menu((ev.position.x.into(), ev.position.y.into()), items, cx);
+            }),
+        )
+        .when(empty, |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_center()
+                    .line_height(css(16.))
+                    .child("クリックで\n選択"),
+            )
+        })
+        .when(!empty, |d| {
+            d.child(
+                div()
+                    .relative()
+                    .w(css(
+                        (width - if stacked { 12. } else { 0. }).min(height * 1.6)
+                    ))
+                    .h(css(height))
+                    .children(layers),
+            )
+        })
 }
 
 fn format_yen(yen: i64) -> String {
@@ -169,7 +425,7 @@ fn format_yen(yen: i64) -> String {
 
 pub fn render(
     app: &mut EventAutoPinApp,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
     if app.state.current_event.is_none() {
@@ -191,39 +447,26 @@ pub fn render(
         .current_event
         .as_ref()
         .map_or(0, |ev| ev.document.circles().len());
-    let summary = app
-        .state
-        .current_event
-        .as_ref()
-        .map(|ev| ev.document.summary())
-        .unwrap_or_default();
+
     let detailed_budget = compute_detailed_budget(app);
 
-    // 現在のイベントに存在するジャンル一覧 + プリセット
-    let mut genres: Vec<String> = CIRCLE_GENRES
-        .iter()
-        .filter(|g| !g.is_empty())
-        .map(|g| (*g).to_string())
-        .collect();
+    let mut genres = Vec::new();
     if let Some(loaded) = &app.state.current_event {
-        for c in loaded.document.circles() {
-            let g = app
-                .state
-                .circle_master_flags(c.name(), c.penname())
-                .1
-                .trim()
-                .to_string();
-            if !g.is_empty() && !genres.contains(&g) {
-                genres.push(g);
+        for circle in loaded.document.circles() {
+            let genre = app.state.display_genre(circle);
+            if !genre.is_empty() && !genres.contains(&genre) {
+                genres.push(genre);
             }
         }
+        genres.sort();
     }
 
-    let (row_h, thumb_px) = match app.state.thumb_scale {
-        0 => (54.0_f32, 36.0_f32),
-        2 => (82.0_f32, 62.0_f32),
-        _ => (66.0_f32, 46.0_f32),
-    };
+    // 旧版の IMG_SIZE_VALUES と td の上下 4px・下罫線 1px。
+    let scale = f32::from(1u8 << app.state.thumb_scale.min(2));
+    let image_edge = (128. * scale * f32::from(window.rem_size()) / 16.).ceil() as u32;
+    let widths = grid::column_widths(app);
+    let thumb_h = 40.0 * scale;
+    let row_h = thumb_h.max(42.) + 9.0;
 
     let list_indices = filtered_indices.clone();
     let expanded_idx = app
@@ -251,491 +494,378 @@ pub fn render(
         (2, PurchaseStatus::CouldntBuy),
         (3, PurchaseStatus::Skipped),
     ];
+    let expanded_panel = expanded_idx.and_then(|idx| {
+        list_indices
+            .iter()
+            .position(|&i| i == idx)
+            .map(|pos| (pos + 1, idx))
+    });
+    let panel_items = expanded_panel
+        .and_then(|(_, idx)| {
+            app.state
+                .current_event
+                .as_ref()?
+                .document
+                .circles()
+                .get(idx)
+        })
+        .map_or(0, |circle| circle.item_count().max(1));
 
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .bg(rgb(BG_BASE))
-        .child(
-            // 上部コントロール領域（イベントメモ・フィルタバー・予算パネル・新規追加フォーム）
-            div()
-                .flex_none()
-                .px_3()
-                .py_2()
-                .bg(rgb(BG_SURFACE))
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    // 1行目: 検索・イベントメモ開閉・予算開閉・サイズ・お気に入り順・+追加・?ヘルプ
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(200.0))
-                                .child(app.circle_search_input.clone()),
-                        )
-                        .child(
-                            choice_chip(
-                                "btn-toggle-event-memo",
-                                if app.state.event_memo_expanded {
-                                    "▼ イベントメモ"
-                                } else {
-                                    "▶ イベントメモ"
-                                },
-                                app.state.event_memo_expanded,
-                            )
+    let extra_rows = grid::panel_slots(panel_items, row_h);
+
+    let controls =
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG_BASE))
+            .p_4()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .py_2()
+                    .child("サークルリスト編集"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(BG_SURFACE))
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgb(BORDER_STRONG))
+                    .child(
+                        div()
+                            .id("toggle-event-memo")
+                            .py_1()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .cursor_pointer()
+                            .child(if app.state.event_memo_expanded {
+                                "▼ イベントメモ"
+                            } else {
+                                "▶ イベントメモ"
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.event_memo_expanded = !this.state.event_memo_expanded;
                                 cx.notify();
                             })),
-                        )
-                        .child(
-                            choice_chip(
-                                "btn-toggle-budget-panel",
-                                format!(
-                                    "{} 予算 {} (残 {})",
-                                    if app.state.budget_panel_expanded {
-                                        "▼"
-                                    } else {
-                                        "▶"
-                                    },
-                                    format_yen(detailed_budget.planned),
-                                    format_yen(detailed_budget.remaining)
-                                ),
-                                app.state.budget_panel_expanded,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.budget_panel_expanded =
-                                    !this.state.budget_panel_expanded;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            choice_chip(
-                                "btn-fav-sort",
-                                if app.state.favorite_sort {
-                                    "★ お気に入り順"
-                                } else {
-                                    "☆ お気に入り順"
-                                },
-                                app.state.favorite_sort,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.favorite_sort = !this.state.favorite_sort;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            btn(
-                                "btn-thumb-scale",
-                                match app.state.thumb_scale {
-                                    0 => "画像: 小",
-                                    2 => "画像: 大",
-                                    _ => "画像: 中",
-                                },
-                            )
-                            .px_2()
-                            .py(px(2.0))
-                            .text_xs()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.thumb_scale = (this.state.thumb_scale + 1) % 3;
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            btn_primary("btn-toggle-add-circle", "+ サークル追加")
-                                .px_2()
-                                .py(px(3.0))
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_add_circle_form = !this.show_add_circle_form;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
+                    )
+                    .when(app.state.event_memo_expanded, |d| {
+                        d.child(
                             div()
-                                .id("circles-help-trigger")
-                                .w(px(22.0))
-                                .h(px(22.0))
-                                .rounded_full()
+                                .h(css(66.))
+                                .mb_2()
                                 .bg(rgb(BG_ELEVATED))
-                                .border_1()
-                                .border_color(rgb(BORDER_STRONG))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_help_popover(CIRCLES_HELP_TEXT, cx);
-                                }))
-                                .child("?"),
-                        ),
-                )
-                .when(app.state.event_memo_expanded, |el| {
-                    el.child(
+                                .rounded_sm()
+                                .child(app.edit_event_memo.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(css(4.))
+                    .py_1()
+                    .when(
+                        app.state
+                            .desktop_config
+                            .extra
+                            .get("globalSearchEnabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            || !query.is_empty(),
+                        |d| d.child(div().w(css(150.)).child(app.circle_search_input.clone())),
+                    )
+                    .child(filter_menu(
+                        "genre-select",
+                        app.state
+                            .genre_filter
+                            .clone()
+                            .unwrap_or_else(|| "ジャンル".into()),
+                        std::iter::once("ジャンル".to_string())
+                            .chain(genres.clone())
+                            .collect(),
+                        window,
+                        cx,
+                        move |app, i, _| {
+                            app.state.genre_filter =
+                                i.checked_sub(1).and_then(|j| genres.get(j)).cloned();
+                        },
+                    ))
+                    .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("色"))
+                    .children(
+                        prio_filter_items
+                            .into_iter()
+                            .map(|(slot, prio_val, label)| {
+                                let active = app.state.priority_filters[slot];
+                                let pcolor =
+                                    priority_color_rgb(&app.state.desktop_config, prio_val);
+                                div()
+                                    .id(("prio-filter", slot))
+                                    .px(css(6.0))
+                                    .py(css(2.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .border_color(if active { pcolor } else { rgb(BORDER_SUBTLE) })
+                                    .bg(if active {
+                                        pcolor.opacity(0.18)
+                                    } else {
+                                        rgb(BG_ELEVATED)
+                                    })
+                                    .opacity(if active { 1.0 } else { 0.45 })
+                                    .flex()
+                                    .items_center()
+                                    .gap(css(4.0))
+                                    .text_xs()
+                                    .text_color(pcolor)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.state.priority_filters[slot] =
+                                            !this.state.priority_filters[slot];
+                                        cx.notify();
+                                    }))
+                                    .child(div().w(css(7.0)).h(css(7.0)).rounded_full().bg(pcolor))
+                                    .child(label)
+                            }),
+                    )
+                    .child(
                         div()
-                            .p_2()
-                            .rounded_md()
-                            .bg(rgb(BG_ELEVATED))
+                            .ml_2()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("状態"),
+                    )
+                    .child(
+                        choice_chip(
+                            "btn-check-except-skipped",
+                            "見送り以外",
+                            exclude_skipped_active,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.set_check_filters_except_skipped();
+                            cx.notify();
+                        })),
+                    )
+                    .children(check_filter_items.into_iter().map(|(slot, st)| {
+                        let active = app.state.check_filters[slot];
+                        let scolor = status_color(st);
+                        div()
+                            .id(("check-filter", slot))
+                            .px(css(6.0))
+                            .py(css(2.0))
+                            .rounded_sm()
+                            .cursor_pointer()
                             .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_color(if active { scolor } else { rgb(BORDER_SUBTLE) })
+                            .bg(if active {
+                                scolor.opacity(0.18)
+                            } else {
+                                rgb(BG_ELEVATED)
+                            })
+                            .opacity(if active { 1.0 } else { 0.45 })
+                            .text_xs()
+                            .text_color(scolor)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.check_filters[slot] = !this.state.check_filters[slot];
+                                cx.notify();
+                            }))
+                            .child(st.label())
+                    }))
+                    .child(filter_menu(
+                        "catalog-select",
+                        app.state.catalog_filter.label().into(),
+                        CatalogFilter::ALL
+                            .into_iter()
+                            .map(|f| f.label().to_owned())
+                            .chain(
+                                ["ピン未配置", "欠席のみ", "条件クリア", "サークル追加"]
+                                    .map(str::to_owned),
+                            )
+                            .collect(),
+                        window,
+                        cx,
+                        |this, i, cx| match i {
+                            0..=7 => {
+                                this.state.catalog_filter = CatalogFilter::ALL[i];
+                                this.state.circle_filter = CircleFilter::All;
+                            }
+                            8 => this.state.circle_filter = CircleFilter::Unpinned,
+                            9 => this.state.circle_filter = CircleFilter::Absent,
+                            10 => {
+                                this.state.circle_filter = CircleFilter::All;
+                                this.state.genre_filter = None;
+                                this.state.catalog_filter = CatalogFilter::All;
+                                this.state.priority_filters = [true; 4];
+                                this.state.check_filters = [true; 4];
+                                this.circle_search_input.update(cx, |i, cx| i.clear(cx));
+                            }
+                            _ => this.show_add_circle_form = true,
+                        },
+                    ))
+                    .when(has_active_filter, |d| {
+                        d.child(div().text_xs().child(format!(
+                            "{}/{}",
+                            filtered_indices.len(),
+                            total_circles
+                        )))
+                    })
+                    .child(
+                        div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child("イベントメモ"),
-                            )
-                            .child(div().flex_1().child(app.edit_event_memo.clone())),
-                    )
-                })
-                .when(app.state.budget_panel_expanded, |el| {
-                    el.child(
-                        div()
-                            .p_2()
-                            .rounded_md()
-                            .bg(rgb(BG_ELEVATED))
-                            .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_4()
-                                    .text_xs()
-                                    .child(budget_stat(
-                                        "リスト総額",
-                                        format_yen(detailed_budget.list_total),
-                                        TEXT_PRIMARY,
-                                    ))
-                                    .child(budget_stat(
-                                        "予定",
-                                        format_yen(detailed_budget.planned),
-                                        ACCENT,
-                                    ))
-                                    .child(budget_stat(
-                                        "購入済み",
-                                        format_yen(detailed_budget.bought),
-                                        SUCCESS,
-                                    ))
-                                    .child(budget_stat(
-                                        "買えなかった",
-                                        format_yen(detailed_budget.couldnt_buy),
-                                        DANGER,
-                                    ))
-                                    .child(budget_stat(
-                                        "見送り",
-                                        format_yen(detailed_budget.skipped),
-                                        SKIPPED,
-                                    ))
-                                    .child(budget_stat(
-                                        "残り",
-                                        format_yen(detailed_budget.remaining),
-                                        WARNING,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_3()
-                                    .text_xs()
-                                    .children(detailed_budget.by_priority.into_iter().map(
-                                        |(_, label, color, yen, cnt)| {
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .w(px(8.0))
-                                                        .h(px(8.0))
-                                                        .rounded_full()
-                                                        .bg(rgb(color)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_color(rgb(TEXT_SECONDARY))
-                                                        .child(format!(
-                                                            "{label}: {} ({cnt}件)",
-                                                            format_yen(yen)
-                                                        )),
-                                                )
-                                        },
-                                    )),
-                            ),
-                    )
-                })
-                .child(
-                    // 2行目: 優先度色フィルタ・状態フィルタ・カタログ/属性フィルタ・件数表示
+                            .gap(css(2.))
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("画像:")
+                            .children(["1x", "2x", "4x"].into_iter().enumerate().map(
+                                |(i, label)| {
+                                    let active = app.state.thumb_scale as usize == i;
+                                    div()
+                                        .id(("thumb-size", i))
+                                        .px(css(6.))
+                                        .py(css(2.))
+                                        .rounded(css(4.))
+                                        .bg(rgb(if active { 0x155dfc } else { 0x2a2f3e }))
+                                        .text_color(rgb(if active {
+                                            0xffffff
+                                        } else {
+                                            TEXT_SECONDARY
+                                        }))
+                                        .cursor_pointer()
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            grid::set_scale(this, i as u8);
+                                            cx.notify();
+                                        }))
+                                },
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("toggle-budget")
+                    .flex_none()
+                    .flex()
+                    .justify_between()
+                    .px_2()
+                    .py(css(6.))
+                    .text_xs()
+                    .cursor_pointer()
+                    .child(if app.state.budget_panel_expanded {
+                        "▼ 予算"
+                    } else {
+                        "▶ 予算"
+                    })
+                    .child(format!(
+                        "予定 {} (残 {})",
+                        format_yen(detailed_budget.planned),
+                        format_yen(detailed_budget.remaining)
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.budget_panel_expanded = !this.state.budget_panel_expanded;
+                        cx.notify();
+                    })),
+            )
+            .when(app.state.budget_panel_expanded, |el| {
+                el.child(
                     div()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(BG_ELEVATED))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
                         .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
                         .gap_2()
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child("優先:"),
-                                )
-                                .children(prio_filter_items.into_iter().map(
-                                    |(slot, prio_val, label)| {
-                                        let active = app.state.priority_filters[slot];
-                                        let pcolor = priority_color_rgb(prio_val);
-                                        div()
-                                            .id(("prio-filter", slot))
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .border_1()
-                                            .border_color(if active {
-                                                pcolor
-                                            } else {
-                                                rgb(BORDER_SUBTLE)
-                                            })
-                                            .bg(if active {
-                                                pcolor.opacity(0.18)
-                                            } else {
-                                                rgb(BG_ELEVATED)
-                                            })
-                                            .opacity(if active { 1.0 } else { 0.45 })
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.0))
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.state.priority_filters[slot] =
-                                                    !this.state.priority_filters[slot];
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .w(px(7.0))
-                                                    .h(px(7.0))
-                                                    .rounded_full()
-                                                    .bg(pcolor),
-                                            )
-                                            .child(label)
-                                    },
+                                .gap_4()
+                                .text_xs()
+                                .child(budget_stat(
+                                    "リスト総額",
+                                    format_yen(detailed_budget.list_total),
+                                    TEXT_PRIMARY,
                                 ))
-                                .child(
-                                    div()
-                                        .ml_2()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child("状態:"),
-                                )
-                                .child(
-                                    choice_chip(
-                                        "btn-check-except-skipped",
-                                        "見送り以外",
-                                        exclude_skipped_active,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.state.set_check_filters_except_skipped();
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .children(check_filter_items.into_iter().map(|(slot, st)| {
-                                    let active = app.state.check_filters[slot];
-                                    let scolor = status_color(st);
-                                    div()
-                                        .id(("check-filter", slot))
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .border_1()
-                                        .border_color(if active {
-                                            scolor
-                                        } else {
-                                            rgb(BORDER_SUBTLE)
-                                        })
-                                        .bg(if active {
-                                            scolor.opacity(0.18)
-                                        } else {
-                                            rgb(BG_ELEVATED)
-                                        })
-                                        .opacity(if active { 1.0 } else { 0.45 })
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.check_filters[slot] =
-                                                !this.state.check_filters[slot];
-                                            cx.notify();
-                                        }))
-                                        .child(st.label())
-                                }))
-                                .child(
-                                    div()
-                                        .ml_2()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child("絞込:"),
-                                )
-                                .children(CatalogFilter::ALL.into_iter().map(|cf| {
-                                    let active = app.state.catalog_filter == cf;
-                                    choice_chip(("cat-filter", cf as usize), cf.label(), active)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.catalog_filter = cf;
-                                            cx.notify();
-                                        }))
-                                }))
-                                .child(
-                                    choice_chip(
-                                        "cfilter-unpinned",
-                                        "ピン未配置",
-                                        app.state.circle_filter == CircleFilter::Unpinned,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.circle_filter =
-                                            if this.state.circle_filter == CircleFilter::Unpinned {
-                                                CircleFilter::All
-                                            } else {
-                                                CircleFilter::Unpinned
-                                            };
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    choice_chip(
-                                        "cfilter-absent",
-                                        "欠席のみ",
-                                        app.state.circle_filter == CircleFilter::Absent,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.circle_filter =
-                                            if this.state.circle_filter == CircleFilter::Absent {
-                                                CircleFilter::All
-                                            } else {
-                                                CircleFilter::Absent
-                                            };
-                                        cx.notify();
-                                    })),
-                                )
-                                .when(has_active_filter, |d| {
-                                    d.child(
-                                        btn("btn-reset-circle-filters", "条件クリア")
-                                            .px_2()
-                                            .py(px(1.0))
-                                            .text_xs()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.state.circle_filter = CircleFilter::All;
-                                                this.state.genre_filter = None;
-                                                this.state.catalog_filter = CatalogFilter::All;
-                                                this.state.priority_filters = [true; 4];
-                                                this.state.check_filters = [true; 4];
-                                                this.circle_search_input
-                                                    .update(cx, |i, cx| i.clear(cx));
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
+                                .child(budget_stat(
+                                    "予定",
+                                    format_yen(detailed_budget.planned),
+                                    ACCENT,
+                                ))
+                                .child(budget_stat(
+                                    "購入済み",
+                                    format_yen(detailed_budget.bought),
+                                    SUCCESS,
+                                ))
+                                .child(budget_stat(
+                                    "買えなかった",
+                                    format_yen(detailed_budget.couldnt_buy),
+                                    DANGER,
+                                ))
+                                .child(budget_stat(
+                                    "見送り",
+                                    format_yen(detailed_budget.skipped),
+                                    SKIPPED,
+                                ))
+                                .child(budget_stat(
+                                    "残り",
+                                    format_yen(detailed_budget.remaining),
+                                    WARNING,
+                                )),
                         )
                         .child(
                             div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
                                 .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(format!(
-                                    "表示 {}/{} 件 | ピン {} | 買えた {} / 未 {}",
-                                    filtered_indices.len(),
-                                    total_circles,
-                                    summary.pins,
-                                    summary.circle_status.get(PurchaseStatus::Bought),
-                                    summary.circle_status.get(PurchaseStatus::NotYet),
+                                .children(detailed_budget.by_priority.into_iter().map(
+                                    |(_, label, color, yen, cnt)| {
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .w(css(8.0))
+                                                    .h(css(8.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(color)),
+                                            )
+                                            .child(div().text_color(rgb(TEXT_SECONDARY)).child(
+                                                format!("{label}: {} ({cnt}件)", format_yen(yen)),
+                                            ))
+                                    },
                                 )),
                         ),
                 )
-                .child(
-                    // 3行目: ジャンルフィルタチップ（横スクロールなしで折り返し）
+            })
+            .when(app.show_add_circle_form, |el| {
+                el.child(
                     div()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(BG_ELEVATED))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
                         .flex()
-                        .flex_wrap()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap_2()
+                        .child(div().flex_1().child(app.add_circle_name.clone()))
+                        .child(div().w(css(150.0)).child(app.add_circle_penname.clone()))
+                        .child(div().w(css(110.0)).child(app.add_circle_space.clone()))
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child("ジャンル:"),
-                        )
-                        .child(
-                            choice_chip(
-                                "genre-filter-all",
-                                "すべて",
-                                app.state.genre_filter.is_none(),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.genre_filter = None;
-                                cx.notify();
-                            })),
-                        )
-                        .children(genres.into_iter().enumerate().map(|(gi, g)| {
-                            let active = app.state.genre_filter.as_deref() == Some(g.as_str());
-                            let g_for_click = g.clone();
-                            choice_chip(("genre-filter", gi), g, active).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if this.state.genre_filter.as_deref()
-                                        == Some(g_for_click.as_str())
-                                    {
-                                        this.state.genre_filter = None;
-                                    } else {
-                                        this.state.genre_filter = Some(g_for_click.clone());
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                        })),
-                )
-                .when(app.show_add_circle_form, |el| {
-                    el.child(
-                        div()
-                            .p_2()
-                            .rounded_md()
-                            .bg(rgb(BG_ELEVATED))
-                            .border_1()
-                            .border_color(rgb(BORDER_STRONG))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().child(app.add_circle_name.clone()))
-                            .child(div().w(px(150.0)).child(app.add_circle_penname.clone()))
-                            .child(div().w(px(110.0)).child(app.add_circle_space.clone()))
-                            .child(btn_primary("btn-add-circle-submit", "追加").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            btn_primary("btn-add-circle-submit", "追加").on_click(cx.listener(
+                                |this, _, _, cx| {
                                     let name = this.add_circle_name.read(cx).text().to_string();
                                     let pen = this.add_circle_penname.read(cx).text().to_string();
                                     let sp = this.add_circle_space.read(cx).text().to_string();
@@ -743,8 +873,7 @@ pub fn render(
                                         Ok(idx) => {
                                             this.show_add_circle_form = false;
                                             this.add_circle_name.update(cx, |i, cx| i.clear(cx));
-                                            this.add_circle_penname
-                                                .update(cx, |i, cx| i.clear(cx));
+                                            this.add_circle_penname.update(cx, |i, cx| i.clear(cx));
                                             this.add_circle_space.update(cx, |i, cx| i.clear(cx));
                                             this.state.expanded_circle_index = Some(idx);
                                             this.sync_circle_inputs(cx);
@@ -754,667 +883,710 @@ pub fn render(
                                         Err(e) => this.state.set_error(format!("{e}")),
                                     }
                                     cx.notify();
-                                }),
-                            ))
-                            .child(btn("btn-add-circle-cancel", "閉じる").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.show_add_circle_form = false;
-                                    cx.notify();
                                 },
-                            ))),
-                    )
-                }),
+                            )),
+                        )
+                        .child(btn("btn-add-circle-cancel", "閉じる").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.show_add_circle_form = false;
+                                cx.notify();
+                            },
+                        ))),
+                )
+            });
+    let header = div()
+        .flex_none()
+        .w_full()
+        .py(css(6.))
+        .bg(rgb(BG_ELEVATED))
+        .border_b_1()
+        .border_color(rgb(BORDER_STRONG))
+        .flex()
+        .items_center()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(TEXT_SECONDARY))
+        .children(
+            widths
+                .into_iter()
+                .enumerate()
+                .map(|(i, w)| grid::header_cell(i, w, cx)),
         )
         .child(
-            // テーブル列ヘッダー（全幅・横スクロールなし）
             div()
+                .id("th-fav-sort")
+                .w(css(36.))
                 .flex_none()
-                .w_full()
-                .px_3()
-                .py(px(5.0))
-                .bg(rgb(BG_ELEVATED))
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .cursor_pointer()
+                .text_color(if app.state.favorite_sort {
+                    rgb(WARNING)
+                } else {
+                    rgb(TEXT_SECONDARY)
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.favorite_sort = !this.state.favorite_sort;
+                    cx.notify();
+                }))
+                .child(if app.state.favorite_sort {
+                    "★"
+                } else {
+                    "☆"
+                }),
+        );
+    let body = if list_indices.is_empty() {
+        div()
+            .p_6()
+            .text_sm()
+            .text_color(rgb(TEXT_MUTED))
+            .child("条件に一致するサークルがありません")
+            .into_any_element()
+    } else {
+        uniform_list(
+            "circles-virtual-list",
+            list_indices.len() + extra_rows,
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                let mut rows = Vec::with_capacity(range.len());
+                let first = range.start;
+                for row_pos in range {
+                    let list_pos = if let Some((start, circle)) = expanded_panel {
+                        if (start..start + extra_rows).contains(&row_pos) {
+                            // 仮想リストの単位は画像の倍率で変わる。詳細は最初の可視枠から
+                            // 一度だけ描き、アイテムごとの行高は倍率にかかわらず一定にする。
+                            let mut slot = div().relative().w_full().h(css(row_h));
+                            if row_pos == first.max(start) {
+                                let mut panel = div()
+                                    .absolute()
+                                    .top(css(-((row_pos - start) as f32) * row_h))
+                                    .left_0()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .h(css(extra_rows as f32 * row_h))
+                                    .bg(rgb(0x0e1421));
+                                for row in 0..panel_items + 2 {
+                                    panel =
+                                        panel.child(item_panel_row(this, circle, row, window, cx));
+                                }
+                                slot = slot.child(panel);
+                            }
+                            rows.push(slot.into_any_element());
+                            continue;
+                        }
+                        if row_pos >= start {
+                            row_pos - extra_rows
+                        } else {
+                            row_pos
+                        }
+                    } else {
+                        row_pos
+                    };
+                    let Some(&circle_idx) = list_indices.get(list_pos) else {
+                        continue;
+                    };
+                    let Some(circle) = this
+                        .state
+                        .current_event
+                        .as_ref()
+                        .and_then(|ev| ev.document.circles().get(circle_idx))
+                    else {
+                        continue;
+                    };
+                    let selected = this.state.selected_circle_index == Some(circle_idx);
+                    let is_expanded = this.state.expanded_circle_index == Some(circle_idx);
+                    let status = circle.status();
+                    let prio = circle.effective_priority();
+                    let absent = circle.is_absent();
+                    let theme = row_theme(
+                        crate::theme::priority_color(&this.state.desktop_config, prio),
+                        crate::theme::scheme(),
+                        absent,
+                    );
+                    let priority_label = priority_option(prio)
+                        .map_or_else(|| format!("優先{prio}"), |o| o.label.to_string());
+                    let status_style = status_colors(status.code(), crate::theme::scheme());
+
+                    let item_count = circle.item_count();
+                    let hall = circle.hall().to_string();
+                    let space = circle.space().to_string();
+                    let name = circle.name().to_string();
+                    let penname = circle.penname().to_string();
+                    let memo_preview = circle.text("memo").to_owned();
+                    let catalog_status = circle.text("catalog_status").to_string();
+                    let is_needs_recheck = catalog_status == "needs_recheck";
+                    let favorite = this.state.circle_master_flags(&name, &penname).0;
+                    let genre = this.state.display_genre(circle);
+                    // GPUI の描画とポインターは同じ論理座標。スクロール後も毎回実測する。
+                    let priority_anchor = std::rc::Rc::new(std::cell::Cell::new(None));
+                    let measured = priority_anchor.clone();
+                    let cell = |id: &'static str,
+                                value: String,
+                                input: gpui::Entity<crate::text_input::TextInput>,
+                                cx: &mut Context<EventAutoPinApp>| {
+                        let left = std::rc::Rc::new(std::cell::Cell::new(px(0.)));
+                        let measured_left = left.clone();
+                        let url = value
+                            .lines()
+                            .map(str::trim)
+                            .find(|value| {
+                                value.starts_with("https://") || value.starts_with("http://")
+                            })
+                            .map(str::to_owned);
+                        div()
+                            .flex()
+                            .flex_col()
+                            .when_some(url, |d, url| {
+                                d.child(
+                                    div()
+                                        .id((
+                                            gpui::SharedString::from(format!("url-{id}")),
+                                            circle_idx,
+                                        ))
+                                        .text_xs()
+                                        .text_color(rgb(0x60a5fa))
+                                        .cursor_pointer()
+                                        .child("開く")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.open_url(&url);
+                                        })),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id((id, circle_idx))
+                                    .w_full()
+                                    .cursor(gpui::CursorStyle::IBeam)
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.stop_propagation()))
+                                    .child(if selected {
+                                        input.into_any_element()
+                                    } else {
+                                        field_face(value)
+                                            .relative()
+                                            .child(
+                                                gpui::canvas(
+                                                    move |rect, _, _| {
+                                                        measured_left.set(rect.left())
+                                                    },
+                                                    |_, _, _, _| {},
+                                                )
+                                                .absolute()
+                                                .inset_0(),
+                                            )
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.select_circle_index(circle_idx, cx);
+                                                        input.update(cx, |input, cx| {
+                                                            input.click_cell(
+                                                                ev.position.x - left.get(),
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        });
+                                                    },
+                                                ),
+                                            )
+                                            .into_any_element()
+                                    }),
+                            )
+                    };
+                    rows.push(
+                        div()
+                            .id(("circle-row", circle_idx))
+                            .h(css(row_h))
+                            .w_full()
+                            .pl(css(4.))
+                            .pr(css(8.))
+                            .border_l_4()
+                            .border_color(rgb(theme.accent))
+                            .py(css(4.0))
+                            .border_b_1()
+                            .border_color(rgb(if selected || is_expanded {
+                                ACCENT
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .bg(if selected || is_expanded {
+                                row_gradient(theme.hover_start, theme.hover_end)
+                            } else {
+                                row_gradient(theme.start, theme.end)
+                            })
+                            .hover(|s| s.bg(row_gradient(theme.hover_start, theme.hover_end)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                if let ClickEvent::Mouse(mouse) = ev {
+                                    let delta = mouse.up.position - mouse.down.position;
+                                    if delta.x.abs() > px(5.) || delta.y.abs() > px(5.) {
+                                        return;
+                                    }
+                                }
+                                this.select_circle_index(circle_idx, cx);
+                                this.state.expanded_circle_index =
+                                    (!is_expanded).then_some(circle_idx);
+                                cx.notify();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    let pos =
+                                        (f32::from(event.position.x), f32::from(event.position.y));
+                                    this.select_circle_index(circle_idx, cx);
+                                    this.open_context_menu(
+                                        pos,
+                                        vec![
+                                            ContextMenuItem {
+                                                label: if is_expanded {
+                                                    "詳細・頒布物パネルを閉じる (Enter)".into()
+                                                } else {
+                                                    "詳細・頒布物パネルを開く (Enter)".into()
+                                                },
+                                                action: ContextMenuAction::CircleExpandItems(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: "優先度を変更 (1〜4)".into(),
+                                                action: ContextMenuAction::CircleOpenPriority(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: if favorite {
+                                                    "お気に入りを解除".into()
+                                                } else {
+                                                    "お気に入りに登録".into()
+                                                },
+                                                action: ContextMenuAction::CircleToggleFavorite(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: if absent {
+                                                    "欠席フラグを解除".into()
+                                                } else {
+                                                    "欠席にする".into()
+                                                },
+                                                action: ContextMenuAction::CircleToggleAbsent(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: if is_needs_recheck {
+                                                    "要再確認を解除".into()
+                                                } else {
+                                                    "要再確認にする".into()
+                                                },
+                                                action: ContextMenuAction::CircleMarkNeedsRecheck(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: "マップでピン配置".into(),
+                                                action: ContextMenuAction::MapPlacePinFor(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: "下に空サークルを挿入".into(),
+                                                action: ContextMenuAction::CircleInsertAfter(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: "標準カット登録".into(),
+                                                action: ContextMenuAction::CircleRegisterCut(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: "X再処理".into(),
+                                                action: ContextMenuAction::CircleReprocess(
+                                                    circle_idx,
+                                                ),
+                                                danger: false,
+                                            },
+                                            ContextMenuItem {
+                                                label: "サークルを削除".into(),
+                                                action: ContextMenuAction::CircleRequestDelete(
+                                                    circle_idx,
+                                                ),
+                                                danger: true,
+                                            },
+                                        ],
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .flex()
+                            .items_center()
+                            .gap(css(16.))
+                            .child(div().w(css(widths[0] - 16.)).flex_none().child(cell(
+                                "circle-hall",
+                                hall,
+                                this.circle_hall_input.clone(),
+                                cx,
+                            )))
+                            .child(div().w(css(widths[1] - 16.)).flex_none().child(cell(
+                                "circle-space",
+                                space,
+                                this.circle_space_input.clone(),
+                                cx,
+                            )))
+                            .child(image_cell(
+                                this,
+                                circle_idx,
+                                false,
+                                widths[2] - 16.,
+                                thumb_h,
+                                image_edge,
+                                cx,
+                            ))
+                            .child(image_cell(
+                                this,
+                                circle_idx,
+                                true,
+                                widths[3] - 16.,
+                                thumb_h,
+                                image_edge,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .w(css(widths[4] - 16.))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(css(2.))
+                                    .child(cell(
+                                        "circle-name",
+                                        name,
+                                        this.circle_name_input.clone(),
+                                        cx,
+                                    ))
+                                    .when(
+                                        item_count > 0
+                                            || absent
+                                            || is_needs_recheck
+                                            || catalog_status == "preview",
+                                        |d| {
+                                            d.child(
+                                                div()
+                                                    .flex()
+                                                    .gap_1()
+                                                    .when(item_count > 0, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .px_1()
+                                                                .rounded_full()
+                                                                .text_size(css(10.))
+                                                                .text_color(rgb(0xffffff))
+                                                                .bg(rgb(0x2563eb))
+                                                                .child(item_count.to_string()),
+                                                        )
+                                                    })
+                                                    .when(absent, |d| {
+                                                        d.child(badge("欠席", rgb(DANGER)))
+                                                    })
+                                                    .when(is_needs_recheck, |d| {
+                                                        d.child(badge("要再確認", rgb(WARNING)))
+                                                    })
+                                                    .when(catalog_status == "preview", |d| {
+                                                        d.child(badge("予告", rgb(WARNING)))
+                                                    }),
+                                            )
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div().w(css(widths[5] - 16.)).flex_none().child(
+                                    if selected
+                                        && this
+                                            .circle_genre_input
+                                            .read(cx)
+                                            .focus_handle(cx)
+                                            .is_focused(window)
+                                    {
+                                        this.circle_genre_input.clone().into_any_element()
+                                    } else {
+                                        filter_menu(
+                                            format!("row-genre-{circle_idx}"),
+                                            if genre.is_empty() {
+                                                "未設定".into()
+                                            } else {
+                                                genre
+                                            },
+                                            CIRCLE_GENRES
+                                                .into_iter()
+                                                .map(|g| {
+                                                    if g.is_empty() {
+                                                        "未設定".to_owned()
+                                                    } else {
+                                                        g.to_owned()
+                                                    }
+                                                })
+                                                .collect(),
+                                            window,
+                                            cx,
+                                            move |this, i, cx| {
+                                                let value = CIRCLE_GENRES[i];
+                                                if let Err(e) =
+                                                    this.state.set_circle_genre(circle_idx, value)
+                                                {
+                                                    this.state.set_error(e.to_string());
+                                                } else if this.state.selected_circle_index
+                                                    == Some(circle_idx)
+                                                {
+                                                    this.circle_genre_input
+                                                        .update(cx, |input, cx| {
+                                                            input.set_text(value, cx)
+                                                        });
+                                                }
+                                                if this.state.dirty {
+                                                    this.schedule_autosave(cx);
+                                                }
+                                            },
+                                        )
+                                        .into_any_element()
+                                    },
+                                ),
+                            )
+                            .child(div().w(css(widths[6] - 16.)).flex_none().child(cell(
+                                "circle-twitter",
+                                grid::link_memo(circle),
+                                this.circle_extra.link.clone(),
+                                cx,
+                            )))
+                            .child(div().w(css(widths[7] - 16.)).flex_none().child(cell(
+                                "circle-pen",
+                                penname,
+                                this.circle_penname_input.clone(),
+                                cx,
+                            )))
+                            .child(div().w(css(widths[8] - 16.)).flex_none().child(cell(
+                                "circle-memo",
+                                memo_preview,
+                                this.circle_memo_input.clone(),
+                                cx,
+                            )))
+                            .child(div().w(css(widths[9] - 16.)).flex_none().child(cell(
+                                "circle-tags",
+                                grid::item_tags(circle),
+                                this.circle_extra.tags.clone(),
+                                cx,
+                            )))
+                            .child(
+                                // 優先度色ボタン（クリックでドロップダウン表示・1〜4キーで即選択）
+                                div()
+                                    .id(("row-prio-btn", circle_idx))
+                                    .w(css(widths[10] - 16.))
+                                    .relative()
+                                    .child(
+                                        gpui::canvas(
+                                            move |bounds, _, _| {
+                                                measured.set(Some((
+                                                    f32::from(bounds.left()),
+                                                    f32::from(bounds.bottom()),
+                                                )));
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .flex_none()
+                                    .py(css(3.0))
+                                    .when(!absent, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.bg(rgb(BG_HOVER)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.select_circle_index(circle_idx, cx);
+                                                        let (x, y) = priority_anchor
+                                                            .get()
+                                                            .unwrap_or_else(|| {
+                                                                (
+                                                                    f32::from(ev.position.x),
+                                                                    f32::from(ev.position.y),
+                                                                )
+                                                            });
+                                                        this.open_priority_dropdown(
+                                                            circle_idx,
+                                                            (x, y),
+                                                            cx,
+                                                        );
+                                                    },
+                                                ),
+                                            )
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap(css(5.0))
+                                    .child(
+                                        div()
+                                            .size(css(16.))
+                                            .flex_none()
+                                            .rounded_full()
+                                            .bg(rgb(theme.accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(theme.ink))
+                                            .truncate()
+                                            .child(priority_label),
+                                    ),
+                            )
+                            .child(
+                                // ワンクリック購入状態切替（配下頒布物も連動＋自動保存）
+                                div()
+                                    .id(("circle-status-btn", circle_idx))
+                                    .w(css(widths[11] - 16.))
+                                    .flex_none()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if this
+                                            .state
+                                            .cycle_circle_status_with_items(circle_idx)
+                                            .is_some()
+                                        {
+                                            this.schedule_autosave(cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .px_2()
+                                            .py(css(3.0))
+                                            .rounded_md()
+                                            .border_2()
+                                            .border_color(rgb(status_style.foreground))
+                                            .bg(rgb(status_style.background))
+                                            .text_color(rgb(status_style.foreground))
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .flex()
+                                            .justify_center()
+                                            .child(format!(
+                                                "{} {}",
+                                                ["○", "✓", "×", "−"][status.code() as usize],
+                                                status.label()
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                // お気に入り★トグル
+                                div()
+                                    .id(("row-fav-btn", circle_idx))
+                                    .w(css(20.))
+                                    .flex_none()
+                                    .h(css(26.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_sm()
+                                    .text_color(if favorite {
+                                        rgb(WARNING)
+                                    } else {
+                                        rgb(TEXT_MUTED)
+                                    })
+                                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_favorite(circle_idx, cx);
+                                    }))
+                                    .child(if favorite { "★" } else { "☆" }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                rows
+            }),
+        )
+        .track_scroll(&app.circle_scroll)
+        .h_full()
+        .into_any_element()
+    };
+    let table = grid::table(cx)
+        .id("circle-table-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_x_scroll()
+        .child(
+            div()
+                .w(css(widths.iter().sum::<f32>() + 36.))
+                .h_full()
                 .flex()
-                .items_center()
-                .gap_2()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(TEXT_SECONDARY))
-                .child(div().w(px(4.0)).flex_none())
-                .child(div().w(px(76.0)).flex_none().child("スペース"))
-                .child(div().w(px(thumb_px)).flex_none().child("カット"))
-                .child(div().w(px(thumb_px)).flex_none().child("お品書"))
-                .child(div().flex_1().min_w_0().child("サークル名 / ペンネーム・メモ"))
-                .child(div().w(px(72.0)).flex_none().child("ジャンル"))
-                .child(div().w(px(78.0)).flex_none().child("優先度"))
-                .child(div().w(px(86.0)).flex_none().child("チェック"))
+                .flex_col()
+                .child(header)
                 .child(
                     div()
-                        .id("th-fav-sort")
-                        .w(px(28.0))
-                        .flex_none()
-                        .cursor_pointer()
-                        .text_color(if app.state.favorite_sort {
-                            rgb(WARNING)
-                        } else {
-                            rgb(TEXT_SECONDARY)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.favorite_sort = !this.state.favorite_sort;
-                            cx.notify();
-                        }))
-                        .child(if app.state.favorite_sort { "★" } else { "☆" }),
-                )
-                .child(div().w(px(28.0)).flex_none().child("詳細")),
-        )
-        .child(
-            // 仮想化サークルテーブル（全幅）
-            div()
-                .flex_1()
-                .min_h(px(140.0))
-                .w_full()
-                .bg(rgb(BG_BASE))
-                .child(if list_indices.is_empty() {
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .bg(rgb(BG_BASE))
+                        .child(body),
+                ),
+        );
+    controls
+        .child(table)
+        .when_some(
+            app.state
+                .selected_circle_index
+                .filter(|_| app.state.confirm_delete_circle),
+            |d, circle_idx| {
+                d.child(
                     div()
-                        .p_6()
-                        .text_sm()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("条件に一致するサークルがありません")
-                        .into_any_element()
-                } else {
-                    uniform_list(
-                        "circles-virtual-list",
-                        list_indices.len(),
-                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                            let mut rows = Vec::with_capacity(range.len());
-                            for row_pos in range {
-                                let Some(&circle_idx) = list_indices.get(row_pos) else {
-                                    continue;
-                                };
-                                let Some(circle) = this
-                                    .state
-                                    .current_event
-                                    .as_ref()
-                                    .and_then(|ev| ev.document.circles().get(circle_idx))
-                                else {
-                                    continue;
-                                };
-                                let selected =
-                                    this.state.selected_circle_index == Some(circle_idx);
-                                let is_expanded =
-                                    this.state.expanded_circle_index == Some(circle_idx);
-                                let status = circle.status();
-                                let prio = circle.effective_priority();
-                                let absent = circle.is_absent();
-                                let theme = row_theme(
-                                    eap_core::row_theme::priority_color(prio),
-                                    Scheme::Dark,
-                                    absent,
-                                );
-                                let priority_label = priority_option(prio)
-                                    .map_or_else(|| format!("優先{prio}"), |o| o.label.to_string());
-                                let status_style = status_colors(status.code(), Scheme::Dark);
-                                let pinned = circle.pin().is_some();
-                                let item_count = circle.item_count();
-                                let hall = circle.hall().to_string();
-                                let space = circle.space().to_string();
-                                let full_space = if hall.is_empty() || space.starts_with(&hall) {
-                                    space.clone()
-                                } else {
-                                    format!("{hall}{space}")
-                                };
-                                let name = circle.name().to_string();
-                                let penname = circle.penname().to_string();
-                                let memo_preview = circle
-                                    .text("memo")
-                                    .lines()
-                                    .next()
-                                    .unwrap_or("")
-                                    .trim()
-                                    .to_string();
-                                let catalog_status = circle.text("catalog_status").to_string();
-                                let is_needs_recheck = catalog_status == "needs_recheck";
-                                let (favorite, genre) =
-                                    this.state.circle_master_flags(&name, &penname);
-                                let cut_path = this.state.circle_cut_path(circle_idx);
-                                let has_cut = cut_path.is_some();
-                                let thumb = cut_path
-                                    .and_then(|p| this.request_image(&p, 128, cx));
-                                let catalog_info = first_catalog_image_path(this, circle_idx);
-                                let catalog_count = catalog_info.as_ref().map_or(0, |(_, c)| *c);
-                                let catalog_thumb = catalog_info
-                                    .and_then(|(p, _)| this.request_image(&p, 128, cx));
-                                let catalog_viewer_idx = usize::from(has_cut);
-
-                                rows.push(
-                                    div()
-                                        .id(("circle-row", circle_idx))
-                                        .h(px(row_h))
-                                        .w_full()
-                                        .px_3()
-                                        .py(px(4.0))
-                                        .border_b_1()
-                                        .border_color(rgb(if selected || is_expanded {
-                                            ACCENT
-                                        } else {
-                                            BORDER_SUBTLE
-                                        }))
-                                        .bg(if selected || is_expanded {
-                                            row_gradient(theme.hover_start, theme.hover_end)
-                                        } else {
-                                            row_gradient(theme.start, theme.end)
-                                        })
-                                        .hover(|s| {
-                                            s.bg(row_gradient(theme.hover_start, theme.hover_end))
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(
-                                            move |this, ev: &ClickEvent, _, cx| {
-                                                let already_open =
-                                                    this.state.expanded_circle_index.is_some();
-                                                this.select_circle_index(circle_idx, cx);
-                                                if ev.click_count() >= 2 {
-                                                    this.state.expanded_circle_index =
-                                                        if this.state.expanded_circle_index
-                                                            == Some(circle_idx)
-                                                        {
-                                                            None
-                                                        } else {
-                                                            Some(circle_idx)
-                                                        };
-                                                } else if already_open {
-                                                    this.state.expanded_circle_index =
-                                                        Some(circle_idx);
-                                                }
-                                                cx.notify();
-                                            },
-                                        ))
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(
-                                                move |this, event: &MouseDownEvent, _, cx| {
-                                                    let pos = (
-                                                        f32::from(event.position.x),
-                                                        f32::from(event.position.y),
-                                                    );
-                                                    this.select_circle_index(circle_idx, cx);
-                                                    this.open_context_menu(
-                                                        pos,
-                                                        vec![
-                                                            ContextMenuItem {
-                                                                label: if is_expanded {
-                                                                    "詳細・頒布物パネルを閉じる (Enter)"
-                                                                        .into()
-                                                                } else {
-                                                                    "詳細・頒布物パネルを開く (Enter)"
-                                                                        .into()
-                                                                },
-                                                                action:
-                                                                    ContextMenuAction::CircleExpandItems(
-                                                                        circle_idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
-                                                            ContextMenuItem {
-                                                                label: "優先度を変更 (1〜4)".into(),
-                                                                action:
-                                                                    ContextMenuAction::CircleOpenPriority(
-                                                                        circle_idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
-                                                            ContextMenuItem {
-                                                                label: if favorite {
-                                                                    "お気に入りを解除".into()
-                                                                } else {
-                                                                    "お気に入りに登録".into()
-                                                                },
-                                                                action:
-                                                                    ContextMenuAction::CircleToggleFavorite(
-                                                                        circle_idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
-                                                            ContextMenuItem {
-                                                                label: if absent {
-                                                                    "欠席フラグを解除".into()
-                                                                } else {
-                                                                    "欠席にする".into()
-                                                                },
-                                                                action:
-                                                                    ContextMenuAction::CircleToggleAbsent(
-                                                                        circle_idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
-                                                            ContextMenuItem {
-                                                                label: if is_needs_recheck {
-                                                                    "要再確認を解除".into()
-                                                                } else {
-                                                                    "要再確認にする".into()
-                                                                },
-                                                                action:
-                                                                    ContextMenuAction::CircleMarkNeedsRecheck(
-                                                                        circle_idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
-                                                            ContextMenuItem {
-                                                                label: "マップでピン配置".into(),
-                                                                action:
-                                                                    ContextMenuAction::MapPlacePinFor(
-                                                                        circle_idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
-                                                            ContextMenuItem {
-                                                                label: "下に空サークルを挿入"
-                                                                    .into(),
-                                                                action:
-                                                                    ContextMenuAction::CircleInsertAfter(
-                                                                        circle_idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
-                                                            ContextMenuItem {
-                                                                label: "サークルを削除".into(),
-                                                                action:
-                                                                    ContextMenuAction::CircleRequestDelete(
-                                                                        circle_idx,
-                                                                    ),
-                                                                danger: true,
-                                                            },
-                                                        ],
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        )
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            // 左端 4px の優先色アクセントバー（現行の良い表示を維持）
-                                            div()
-                                                .w(px(4.0))
-                                                .h(px((row_h - 14.0).max(28.0)))
-                                                .flex_none()
-                                                .rounded_sm()
-                                                .bg(rgb(theme.accent)),
-                                        )
-                                        .child(
-                                            // スペース列 + ピン済マーク
-                                            div()
-                                                .w(px(76.0))
-                                                .flex_none()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .text_color(rgb(theme.ink))
-                                                        .truncate()
-                                                        .child(if full_space.is_empty() {
-                                                            "未設定".to_string()
-                                                        } else {
-                                                            full_space
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(if pinned {
-                                                            rgb(SUCCESS)
-                                                        } else {
-                                                            rgb(TEXT_MUTED)
-                                                        })
-                                                        .child(if pinned {
-                                                            "ピン済"
-                                                        } else {
-                                                            "未配置"
-                                                        }),
-                                                ),
-                                        )
-                                        .child(
-                                            // サークルカットサムネイル（クリックで拡大ビューア）
-                                            div()
-                                                .id(("row-cut", circle_idx))
-                                                .w(px(thumb_px))
-                                                .h(px(thumb_px))
-                                                .flex_none()
-                                                .rounded_sm()
-                                                .bg(rgb(BG_ELEVATED))
-                                                .border_1()
-                                                .border_color(rgb(BORDER_SUBTLE))
-                                                .overflow_hidden()
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.select_circle_index(circle_idx, cx);
-                                                    this.open_circle_viewer(circle_idx, 0, cx);
-                                                }))
-                                                .child(if let Some(decoded) = thumb {
-                                                    img(decoded.render)
-                                                        .size_full()
-                                                        .into_any_element()
-                                                } else {
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(TEXT_MUTED))
-                                                        .child("無")
-                                                        .into_any_element()
-                                                }),
-                                        )
-                                        .child(
-                                            // おしながきサムネイル（クリックでおしながき画像を拡大）
-                                            div()
-                                                .id(("row-catalog", circle_idx))
-                                                .relative()
-                                                .w(px(thumb_px))
-                                                .h(px(thumb_px))
-                                                .flex_none()
-                                                .rounded_sm()
-                                                .bg(rgb(BG_ELEVATED))
-                                                .border_1()
-                                                .border_color(rgb(BORDER_SUBTLE))
-                                                .overflow_hidden()
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.select_circle_index(circle_idx, cx);
-                                                    this.open_circle_viewer(
-                                                        circle_idx,
-                                                        catalog_viewer_idx,
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child(if let Some(decoded) = catalog_thumb {
-                                                    img(decoded.render)
-                                                        .size_full()
-                                                        .into_any_element()
-                                                } else {
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(TEXT_MUTED))
-                                                        .child("-")
-                                                        .into_any_element()
-                                                })
-                                                .when(catalog_count > 1, |el| {
-                                                    el.child(
-                                                        div()
-                                                            .absolute()
-                                                            .bottom(px(1.0))
-                                                            .right(px(1.0))
-                                                            .px(px(3.0))
-                                                            .rounded_sm()
-                                                            .bg(rgb(0x0b0d14).opacity(0.85))
-                                                            .text_xs()
-                                                            .text_color(rgb(0xffffff))
-                                                            .child(format!("{catalog_count}")),
-                                                    )
-                                                }),
-                                        )
-                                        .child(
-                                            // サークル名・バッジ・ペンネーム・メモ
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .min_w_0()
-                                                        .child(
-                                                            div()
-                                                                .min_w_0()
-                                                                .text_sm()
-                                                                .font_weight(
-                                                                    gpui::FontWeight::SEMIBOLD,
-                                                                )
-                                                                .text_color(rgb(theme.text))
-                                                                .truncate()
-                                                                .child(if name.is_empty() {
-                                                                    "（無名サークル）".to_string()
-                                                                } else {
-                                                                    name.clone()
-                                                                }),
-                                                        )
-                                                        .when(item_count > 0, |d| {
-                                                            d.child(badge(
-                                                                format!("{item_count}品"),
-                                                                rgb(ACCENT),
-                                                            ))
-                                                        })
-                                                        .when(catalog_status == "preview", |d| {
-                                                            d.child(badge("予告", rgb(WARNING)))
-                                                        })
-                                                        .when(
-                                                            catalog_status == "needs_recheck",
-                                                            |d| {
-                                                                d.child(badge(
-                                                                    "要再確認",
-                                                                    rgb(WARNING),
-                                                                ))
-                                                            },
-                                                        )
-                                                        .when(absent, |d| {
-                                                            d.child(badge("欠席", rgb(DANGER)))
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(theme.secondary))
-                                                        .truncate()
-                                                        .child(if memo_preview.is_empty() {
-                                                            if penname.is_empty() {
-                                                                "-".to_string()
-                                                            } else {
-                                                                penname.clone()
-                                                            }
-                                                        } else if penname.is_empty() {
-                                                            memo_preview
-                                                        } else {
-                                                            format!("{penname} ・ {memo_preview}")
-                                                        }),
-                                                ),
-                                        )
-                                        .child(
-                                            // ジャンル列
-                                            div()
-                                                .w(px(72.0))
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(rgb(theme.secondary))
-                                                .truncate()
-                                                .child(if genre.is_empty() {
-                                                    "-".to_string()
-                                                } else {
-                                                    genre
-                                                }),
-                                        )
-                                        .child(
-                                            // 優先度色ボタン（クリックでドロップダウン表示・1〜4キーで即選択）
-                                            div()
-                                                .id(("row-prio-btn", circle_idx))
-                                                .w(px(78.0))
-                                                .flex_none()
-                                                .px(px(6.0))
-                                                .py(px(3.0))
-                                                .rounded_sm()
-                                                .border_1()
-                                                .border_color(rgb(theme.accent))
-                                                .bg(rgb(BG_SURFACE).opacity(0.75))
-                                                .when(!absent, |d| {
-                                                    d.cursor_pointer()
-                                                        .hover(|s| s.bg(rgb(BG_HOVER)))
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            cx.listener(
-                                                                move |this,
-                                                                      ev: &MouseDownEvent,
-                                                                      _,
-                                                                      cx| {
-                                                                    cx.stop_propagation();
-                                                                    this.select_circle_index(
-                                                                        circle_idx, cx,
-                                                                    );
-                                                                    let x = f32::from(
-                                                                        ev.position.x,
-                                                                    )
-                                                                    .min(1100.0);
-                                                                    let y = f32::from(
-                                                                        ev.position.y,
-                                                                    )
-                                                                    + 10.0;
-                                                                    this.open_priority_dropdown(
-                                                                        circle_idx,
-                                                                        (x, y),
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            ),
-                                                        )
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(5.0))
-                                                .child(
-                                                    div()
-                                                        .w(px(9.0))
-                                                        .h(px(9.0))
-                                                        .flex_none()
-                                                        .rounded_full()
-                                                        .bg(rgb(theme.accent)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(theme.ink))
-                                                        .truncate()
-                                                        .child(priority_label),
-                                                ),
-                                        )
-                                        .child(
-                                            // ワンクリック購入状態切替（配下頒布物も連動＋自動保存）
-                                            div()
-                                                .id(("circle-status-btn", circle_idx))
-                                                .w(px(86.0))
-                                                .flex_none()
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    if this
-                                                        .state
-                                                        .cycle_circle_status_with_items(circle_idx)
-                                                        .is_some()
-                                                    {
-                                                        this.schedule_autosave(cx);
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                                .child(
-                                                    div()
-                                                        .w_full()
-                                                        .px_2()
-                                                        .py(px(3.0))
-                                                        .rounded_sm()
-                                                        .bg(rgb(status_style.background))
-                                                        .text_color(rgb(status_style.foreground))
-                                                        .text_xs()
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                        .flex()
-                                                        .justify_center()
-                                                        .child(status.label()),
-                                                ),
-                                        )
-                                        .child(
-                                            // お気に入り★トグル
-                                            div()
-                                                .id(("row-fav-btn", circle_idx))
-                                                .w(px(28.0))
-                                                .flex_none()
-                                                .h(px(26.0))
-                                                .rounded_sm()
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_sm()
-                                                .text_color(if favorite {
-                                                    rgb(WARNING)
-                                                } else {
-                                                    rgb(TEXT_MUTED)
-                                                })
-                                                .hover(|s| s.bg(rgb(BG_HOVER)))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.toggle_favorite(circle_idx, cx);
-                                                }))
-                                                .child(if favorite { "★" } else { "☆" }),
-                                        )
-                                        .child(
-                                            // 詳細・頒布物展開トグル
-                                            div()
-                                                .id(("row-expand-btn", circle_idx))
-                                                .w(px(28.0))
-                                                .flex_none()
-                                                .h(px(26.0))
-                                                .rounded_sm()
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_xs()
-                                                .text_color(if is_expanded {
-                                                    rgb(ACCENT)
-                                                } else {
-                                                    rgb(TEXT_SECONDARY)
-                                                })
-                                                .hover(|s| {
-                                                    s.bg(rgb(BG_HOVER))
-                                                        .text_color(rgb(TEXT_PRIMARY))
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.select_circle_index(circle_idx, cx);
-                                                    this.state.expanded_circle_index =
-                                                        if this.state.expanded_circle_index
-                                                            == Some(circle_idx)
-                                                        {
-                                                            None
-                                                        } else {
-                                                            Some(circle_idx)
-                                                        };
-                                                    cx.notify();
-                                                }))
-                                                .child(if is_expanded { "▼" } else { "▶" }),
-                                        ),
-                                );
-                            }
-                            rows
-                        }),
-                    )
-                    .h_full()
-                    .into_any_element()
-                }),
+                        .flex()
+                        .gap_1()
+                        .child(
+                            btn_danger("btn-confirm-del-c", "本当に削除")
+                                .px_2()
+                                .py(css(2.0))
+                                .text_xs()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    match this.state.delete_circle(circle_idx) {
+                                        Ok(name) => {
+                                            this.state.expanded_circle_index = None;
+                                            this.sync_circle_inputs(cx);
+                                            this.schedule_autosave(cx);
+                                            this.state.set_info(format!("サークルを削除: {name}"));
+                                        }
+                                        Err(e) => this.state.set_error(format!("{e}")),
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            btn("btn-cancel-del-c", "取消")
+                                .px_2()
+                                .py(css(2.0))
+                                .text_xs()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.confirm_delete_circle = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            },
         )
-        .when_some(expanded_idx, |el, circle_idx| {
-            el.child(render_expanded_circle_drawer(app, circle_idx, cx))
-        })
         .into_any_element()
 }
 
@@ -1432,797 +1604,335 @@ fn budget_stat(label: &'static str, value: String, color: u32) -> gpui::Div {
         )
 }
 
-/// 選択・展開中サークルの下部直接編集＋頒布物管理パネル（自動保存対応）。
-fn render_expanded_circle_drawer(
+#[derive(Clone)]
+struct ItemDrag {
+    circle: usize,
+    index: usize,
+    label: String,
+}
+
+impl gpui::Render for ItemDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .bg(rgb(BG_ELEVATED))
+            .text_color(rgb(TEXT_PRIMARY))
+            .child(self.label.clone())
+    }
+}
+
+/// 展開した行だけを仮想リストに挿入する。閉じても一覧のスクロールハンドルは維持する。
+fn item_panel_row(
     app: &mut EventAutoPinApp,
     circle_idx: usize,
+    row: usize,
+    window: &mut Window,
     cx: &mut Context<EventAutoPinApp>,
-) -> impl IntoElement {
-    let Some(circle) = app
-        .state
-        .current_event
-        .as_ref()
-        .and_then(|ev| ev.document.circles().get(circle_idx))
-        .cloned()
-    else {
+) -> gpui::AnyElement {
+    let Some(loaded) = app.state.current_event.as_ref() else {
         return div().into_any_element();
     };
-
-    let (favorite, current_genre) = app
-        .state
-        .circle_master_flags(circle.name(), circle.penname());
-    let status = circle.status();
-    let absent = circle.is_absent();
-    let prio = circle.effective_priority();
-    let pin_label = match (circle.pin(), circle.map_number()) {
-        (Some(p), Some(m)) => format!("Map #{m} ({:.3}, {:.3})", p.x, p.y),
-        (Some(p), None) => format!("Map #1 ({:.3}, {:.3})", p.x, p.y),
-        _ => "未配置".to_string(),
+    let Some(circle) = loaded.document.circles().get(circle_idx) else {
+        return div().into_any_element();
     };
-
-    let images = app.state.circle_images(circle_idx);
-    let image_thumbs: Vec<(usize, String, Option<crate::image_cache::DecodedImage>)> = images
-        .iter()
-        .enumerate()
-        .take(6)
-        .map(|(i, im)| (i, im.label.clone(), app.request_image(&im.path, 160, cx)))
-        .collect();
-
-    let item_total = circle.item_count();
-    let known_purchased = app.state.known_purchased_items(circle_idx);
-    let selected_item = app
-        .state
-        .selected_item_index
-        .filter(|index| *index < item_total);
-    let items: Vec<(usize, String, Option<i64>, String, String, PurchaseStatus)> = circle
-        .items()
-        .map(|it| {
-            let item_type = it
-                .raw()
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let desc = it
-                .raw()
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            (
-                it.index,
-                it.name().to_string(),
-                it.price(),
-                item_type,
-                desc,
-                circle.item_status(&it),
-            )
-        })
-        .collect();
-
-    div()
+    let total = circle.item_count();
+    let base = div()
+        .px_4()
+        .h(css(if row == 0 {
+            48.
+        } else if row > total.max(1) {
+            38.
+        } else {
+            30.
+        }))
         .flex_none()
-        .h(px(340.0))
         .w_full()
-        .bg(rgb(BG_SURFACE))
-        .border_t_2()
-        .border_color(rgb(ACCENT))
         .flex()
-        .flex_col()
+        .items_center()
+        .bg(rgb(0x0e1421))
+        .text_xs();
+    if row == 0 {
+        return base
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .bg(rgb(BG_ELEVATED))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .py(css(6.))
+                    .children(
+                        [
+                            ("", 32.),
+                            ("画像", 44.),
+                            ("アイテム名", 184.),
+                            ("単価", 90.),
+                            ("メモ", 184.),
+                            ("分類", 110.),
+                            ("チェック", 100.),
+                            ("感想", 36.),
+                            ("", 60.),
+                        ]
+                        .into_iter()
+                        .map(|(text, w)| div().w(css(w)).px_1().child(text)),
+                    ),
+            )
+            .into_any_element();
+    }
+    if row > total.max(1) {
+        return base
+            .child(btn("btn-add-item", "+ アイテム追加").on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let Some(circle) = this.state.current_event.as_mut()
+                        .and_then(|ev| ev.document.circles_mut().get_mut(circle_idx)) else { return; };
+                    let mut items = circle.array("items").cloned().unwrap_or_default();
+                    let index = items.len();
+                    items.push(serde_json::json!({"name":"","price":null,"type":"","description":"","checked":0}));
+                    circle.set("items", items);
+                    this.state.dirty = true;
+                    this.select_circle_index(circle_idx, cx);
+                    this.state.selected_item_index = Some(index);
+                    this.sync_item_inputs(cx);
+                    grid::focus(&this.item_edit_name, window, cx);
+                    this.schedule_autosave(cx);
+                    cx.notify();
+                },
+            )))
+            .into_any_element();
+    }
+    let idx = row - 1;
+    let Some(item) = circle.items().nth(idx) else {
+        return base
+            .text_color(rgb(TEXT_MUTED))
+            .child("アイテムなし")
+            .into_any_element();
+    };
+    let name = item.name().to_owned();
+    let price = item.price().map(|p| p.to_string()).unwrap_or_default();
+    let desc = item
+        .raw()
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let category = item
+        .raw()
+        .get("type")
+        .or_else(|| item.raw().get("genre"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let status = circle.item_status(&item);
+    let path = item
+        .raw()
+        .get("image")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .map(|v| loaded.entry.dir.join(v))
+        .filter(|p| p.is_file());
+    let known = app.state.known_purchased_items(circle_idx).contains(&idx);
+    let selected = app.state.selected_circle_index == Some(circle_idx)
+        && app.state.selected_item_index == Some(idx);
+    let edit = |id: &'static str,
+                value: String,
+                width: f32,
+                input: gpui::Entity<crate::text_input::TextInput>,
+                cx: &mut Context<EventAutoPinApp>| {
+        div().w(css(width)).px_1().child(if selected {
+            input.into_any_element()
+        } else {
+            field_face(value)
+                .id((id, idx))
+                .cursor(gpui::CursorStyle::IBeam)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.select_circle_index(circle_idx, cx);
+                        this.state.selected_item_index = Some(idx);
+                        this.sync_item_inputs(cx);
+                        grid::focus(&input, window, cx);
+                    }),
+                )
+                .into_any_element()
+        })
+    };
+    let image = if let Some(path) = path {
+        let decoded = app.request_image(&path, 96, cx);
+        let title = name.clone();
+        div()
+            .id(("item-picture", idx))
+            .cursor_pointer()
+            .size(css(32.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_single_image_viewer(title.clone(), path.clone(), cx)
+            }))
+            .when_some(decoded, |d, image| d.child(img(image.render).size_full()))
+            .into_any_element()
+    } else {
+        div()
+            .id(("select-item-image", idx))
+            .cursor_pointer()
+            .on_click(cx.listener(move |app, _, _, cx| {
+                crate::image_paste::pick_item(app, circle_idx, idx, cx)
+            }))
+            .text_color(rgb(TEXT_MUTED))
+            .child("選択")
+            .into_any_element()
+    };
+    base.id(("item-row", idx))
+        .when(known, |d| d.bg(rgb(0x142c22)))
+        .on_drop(cx.listener(move |this, drag: &ItemDrag, _, cx| {
+            if drag.circle != circle_idx {
+                return;
+            }
+            let mut current = drag.index;
+            while current != idx {
+                let up = idx < current;
+                if let Err(e) = this.state.move_item(circle_idx, current, up) {
+                    this.state.set_error(e.to_string());
+                    break;
+                }
+                current = if up { current - 1 } else { current + 1 };
+            }
+            this.schedule_autosave(cx);
+            cx.notify();
+        }))
         .child(
-            // ドロワー上部バー（タイトル・優先度・状態・クイック操作・閉じる）
             div()
-                .flex_none()
-                .px_3()
-                .py(px(6.0))
-                .bg(rgb(BG_ELEVATED))
-                .border_b_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
+                .id(("item-handle", idx))
+                .w(css(32.))
+                .px_2()
+                .cursor_pointer()
+                .text_color(rgb(TEXT_MUTED))
+                .child("⠿")
+                .on_drag(
+                    ItemDrag {
+                        circle: circle_idx,
+                        index: idx,
+                        label: name.clone(),
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                ),
+        )
+        .child(div().w(css(44.)).child(image))
+        .child(edit(
+            "edit-item-name",
+            name,
+            184.,
+            app.item_edit_name.clone(),
+            cx,
+        ))
+        .child(edit(
+            "edit-item-price",
+            price,
+            90.,
+            app.item_edit_price.clone(),
+            cx,
+        ))
+        .child(edit(
+            "edit-item-desc",
+            desc,
+            184.,
+            app.item_edit_description.clone(),
+            cx,
+        ))
+        .child(div().w(css(110.)).px_1().child({
+            let mut options = vec!["分類なし".to_owned()];
+            options.extend(ITEM_CATEGORIES.map(str::to_owned));
+            filter_menu(
+                format!("item-category-{circle_idx}-{idx}"),
+                if category.is_empty() {
+                    "分類なし".into()
+                } else {
+                    category
+                },
+                options,
+                window,
+                cx,
+                move |this, i, cx| {
+                    if this.state.selected_circle_index != Some(circle_idx)
+                        || this.state.selected_item_index != Some(idx)
+                    {
+                        this.select_circle_index(circle_idx, cx);
+                        this.state.selected_item_index = Some(idx);
+                        this.sync_item_inputs(cx);
+                    }
+                    let value = i
+                        .checked_sub(1)
+                        .and_then(|i| ITEM_CATEGORIES.get(i))
+                        .copied()
+                        .unwrap_or("");
+                    this.item_edit_type
+                        .update(cx, |input, cx| input.set_text(value, cx));
+                    this.apply_item_edit(cx);
+                    this.schedule_autosave(cx);
+                },
+            )
+        }))
+        .child(
+            div()
+                .id(("item-check", idx))
+                .w(css(100.))
+                .cursor_pointer()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(format!(
-                                    "[{}] {}",
-                                    if circle.space().is_empty() {
-                                        "未配置"
-                                    } else {
-                                        circle.space()
-                                    },
-                                    if circle.name().is_empty() {
-                                        "（無名サークル）"
-                                    } else {
-                                        circle.name()
-                                    }
-                                )),
-                        )
-                        .child(div().flex().items_center().gap(px(3.0)).children(
-                            PurchaseStatus::ALL.into_iter().map(|st| {
-                                let active = st == status;
-                                div()
-                                    .id(("set-c-status", st.code() as usize))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .bg(if active {
-                                        status_color(st)
-                                    } else {
-                                        rgb(BG_SURFACE)
-                                    })
-                                    .text_color(if active {
-                                        rgb(0xffffff)
-                                    } else {
-                                        rgb(TEXT_SECONDARY)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.state.set_circle_status_with_items(circle_idx, st) {
-                                            this.schedule_autosave(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(st.label())
-                            }),
+                        .w(css(70.))
+                        .border_1()
+                        .rounded_md()
+                        .py(css(2.))
+                        .text_center()
+                        .border_color(rgb(
+                            status_colors(status.code(), crate::theme::scheme()).foreground
                         ))
-                        .child(div().flex().items_center().gap(px(3.0)).children(
-                            PRIORITY_OPTIONS.iter().map(|opt| {
-                                let active = prio == opt.value;
-                                let val = opt.value;
-                                div()
-                                    .id(("drawer-prio-btn", val as usize))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .bg(priority_color_rgb(val))
-                                    .border_1()
-                                    .border_color(if active {
-                                        rgb(0xffffff)
-                                    } else {
-                                        rgb(BG_ELEVATED)
-                                    })
-                                    .opacity(if active { 1.0 } else { 0.55 })
-                                    .text_color(rgb(0xffffff))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.state.set_circle_priority(circle_idx, val) {
-                                            this.schedule_autosave(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(opt.label)
-                            }),
+                        .text_color(rgb(
+                            status_colors(status.code(), crate::theme::scheme()).foreground
+                        ))
+                        .bg(rgb(
+                            status_colors(status.code(), crate::theme::scheme()).background
+                        ))
+                        .child(format!(
+                            "{} {}",
+                            ["○", "✓", "×", "−"][status.code() as usize],
+                            status.label()
                         )),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            choice_chip(
-                                "btn-drawer-absent",
-                                if absent { "欠席中" } else { "欠席" },
-                                absent,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if this.state.toggle_circle_absent(circle_idx).is_some() {
-                                        this.schedule_autosave(cx);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            btn("btn-drawer-map", format!("マップ ({pin_label})"))
-                                .px_2()
-                                .py(px(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_circle_index(circle_idx, cx);
-                                    if this
-                                        .state
-                                        .selected_circle()
-                                        .is_some_and(|c| c.pin().is_none())
-                                    {
-                                        this.state.map_mode = MapMode::PlacePin;
-                                    }
-                                    this.switch_tab(ActiveTab::Map, window, cx);
-                                })),
-                        )
-                        .child(
-                            btn("btn-reg-default-cut", "標準カット登録")
-                                .px_2()
-                                .py(px(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    match this.state.register_selected_default_cut() {
-                                        Ok(true) => {
-                                            this.state.set_info("標準サークルカットに登録しました")
-                                        }
-                                        Ok(false) => {
-                                            this.state.set_info("既に同じカットが登録済みです")
-                                        }
-                                        Err(e) => this.state.set_error(format!("登録失敗: {e}")),
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(if app.state.confirm_delete_circle {
-                            div()
-                                .flex()
-                                .gap_1()
-                                .child(
-                                    btn_danger("btn-confirm-del-c", "本当に削除")
-                                        .px_2()
-                                        .py(px(2.0))
-                                        .text_xs()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            match this.state.delete_circle(circle_idx) {
-                                                Ok(name) => {
-                                                    this.state.expanded_circle_index = None;
-                                                    this.sync_circle_inputs(cx);
-                                                    this.schedule_autosave(cx);
-                                                    this.state.set_info(format!(
-                                                        "サークルを削除: {name}"
-                                                    ));
-                                                }
-                                                Err(e) => this.state.set_error(format!("{e}")),
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    btn("btn-cancel-del-c", "取消")
-                                        .px_2()
-                                        .py(px(2.0))
-                                        .text_xs()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state.confirm_delete_circle = false;
-                                            cx.notify();
-                                        })),
-                                )
-                        } else {
-                            div().child(
-                                btn_danger("btn-del-c", "削除")
-                                    .px_2()
-                                    .py(px(2.0))
-                                    .text_xs()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.confirm_delete_circle = true;
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .child(
-                            btn("btn-close-circle-drawer", "✕ 閉じる")
-                                .px_2()
-                                .py(px(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.expanded_circle_index = None;
-                                    this.state.confirm_delete_circle = false;
-                                    cx.notify();
-                                })),
-                        ),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    match this.state.cycle_item_status(circle_idx, idx) {
+                        Ok(_) => this.schedule_autosave(cx),
+                        Err(e) => this.state.set_error(e.to_string()),
+                    }
+                    cx.notify();
+                })),
+        )
+        .child(
+            btn(("review", idx), "📝")
+                .bg(rgb(0x581c87).opacity(0.3))
+                .border_color(rgb(0x7e22ce).opacity(0.5))
+                .w(css(36.))
+                .px_1()
+                .py(css(2.))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open_item_review(circle_idx, idx, cx)),
                 ),
         )
         .child(
-            // ドロワー本体 2カラム（左: 直接編集フィールド＋画像＋再処理 / 右: 頒布物テーブル）
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_row()
-                .child(
-                    // 左カラム: サークル基本情報（ライブ自動保存）
-                    div()
-                        .id("circle-drawer-left")
-                        .w(px(430.0))
-                        .flex_none()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .p_3()
-                        .pb_5()
-                        .border_r_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(div().flex_1().child(app.circle_name_input.clone()))
-                                .child(div().w(px(140.0)).child(app.circle_penname_input.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(div().w(px(130.0)).child(app.circle_space_input.clone()))
-                                .child(div().flex_1().child(app.circle_hall_input.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(div().flex_1().child(app.circle_twitter_input.clone()))
-                                .child(div().flex_1().child(app.circle_website_input.clone())),
-                        )
-                        .child(app.circle_memo_input.clone())
-                        .child(
-                            // サークルマスターのお気に入り・ジャンル
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            choice_chip(
-                                                "btn-toggle-favorite",
-                                                if favorite {
-                                                    "★ お気に入り"
-                                                } else {
-                                                    "☆ お気に入り"
-                                                },
-                                                favorite,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.toggle_favorite(circle_idx, cx);
-                                                }),
-                                            ),
-                                        )
-                                        .child(div().flex_1().child(app.circle_genre_input.clone()))
-                                        .child(
-                                            btn("btn-save-genre", "保存")
-                                                .px_2()
-                                                .py(px(2.0))
-                                                .text_xs()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.save_genre_from_input(cx);
-                                                })),
-                                        ),
-                                )
-                                .child(div().flex().flex_wrap().gap(px(3.0)).children(
-                                    CIRCLE_GENRES.iter().enumerate().map(|(gi, &preset)| {
-                                        let active = current_genre.trim() == preset;
-                                        let label = if preset.is_empty() {
-                                            "未設定"
-                                        } else {
-                                            preset
-                                        };
-                                        choice_chip(("genre-preset", gi), label, active).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.circle_genre_input
-                                                    .update(cx, |i, cx| i.set_text(preset, cx));
-                                                this.save_genre_from_input(cx);
-                                            }),
-                                        )
-                                    }),
-                                )),
-                        )
-                        .when(!image_thumbs.is_empty(), |el| {
-                            el.child(div().flex().flex_wrap().items_center().gap_1().children(
-                                image_thumbs.into_iter().map(|(img_i, _label, decoded)| {
-                                    div()
-                                        .id(("drawer-img", img_i))
-                                        .w(px(52.0))
-                                        .h(px(52.0))
-                                        .rounded_sm()
-                                        .bg(rgb(BG_ELEVATED))
-                                        .border_1()
-                                        .border_color(rgb(BORDER_SUBTLE))
-                                        .overflow_hidden()
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_circle_viewer(circle_idx, img_i, cx);
-                                        }))
-                                        .child(if let Some(d) = decoded {
-                                            img(d.render).size_full().into_any_element()
-                                        } else {
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_MUTED))
-                                                .child("...")
-                                                .into_any_element()
-                                        })
-                                }),
-                            ))
-                        })
-                        .child(
-                            // X URL 再処理クイック投入
-                            div()
-                                .p_2()
-                                .rounded_md()
-                                .bg(rgb(BG_ELEVATED))
-                                .border_1()
-                                .border_color(rgb(BORDER_SUBTLE))
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().flex_1().child(app.reprocess_url_input.clone()))
-                                .child(
-                                    btn_primary("btn-enqueue-x-reprocess", "X再処理")
-                                        .px_2()
-                                        .py(px(3.0))
-                                        .text_xs()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let url = this
-                                                .reprocess_url_input
-                                                .read(cx)
-                                                .text()
-                                                .to_string();
-                                            let job = this.state.enqueue_reprocess_x_url(&url);
-                                            this.after_enqueue("X URL 再処理", job, cx);
-                                        })),
-                                ),
-                        ),
-                )
-                .child(
-                    // 右カラム: 頒布物テーブル（直接編集＋並び替え＋感想＋自動保存）
-                    div()
-                        .id("circle-drawer-right")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .p_3()
-                        .pb_5()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div().flex().items_center().justify_between().child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(format!(
-                                        "頒布物 ({} 件) — 行をクリックで直接編集・自動保存",
-                                        items.len()
-                                    )),
-                            ),
-                        )
-                        .when(items.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .p_3()
-                                    .rounded_sm()
-                                    .bg(rgb(BG_ELEVATED))
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child("アイテムなし（下の欄から追加できます）"),
-                            )
-                        })
-                        .children(items.into_iter().map(
-                            |(item_idx, name, price, itype, desc, st)| {
-                                let known = known_purchased.contains(&item_idx);
-                                let is_selected = selected_item == Some(item_idx);
-                                div()
-                                    .id(("item-row", item_idx))
-                                    .px_2()
-                                    .py(px(5.0))
-                                    .rounded_sm()
-                                    .bg(rgb(if is_selected {
-                                        BG_SELECTED
-                                    } else if known {
-                                        0x1a2c22
-                                    } else {
-                                        BG_ELEVATED
-                                    }))
-                                    .border_1()
-                                    .border_color(rgb(if is_selected {
-                                        ACCENT
-                                    } else {
-                                        BORDER_SUBTLE
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id(("item-select", item_idx))
-                                            .flex_1()
-                                            .min_w_0()
-                                            .cursor_pointer()
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(TEXT_PRIMARY))
-                                                            .truncate()
-                                                            .child(name),
-                                                    )
-                                                    .when(!itype.is_empty(), |d| {
-                                                        d.child(badge(itype, rgb(TEXT_SECONDARY)))
-                                                    })
-                                                    .when(known, |d| {
-                                                        d.child(badge(
-                                                            "他イベント購入済",
-                                                            rgb(SUCCESS),
-                                                        ))
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(TEXT_MUTED))
-                                                    .truncate()
-                                                    .child(format!(
-                                                        "{}{}",
-                                                        price.map_or(
-                                                            "価格未定".to_string(),
-                                                            format_yen
-                                                        ),
-                                                        if desc.is_empty() {
-                                                            String::new()
-                                                        } else {
-                                                            format!(" ・ {desc}")
-                                                        }
-                                                    )),
-                                            ),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.state.selected_item_index == Some(item_idx) {
-                                            this.state.selected_item_index = None;
-                                        } else {
-                                            this.state.selected_item_index = Some(item_idx);
-                                            this.sync_item_inputs(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                btn(("item-up-btn", item_idx), "▲")
-                                                    .px(px(5.0))
-                                                    .py(px(1.0))
-                                                    .text_xs()
-                                                    .when(item_idx == 0, |d| d.opacity(0.35))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            if let Err(e) = this.state.move_item(
-                                                                circle_idx, item_idx, true,
-                                                            ) {
-                                                                this.state
-                                                                    .set_error(format!("{e}"));
-                                                            } else {
-                                                                this.schedule_autosave(cx);
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                btn(("item-down-btn", item_idx), "▼")
-                                                    .px(px(5.0))
-                                                    .py(px(1.0))
-                                                    .text_xs()
-                                                    .when(item_idx + 1 >= item_total, |d| {
-                                                        d.opacity(0.35)
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            if let Err(e) = this.state.move_item(
-                                                                circle_idx, item_idx, false,
-                                                            ) {
-                                                                this.state
-                                                                    .set_error(format!("{e}"));
-                                                            } else {
-                                                                this.schedule_autosave(cx);
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                btn(("item-review-btn", item_idx), "感想")
-                                                    .px(px(6.0))
-                                                    .py(px(1.0))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.open_item_review(
-                                                                circle_idx, item_idx, cx,
-                                                            );
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(("item-status-btn", item_idx))
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        if let Err(e) = this
-                                                            .state
-                                                            .cycle_item_status(circle_idx, item_idx)
-                                                        {
-                                                            this.state.set_error(format!("{e}"));
-                                                        } else {
-                                                            this.schedule_autosave(cx);
-                                                        }
-                                                        cx.notify();
-                                                    }))
-                                                    .child(badge(st.label(), status_color(st))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(("item-del-btn", item_idx))
-                                                    .px_1()
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .text_color(rgb(DANGER))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        if let Err(e) = this
-                                                            .state
-                                                            .delete_item(circle_idx, item_idx)
-                                                        {
-                                                            this.state.set_error(format!("{e}"));
-                                                        } else {
-                                                            this.sync_item_inputs(cx);
-                                                            this.schedule_autosave(cx);
-                                                        }
-                                                        cx.notify();
-                                                    }))
-                                                    .child("✕"),
-                                            ),
-                                    )
-                            },
-                        ))
-                        .when_some(selected_item, |el, item_idx| {
-                            el.child(
-                                div()
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(rgb(BG_BASE))
-                                    .border_1()
-                                    .border_color(rgb(ACCENT))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(5.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(ACCENT))
-                                                    .child(format!(
-                                                        "頒布物 #{} を直接編集（自動保存）",
-                                                        item_idx + 1
-                                                    )),
-                                            )
-                                            .child(
-                                                btn("btn-close-item-edit", "閉じる")
-                                                    .px_2()
-                                                    .py(px(1.0))
-                                                    .text_xs()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.state.selected_item_index = None;
-                                                        cx.notify();
-                                                    })),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .gap_1()
-                                            .child(div().flex_1().child(app.item_edit_name.clone()))
-                                            .child(
-                                                div()
-                                                    .w(px(110.0))
-                                                    .child(app.item_edit_price.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(120.0))
-                                                    .child(app.item_edit_type.clone()),
-                                            ),
-                                    )
-                                    .child(app.item_edit_description.clone())
-                                    .child(div().flex().flex_wrap().gap(px(3.0)).children(
-                                        ITEM_CATEGORIES.iter().enumerate().map(|(ci, &cat)| {
-                                            choice_chip(
-                                                ("item-cat-preset", ci),
-                                                cat,
-                                                app.item_edit_type.read(cx).text() == cat,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.item_edit_type
-                                                        .update(cx, |i, cx| i.set_text(cat, cx));
-                                                    this.apply_item_edit(cx);
-                                                    this.schedule_autosave(cx);
-                                                }),
-                                            )
-                                        }),
-                                    )),
-                            )
-                        })
-                        .child(
-                            // + アイテム追加行
-                            div()
-                                .pt_1()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().flex_1().child(app.new_item_name.clone()))
-                                .child(div().w(px(80.0)).child(app.new_item_price.clone()))
-                                .child(div().w(px(100.0)).child(app.new_item_type.clone()))
-                                .child(
-                                    btn_primary("btn-add-item", "+ アイテム追加")
-                                        .px_2()
-                                        .py(px(3.0))
-                                        .text_xs()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let name =
-                                                this.new_item_name.read(cx).text().to_string();
-                                            let price =
-                                                this.new_item_price.read(cx).text().to_string();
-                                            let itype =
-                                                this.new_item_type.read(cx).text().to_string();
-                                            match this
-                                                .state
-                                                .add_item(circle_idx, &name, &price, &itype)
-                                            {
-                                                Ok(()) => {
-                                                    this.new_item_name
-                                                        .update(cx, |i, cx| i.clear(cx));
-                                                    this.new_item_price
-                                                        .update(cx, |i, cx| i.clear(cx));
-                                                    this.new_item_type
-                                                        .update(cx, |i, cx| i.clear(cx));
-                                                    this.schedule_autosave(cx);
-                                                }
-                                                Err(e) => this.state.set_error(format!("{e}")),
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                ),
+            btn_danger(("delete-item", idx), "削除")
+                .bg(rgb(0x7f1d1d).opacity(0.3))
+                .border_color(rgb(0xb91c1c).opacity(0.5))
+                .text_color(rgb(0xf87171))
+                .px_2()
+                .py(css(2.))
+                .text_xs()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    match this.state.delete_item(circle_idx, idx) {
+                        Ok(()) => {
+                            this.sync_item_inputs(cx);
+                            this.schedule_autosave(cx);
+                        }
+                        Err(e) => this.state.set_error(e.to_string()),
+                    }
+                    cx.notify();
+                })),
         )
         .into_any_element()
 }

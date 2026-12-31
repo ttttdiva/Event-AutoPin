@@ -1,4 +1,6 @@
 pub mod archive;
+pub mod catalog_links;
+pub mod catalog_refs;
 pub mod crawl;
 pub mod diff;
 pub mod export;

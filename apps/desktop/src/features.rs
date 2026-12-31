@@ -361,6 +361,19 @@ impl AppState {
         Ok(now)
     }
 
+    pub fn display_genre(&self, circle: &eap_core::event::Circle) -> String {
+        let (_, genre) = self.circle_master_flags(circle.name(), circle.penname());
+        if !genre.is_empty() {
+            return genre;
+        }
+        circle
+            .array("genres")
+            .and_then(|v| v.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     /// ジャンルを保存する（空欄で消す）。保存した（変更があった）ときは `true`。
     pub fn set_circle_genre(&mut self, circle_idx: usize, genre: &str) -> Result<bool> {
         let (name, _) = self.circle_identity_for(circle_idx)?;
@@ -370,6 +383,24 @@ impl AppState {
             "ジャンルに改行や制御文字は使えません"
         );
         let (_, written) = self.edit_circle_master(|master| master.set_genre(&name, genre))?;
+        if let Some(circle) = self
+            .current_event
+            .as_mut()
+            .and_then(|ev| ev.document.circles_mut().get_mut(circle_idx))
+        {
+            let mut genres = circle.array("genres").cloned().unwrap_or_default();
+            if genres.first().and_then(|v| v.as_str()).unwrap_or_default() != genre {
+                if !genres.is_empty() {
+                    genres.remove(0);
+                }
+                if !genre.is_empty() {
+                    genres.insert(0, serde_json::json!(genre));
+                }
+                circle.set("genres", genres);
+                self.dirty = true;
+                return Ok(true);
+            }
+        }
         Ok(written)
     }
 
@@ -599,18 +630,23 @@ impl AppState {
     /// 開いているイベントのマップ画像から、ピンの自動配置を予約する。保存済みの内容を基準に解析するので、
     /// 未保存の編集があるときは予約しない。
     pub fn enqueue_auto_place(&mut self, map_number: i64) -> Result<i64> {
+        self.enqueue_map_placement(map_number, false)
+    }
+
+    pub fn enqueue_map_placement(&mut self, map_number: i64, use_calibration: bool) -> Result<i64> {
         ensure!(
             !self.dirty,
             "未保存の変更があります。先に保存してください（自動配置は保存済みの内容を基準にします）"
         );
         let event_json = self.relative_event_json()?;
-        let payload = auto_place_payload(
+        let mut payload = auto_place_payload(
             self.root.path(),
             &event_json,
             map_number,
             self.config_value().as_ref(),
             &self.desktop_config.ocr_payload(),
         );
+        payload["use_calibration"] = Value::Bool(use_calibration);
         self.enqueue_job(Kind::AutoPlaceMapPins, payload, 1)
     }
 

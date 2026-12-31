@@ -31,25 +31,53 @@ function loadModule(filename, mockRequire) {
   return moduleRecord.exports;
 }
 
-function loadUpdateService(expoVersion = "1.0.0") {
-  const alerts = [];
+function loadUpdateService(expoVersion = "1.0.0", nativeOverrides = {}) {
   const downloads = [];
   const dismissed = [];
+  const cancelled = [];
+  const openedUrls = [];
   const core = loadModule(path.join(__dirname, "update-core.ts"), (request) => {
     throw new Error(`予期しない import: ${request}`);
   });
+  const nativeMock = {
+    checkUpdate: async () => null,
+    startUpdateDownload: async (update) => downloads.push(update),
+    cancelUpdateDownload: async () => {
+      cancelled.push(true);
+      return true;
+    },
+    updateDownloadState: async () => ({
+      enabled: true,
+      state: "none",
+      version: null,
+      url: null,
+      bytes: null,
+      downloadedBytes: 0,
+      totalBytes: null,
+      progressPercent: null,
+      statusDetail: "none",
+      failureReason: null,
+      canRequestPackageInstalls: true,
+      dismissed: false,
+      installedVersion: expoVersion,
+      installedCode: 1,
+    }),
+    installDownloadedUpdate: async () => "started",
+    canRequestPackageInstalls: async () => true,
+    openInstallPermissionSettings: async () => true,
+    dismissUpdate: async (version) => dismissed.push(version),
+    ...nativeOverrides,
+  };
   const service = loadModule(path.join(__dirname, "update-service.ts"), (request) => {
     if (request === "expo-constants") {
       return { expoConfig: { version: expoVersion } };
     }
     if (request === "react-native") {
       return {
-        Alert: { alert: (...args) => alerts.push(args) },
-        Linking: { openURL: async () => undefined },
-        PermissionsAndroid: {
-          PERMISSIONS: { POST_NOTIFICATIONS: "android.permission.POST_NOTIFICATIONS" },
-          check: async () => true,
-          request: async () => "granted",
+        Linking: {
+          openURL: async (url) => {
+            openedUrls.push(url);
+          },
         },
         Platform: { OS: "android", Version: 35 },
       };
@@ -57,22 +85,13 @@ function loadUpdateService(expoVersion = "1.0.0") {
     if (request === "../modules/apk-installer") {
       return {
         __esModule: true,
-        default: {
-          checkUpdate: async () => null,
-          startUpdateDownload: async (update) => downloads.push(update),
-          updateDownloadState: async () => ({
-            enabled: true, state: "none", version: null, url: null,
-            bytes: null, dismissed: false, installedVersion: expoVersion, installedCode: 1,
-          }),
-          installDownloadedUpdate: async () => true,
-          dismissUpdate: async (version) => dismissed.push(version),
-        },
+        default: nativeMock,
       };
     }
     if (request === "./update-core") return core;
     throw new Error(`予期しない import: ${request}`);
   });
-  return { service, core, alerts, downloads, dismissed };
+  return { service, core, downloads, dismissed, cancelled, openedUrls };
 }
 
 function responseJson(value, status = 200) {
@@ -130,7 +149,6 @@ test("latest.json は desktop と mobile の完全な trusted schema を必須�
 
 test("bytes は追加フィールドとして許容し、サイズ表示に使う", async () => {
   const { service, core } = loadUpdateService();
-  // 旧クライアント互換: bytes 付き latest.json を厳密パーサが受け付ける
   assert.equal(service.parseLatestJson(validLatest("1.2.0", { bytes: 42424242 })).mobile.bytes, 42424242);
   const result = await service.checkForUpdateWithDependencies("1.0.0", {
     fetch: async () => responseJson(validLatest("1.2.0", { bytes: 42424242 })),
@@ -138,7 +156,6 @@ test("bytes は追加フィールドとして許容し、サイズ表示に使�
   assert.equal(result.available, true);
   assert.equal(result.bytes, 42424242);
   assert.match(result.description, /約 43 MB/);
-  // bytes 欠落・不正でも更新は隠れない
   for (const bad of [undefined, 0, -1, 0.5, "1000"]) {
     const r = await service.checkForUpdateWithDependencies("1.0.0", {
       fetch: async () => responseJson(validLatest("1.2.0", { bytes: bad })),
@@ -149,6 +166,23 @@ test("bytes は追加フィールドとして許容し、サイズ表示に使�
   }
   assert.equal(core.updateSizeLabel(1000000), "約 1 MB");
   assert.equal(core.sanitizeBytes(9007199254740992), null);
+});
+
+test("進捗ラベルとインストール結果の正規化が仕様どおりに動く", () => {
+  const { core } = loadUpdateService();
+  assert.equal(
+    core.formatProgressLabel(5_000_000, 10_000_000, "running"),
+    "5.0 MB / 10.0 MB (50%)",
+  );
+  assert.equal(core.formatProgressLabel(2_500_000, null, "running"), "2.5 MB 受信済み（ダウンロード中…）");
+  assert.equal(core.formatProgressLabel(0, null, "running"), "ダウンロード中…");
+  assert.equal(core.statusDetailLabel("pending"), "待機中…");
+  assert.equal(core.statusDetailLabel("paused"), "一時停止中…");
+  assert.equal(core.statusDetailLabel("running"), "ダウンロード中…");
+  assert.equal(core.normalizeInstallResult("started"), "started");
+  assert.equal(core.normalizeInstallResult("permission_required"), "permission_required");
+  assert.equal(core.normalizeInstallResult(true), "started");
+  assert.equal(core.normalizeInstallResult(false), "invalid");
 });
 
 test("更新取得は React Native 対応の no-store 指定を付ける", async () => {
@@ -184,8 +218,6 @@ function normalizeScriptLineEndings(source) {
 }
 
 function extractEmbeddedReleaseValidators(shellSource, batchSource) {
-  // Git's checkout settings may give the public Windows checkout CRLF files,
-  // while the heredoc/marker contract itself is line-ending agnostic.
   const normalizedShellSource = normalizeScriptLineEndings(shellSource);
   const shellMatch = normalizedShellSource.match(
     /cat > "\$VALIDATOR_JS" <<'NODE'\n([\s\S]*?)\nNODE\n/,
@@ -392,7 +424,7 @@ test("不正な latest.json では Releases API へフォールバックせず f
   assert.ok(!calls[0].url.includes("api.github.com"));
 });
 
-test("release.json が版の正本で app.json と同期している", () => {
+test("release.json が版の正本で app.json と同期し、更新通知権限を持たない", () => {
   const release = JSON.parse(
     fs.readFileSync(path.join(__dirname, "..", "release.json"), "utf8"),
   );
@@ -409,52 +441,60 @@ test("release.json が版の正本で app.json と同期している", () => {
   assert.equal(app.version, release.versionName);
   assert.equal(app.android.versionCode, release.versionCode);
   assert.equal(app.android.package, release.applicationId);
-  assert.ok(app.android.permissions.includes("android.permission.POST_NOTIFICATIONS"));
+  assert.ok(!app.android.permissions.includes("android.permission.POST_NOTIFICATIONS"));
+  assert.ok(app.android.permissions.includes("android.permission.DOWNLOAD_WITHOUT_NOTIFICATION"));
   assert.ok(app.android.permissions.includes("android.permission.REQUEST_INSTALL_PACKAGES"));
 });
 
-test("外部から渡された untrusted URL は Alert と installer に到達しない", () => {
-  const { service, alerts, downloads } = loadUpdateService();
-  service.showUpdateAlert({
-    available: true,
-    currentVersion: "1.0.0",
-    latestVersion: "2.0.0",
-    downloadUrl: "https://example.com/malware.apk",
+test("外部から渡された untrusted URL は startUpdateDownload で拒否される", async () => {
+  const { service, downloads } = loadUpdateService();
+  await service.startUpdateDownload({
+    version: "2.0.0",
+    url: "https://example.com/malware.apk",
+    notes: "",
+    bytes: null,
+    description: "",
   });
-  assert.equal(alerts.length, 0);
   assert.equal(downloads.length, 0);
 });
 
-test("検証後に結果objectが変更されても installer は検証済みURLだけを使う", async () => {
-  const { service, alerts, downloads } = loadUpdateService();
+test("正規 URL の更新開始はネイティブへ検証済み値だけを渡し、キャンセルで状態を戻す", async () => {
   const trustedUrl =
     "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v2.0.0/EventAutoPin.apk";
-  const result = {
-    available: true,
-    currentVersion: "1.0.0",
-    latestVersion: "2.0.0",
-    downloadUrl: trustedUrl,
-  };
-  service.showUpdateAlert(result);
-  result.downloadUrl = "https://example.com/malware.apk";
-
-  await alerts[0][2][1].onPress();
-  // beginDownload は非同期（通知権限確認を挟む）
-  await new Promise((resolve) => setImmediate(resolve));
+  const { service, downloads, cancelled } = loadUpdateService("1.0.0");
+  await service.startUpdateDownload({
+    version: "2.0.0",
+    url: trustedUrl,
+    notes: "notes",
+    bytes: 1234567,
+    description: "v2.0.0",
+  });
   assert.equal(downloads.length, 1);
   assert.equal(downloads[0].url, trustedUrl);
   assert.equal(downloads[0].version, "2.0.0");
+
+  await service.cancelCurrentUpdate();
+  assert.equal(cancelled.length, 1);
+  assert.equal(service.getUpdateUiState().kind, "idle");
 });
 
-test("後で を選ぶと dismissUpdate でその版を抑制する", async () => {
-  const { service, alerts, dismissed } = loadUpdateService();
-  service.showUpdateAlert({
-    available: true,
-    currentVersion: "1.0.0",
-    latestVersion: "2.0.0",
-    downloadUrl:
-      "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v2.0.0/EventAutoPin.apk",
+test("dismissCurrentUpdate は available / ready 状態の版をネイティブに抑制保存する", async () => {
+  const trustedUrl =
+    "https://github.com/ttttdiva/Event-AutoPin/releases/download/mobile-v2.0.0/EventAutoPin.apk";
+  const { service, dismissed } = loadUpdateService("1.0.0", {
+    checkUpdate: async () => ({
+      version: "2.0.0",
+      url: trustedUrl,
+      notes: "",
+      bytes: 1024,
+      description: "v2.0.0",
+    }),
   });
-  await alerts[0][2][0].onPress();
+  const state = await service.refreshUpdateState(true);
+  assert.equal(state.kind, "available");
+  assert.equal(state.visible, true);
+
+  await service.dismissCurrentUpdate();
   assert.deepEqual(dismissed, ["2.0.0"]);
+  assert.equal(service.getUpdateUiState().visible, false);
 });

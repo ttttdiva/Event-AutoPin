@@ -63,6 +63,8 @@ import { selectHighPriorityProgress } from "@/lib/high-priority-progress";
 import BottomBar from "@/components/BottomBar";
 import EventEditModal from "@/components/EventEditModal";
 import ImageViewer from "@/components/ImageViewer";
+import CatalogReferencesPanel from "@/components/CatalogReferencesPanel";
+import type { CatalogNotice } from "@/lib/catalog-refs";
 import MapViewComponent, { type MapViewHandle } from "@/components/MapView";
 import {
   beginSqlMetricsScope,
@@ -99,6 +101,7 @@ export default function CircleListScreen() {
   const { options: priorityOptions } = usePriorityColors();
 
   const [event, setEvent] = useState<EventType | null>(null);
+  const [catalogRefsVisible, setCatalogRefsVisible] = useState(false);
   const [expandedCircleId, setExpandedCircleId] = useState<number | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   const showMap = viewMode === "map" || viewMode === "split";
@@ -2200,6 +2203,24 @@ export default function CircleListScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+      <CatalogReferencesPanel visible={catalogRefsVisible} eventId={eventId} eventName={event?.name ?? ""}
+        onClose={() => setCatalogRefsVisible(false)}
+        onOpenCircle={(notice: CatalogNotice) => {
+          // Navigation only. Never creates a catalog binding, and never searches another event.
+          const eventCircles = circles.filter(circle => circle.eventId === eventId);
+          const exactIds = notice.circle_key.startsWith("id:") ? eventCircles.filter(circle => {
+            if (!circle.rawJson) return false;
+            try {
+              const raw = JSON.parse(circle.rawJson);
+              return raw?.id != null && "id:" + String(raw.id) === notice.circle_key;
+            } catch { return false; }
+          }) : [];
+          const matches = exactIds.length ? exactIds : eventCircles.filter(circle =>
+            circle.name === notice.circle_name && circle.space === notice.space);
+          if (matches.length !== 1 || !filteredCircles.some(circle => circle.id === matches[0].id)) return false;
+          handleMapCirclePress(matches[0]);
+          return true;
+        }} />
       <ImageViewer
         visible={catalogViewer !== null}
         uri={catalogViewer?.uri ?? ""}
@@ -2220,6 +2241,9 @@ export default function CircleListScreen() {
   function renderFilters() {
     return (
         <InputScrollView style={{ flexGrow: 0, flexShrink: 0, maxHeight: "45%" }}>
+        <Pressable accessibilityRole="button" onPress={() => setCatalogRefsVisible(true)} style={{ paddingVertical: 8, paddingHorizontal: 12 }}>
+          <Text style={{ color: colors.tint, fontWeight: "600" }}>お品書き一覧（通知）</Text>
+        </Pressable>
         <CollapsibleHeader
           compact={viewMode === "split"}
           mapOnly={viewMode === "map"}

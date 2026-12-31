@@ -59,16 +59,18 @@ pub enum ActiveTab {
     History,
     Mobile,
     Settings,
+    CatalogNotices,
 }
 
 impl ActiveTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Queue,
         Self::Circles,
         Self::Map,
         Self::History,
         Self::Mobile,
         Self::Settings,
+        Self::CatalogNotices,
     ];
 
     pub fn label(self) -> &'static str {
@@ -79,6 +81,7 @@ impl ActiveTab {
             Self::History => "過去出展検索",
             Self::Mobile => "モバイル連携",
             Self::Settings => "設定",
+            Self::CatalogNotices => "お品書き",
         }
     }
 }
@@ -102,10 +105,10 @@ impl EventSortOrder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::CreatedDesc => "作成日新",
-            Self::DateDesc => "開催日新",
-            Self::DateAsc => "開催日古",
-            Self::NameAsc => "名前順",
+            Self::CreatedDesc => "作成日(新しい順)",
+            Self::DateDesc => "開催日(新しい順)",
+            Self::DateAsc => "開催日(古い順)",
+            Self::NameAsc => "名前(A→Z)",
         }
     }
 
@@ -123,17 +126,73 @@ impl EventSortOrder {
 pub enum CatalogFilter {
     #[default]
     All,
+    WithPost,
+    Confirmed,
+    Preview,
+    NeedsRecheck,
+    WithoutPost,
     HasCut,
     NoCut,
-    NeedsRecheck,
 }
 
 impl CatalogFilter {
-    pub const ALL: [Self; 4] = [Self::All, Self::HasCut, Self::NoCut, Self::NeedsRecheck];
+    pub const ALL: [Self; 8] = [
+        Self::All,
+        Self::WithPost,
+        Self::Confirmed,
+        Self::Preview,
+        Self::NeedsRecheck,
+        Self::WithoutPost,
+        Self::HasCut,
+        Self::NoCut,
+    ];
+
+    fn has_post(circle: &Circle) -> bool {
+        let status = circle.text("catalog_status").trim();
+        if status == "needs_recheck" {
+            return false;
+        }
+        if !status.is_empty()
+            || !circle.text("existing_only_status").is_empty()
+            || circle.get("existing_only_status").and_then(Value::as_bool) == Some(true)
+            || circle.array("item_images").is_some_and(|v| !v.is_empty())
+            || circle.item_count() > 0
+        {
+            return true;
+        }
+        let memo = circle.text("memo").to_ascii_lowercase();
+        memo.match_indices("http").any(|(pos, _)| {
+            let Some((host, path)) = memo[pos..]
+                .strip_prefix("https://")
+                .or_else(|| memo[pos..].strip_prefix("http://"))
+                .and_then(|rest| rest.split_once('/'))
+            else {
+                return false;
+            };
+            if !matches!(
+                host,
+                "twitter.com" | "www.twitter.com" | "x.com" | "www.x.com"
+            ) {
+                return false;
+            }
+            let mut segments = path.split('/');
+            segments
+                .next()
+                .is_some_and(|u| !u.is_empty() && !u.contains(char::is_whitespace))
+                && matches!(segments.next(), Some("status" | "statuses"))
+                && segments
+                    .next()
+                    .is_some_and(|id| id.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        })
+    }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "カタログ: すべて",
+            Self::All => "おしながき: すべて",
+            Self::WithPost => "おしながきあり",
+            Self::Confirmed => "おしながき確定のみ",
+            Self::Preview => "予告のみ",
+            Self::WithoutPost => "おしながきなし",
             Self::HasCut => "カットあり",
             Self::NoCut => "カットなし",
             Self::NeedsRecheck => "要再確認",
@@ -151,6 +210,11 @@ pub enum ContextMenuAction {
     CircleToggleAbsent(usize),
     CircleToggleFavorite(usize),
     CircleRequestDelete(usize),
+    CircleRegisterCut(usize),
+    CircleImageOpen(usize, bool),
+    CircleImagePick(usize, bool),
+    CircleImageRemove(usize, bool),
+    CircleReprocess(usize),
     CircleOpenPriority(usize),
     CircleExpandItems(usize),
     MapPlacePinFor(usize),
@@ -269,6 +333,7 @@ impl MapMode {
 
 #[derive(Debug, Clone)]
 pub struct EventListItem {
+    pub thumbnail: Option<PathBuf>,
     pub entry: EventEntry,
     pub name: String,
     pub date: String,
@@ -498,13 +563,19 @@ impl AppState {
             .unwrap_or_else(|_| DesktopConfig::new(&default_root_str));
         let queue_path = root.runtime_dir().join("queue.sqlite");
         let local_ip = detect_local_ipv4();
+        let thumb_scale = desktop_config
+            .extra
+            .get("circleThumbScale")
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+            .min(2) as u8;
 
         let mut state = Self {
             root,
             desktop_config,
             desktop_config_path,
             events: Vec::new(),
-            event_sort: EventSortOrder::DateDesc,
+            event_sort: EventSortOrder::CreatedDesc,
             purchase_index: HashMap::new(),
             selected_event_index: None,
             current_event: None,
@@ -516,7 +587,7 @@ impl AppState {
             check_filters: [true; 4],
             catalog_filter: CatalogFilter::All,
             favorite_sort: false,
-            thumb_scale: 1,
+            thumb_scale,
             selected_circle_index: None,
             expanded_circle_index: None,
             event_memo_expanded: false,
@@ -640,7 +711,15 @@ impl AppState {
                         .get("from_mobile")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                let image = Path::new(loaded.document.event().text("event_image"));
+                let thumbnail = (!image.as_os_str().is_empty()
+                    && image
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_))))
+                .then(|| entry.dir.join(image))
+                .filter(|p| p.is_file());
                 items.push(EventListItem {
+                    thumbnail,
                     entry,
                     name,
                     date,
@@ -850,16 +929,7 @@ impl AppState {
         self.map_hovered_pin = None;
         self.map_dragging_pin = None;
         self.map_pin_add_modal = None;
-        let has_unplaced = loaded
-            .document
-            .circles()
-            .iter()
-            .any(|c| !c.name().trim().is_empty() && c.pin().is_none());
-        self.map_circle_filter = if has_unplaced {
-            MapCircleFilter::Unplaced
-        } else {
-            MapCircleFilter::Placed
-        };
+        self.map_circle_filter = MapCircleFilter::Unplaced;
         self.selected_circle_index = (!loaded.document.circles().is_empty()).then_some(0);
         self.expanded_circle_index = None;
         self.selected_item_index = None;
@@ -1121,6 +1191,23 @@ impl AppState {
             }
             match self.catalog_filter {
                 CatalogFilter::All => {}
+                CatalogFilter::WithPost | CatalogFilter::WithoutPost => {
+                    if CatalogFilter::has_post(circle)
+                        != (self.catalog_filter == CatalogFilter::WithPost)
+                    {
+                        continue;
+                    }
+                }
+                CatalogFilter::Confirmed | CatalogFilter::Preview => {
+                    let status = if self.catalog_filter == CatalogFilter::Confirmed {
+                        "confirmed"
+                    } else {
+                        "preview"
+                    };
+                    if circle.text("catalog_status").trim() != status {
+                        continue;
+                    }
+                }
                 CatalogFilter::HasCut => {
                     if circle.text("circle_cut_filename").is_empty() {
                         continue;
@@ -1138,7 +1225,7 @@ impl AppState {
                 }
             }
             if let Some(target_genre) = genre_filter {
-                let (_, g) = self.circle_master_flags(circle.name(), circle.penname());
+                let g = self.display_genre(circle);
                 if g.trim() != target_genre {
                     continue;
                 }

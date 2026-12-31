@@ -1,5 +1,5 @@
 /**
- * 自動更新（41_AoiTalk方式）の純粋ロジック。
+ * 自動更新（通知非依存・アプリ内進捗方式）の純粋ロジック。
  * ネイティブ側（MobileUpdater.kt）と同じ判定をJS側でも行い、
  * latest.json やネイティブ結果をそのまま信じない。
  * React Native に依存しないので単体テストできる。
@@ -60,10 +60,6 @@ export function expectedDownloadUrl(
   return `https://github.com/${TRUSTED_REPOSITORY}/releases/download/${channel}-v${version}/${asset}`;
 }
 
-/**
- * bytes は旧 latest.json 互換のため任意。不正な値はサイズ表示を
- * 消すだけで、有効な更新自体を隠さない。
- */
 export function sanitizeBytes(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
     return null;
@@ -123,7 +119,6 @@ export function parseLatestJson(value: unknown): LatestJson {
   };
 }
 
-/** asset URL は当該バージョンの正規 GitHub Release URL でなければならない。 */
 export function isCanonicalUpdateUrl(url: unknown, version: string): boolean {
   return (
     typeof url === "string" &&
@@ -152,6 +147,77 @@ export function isNewerVersion(current: string, latest: string): boolean {
   return false;
 }
 
+export function resolveTotalBytes(columnTotal: unknown, expectedBytes: unknown): number | null {
+  const column = sanitizeBytes(columnTotal);
+  if (column !== null) return column;
+  return sanitizeBytes(expectedBytes);
+}
+
+export function progressPercentFor(downloadedBytes: unknown, totalBytes: unknown): number | null {
+  const total = sanitizeBytes(totalBytes);
+  if (
+    total === null ||
+    typeof downloadedBytes !== "number" ||
+    !Number.isFinite(downloadedBytes) ||
+    downloadedBytes < 0
+  ) {
+    return null;
+  }
+  return Math.max(0, Math.min(100, Math.floor((downloadedBytes * 100) / total)));
+}
+
+function mbLabel(bytes: number): string {
+  return (bytes / 1_000_000).toFixed(1) + " MB";
+}
+
+export function statusDetailLabel(statusDetail: string | null | undefined): string | null {
+  switch (statusDetail) {
+    case "pending":
+      return "待機中…";
+    case "paused":
+      return "一時停止中…";
+    case "running":
+      return "ダウンロード中…";
+    case "verifying":
+      return "検証中…";
+    case "completed":
+      return "ダウンロード完了";
+    case "failed":
+      return "ダウンロード失敗";
+    default:
+      return null;
+  }
+}
+
+export function formatProgressLabel(
+  downloadedBytes: unknown,
+  totalBytes: unknown,
+  statusDetail?: string | null,
+): string {
+  const total = sanitizeBytes(totalBytes);
+  const downloaded =
+    typeof downloadedBytes === "number" && Number.isFinite(downloadedBytes) && downloadedBytes >= 0
+      ? downloadedBytes
+      : null;
+  if (total !== null && downloaded !== null) {
+    const percent = progressPercentFor(downloaded, total) ?? 0;
+    return `${mbLabel(downloaded)} / ${mbLabel(total)} (${percent}%)`;
+  }
+  const detail = statusDetailLabel(statusDetail);
+  if (downloaded !== null && downloaded > 0) {
+    return `${mbLabel(downloaded)} 受信済み${detail ? `（${detail}）` : ""}`;
+  }
+  return detail ?? "ダウンロード中…";
+}
+
+export function normalizeInstallResult(
+  value: unknown,
+): "started" | "permission_required" | "invalid" {
+  if (value === true || value === "started") return "started";
+  if (value === "permission_required") return "permission_required";
+  return "invalid";
+}
+
 function toUpdateInfo(
   version: unknown,
   url: unknown,
@@ -175,7 +241,6 @@ function toUpdateInfo(
   };
 }
 
-/** latest.json の mobile が現在より新しい場合だけ更新情報を返す。 */
 export function mobileUpdateFromLatest(
   data: unknown,
   currentVersion: string,
@@ -190,7 +255,6 @@ export function mobileUpdateFromLatest(
   );
 }
 
-/** ネイティブ checkUpdate の結果も同じ基準で検証する。 */
 export function validateNativeUpdate(
   update: unknown,
   currentVersion: string,

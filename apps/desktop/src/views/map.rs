@@ -1,23 +1,22 @@
 //! タブ 3: マップ編集（ピン表示・ピン横ラベル/ホバーカード・クリック詳細・ドラッグ移動・右クリックメニュー・ピン追加モーダル・校正点管理）。
 
-use eap_core::row_theme::{Scheme, priority_option, status_colors};
+use crate::theme::rgb;
+use eap_core::row_theme::priority_option;
 use gpui::{
     ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ScrollDelta, ScrollEvent, Window, canvas, div, img, point, prelude::*, px, rgb, rgba,
+    ScrollDelta, ScrollEvent, Window, canvas, div, img, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
 use crate::app::EventAutoPinApp;
-use crate::state::{
-    ActiveTab, ContextMenuAction, ContextMenuItem, MapCircleFilter, MapMode, MapPinDragState,
-};
+use crate::state::{ContextMenuAction, ContextMenuItem, MapCircleFilter, MapMode, MapPinDragState};
 use crate::theme::{
     ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_OVERLAY_BACKDROP, BG_SELECTED, BG_SURFACE,
-    BORDER_STRONG, BORDER_SUBTLE, DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    WARNING, badge, btn, btn_danger, choice_chip, priority_color_rgb, status_color,
+    BORDER_STRONG, BORDER_SUBTLE, DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, btn,
+    btn_primary, priority_color_rgb,
 };
 
-const MAP_INFO_HELP_TEXT: &str = "マップ上のピンをクリックするとサークル情報を表示します。ピンのドラッグで位置調整、右クリックでピン解除・校正点追加・編集画面へ移動できます。マップの空白をダブルクリックすると未配置サークルを選んでピンを追加できます（Ctrl+ホイールで拡大縮小、←/→でマップ切替）。";
+const MAP_INFO_HELP_TEXT: &str = "マップ上のピンをクリックするとサークル情報を表示します。ピンのドラッグで位置調整、右クリックでピン解除、Ctrl＋右クリックで校正点追加・編集画面へ移動できます。マップの空白をダブルクリックすると未配置サークルを選んでピンを追加できます。中クリックで画像を拡大、右クリックでラベル表示、倍率クリックで全体表示に戻ります。Shiftを押しながらクリックすると選択中のサークルの校正点を追加できます（ホイールで拡大縮小、←/→でマップ切替）。";
 
 /// 優先度値に対応する `map_color_filter` のスロット（0:最優先 15, 1:高 10, 2:中 11, 3:低 5, 4:未設定）。
 fn map_color_slot(raw_prio: Option<i64>) -> usize {
@@ -66,17 +65,102 @@ fn mouse_to_normalized(
     ))
 }
 
+fn pin_span(space: &str) -> f32 {
+    let normalized = space.replace(['－', '−', 'ー', '–', '―'], "-");
+    let rest = normalized
+        .split_once('-')
+        .map_or(normalized.as_str(), |(_, rest)| rest);
+    rest.split(|c: char| !(c.is_ascii_digit() || ('０'..='９').contains(&c)))
+        .filter(|s| !s.is_empty())
+        .count()
+        .clamp(1, 4) as f32
+}
+
+// CSS transition-opacity の途中でポインターが戻った場合も、現在の不透明度から反転する。
+struct PinFade {
+    from: f32,
+    visible: bool,
+    started: std::time::Instant,
+}
+
+impl PinFade {
+    fn opacity(&self, now: std::time::Instant) -> f32 {
+        let target = if self.visible { 1.0 } else { 0.0 };
+        let duration = 0.15 * (target - self.from).abs();
+        if duration == 0. || now.duration_since(self.started).as_secs_f32() >= duration {
+            return target;
+        }
+        // Tailwind 既定の cubic-bezier(0.4, 0, 0.2, 1) の x を逆算する。
+        let x = now.duration_since(self.started).as_secs_f32() / duration;
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..12 {
+            let t = (lo + hi) / 2.;
+            if t * (1.2 + t * (-1.8 + t * 1.6)) < x {
+                lo = t;
+            } else {
+                hi = t;
+            }
+        }
+        self.from + (target - self.from) * lo * lo * (3. - 2. * lo)
+    }
+}
+
+fn pin_opacities(
+    key: String,
+    hovered: Option<usize>,
+    selected: Option<usize>,
+    window: &mut Window,
+    cx: &mut Context<EventAutoPinApp>,
+) -> std::collections::HashMap<usize, f32> {
+    let transitions = window.use_keyed_state(gpui::SharedString::from(key), cx, |_, _| {
+        std::cell::RefCell::new(std::collections::HashMap::<usize, PinFade>::new())
+    });
+    let mut items = transitions.read(cx).borrow_mut();
+    let now = std::time::Instant::now();
+    for idx in [hovered, selected].into_iter().flatten() {
+        items.entry(idx).or_insert(PinFade {
+            from: 0.,
+            visible: true,
+            started: now,
+        });
+    }
+    let mut opacities = std::collections::HashMap::new();
+    items.retain(|&idx, fade| {
+        let visible = hovered == Some(idx) || selected == Some(idx);
+        if visible != fade.visible {
+            *fade = PinFade {
+                from: fade.opacity(now),
+                visible,
+                started: now,
+            };
+        }
+        let target = if visible { 1. } else { 0. };
+        let alpha = if cx.reduce_motion() {
+            target
+        } else {
+            fade.opacity(now)
+        };
+        if alpha != target {
+            window.request_animation_frame();
+        }
+        if visible || alpha > 0. {
+            opacities.insert(idx, alpha);
+            true
+        } else {
+            false
+        }
+    });
+    opacities
+}
+
 struct PinRenderItem {
     idx: usize,
     px_norm: f32,
     py_norm: f32,
     full_space: String,
     name: String,
-    penname: String,
     prio: i64,
-    absent: bool,
-    status: eap_core::purchase::PurchaseStatus,
-    item_count: usize,
+    span: f32,
     cut_thumb: Option<crate::image_cache::DecodedImage>,
 }
 
@@ -88,9 +172,355 @@ struct CalibrationRenderItem {
     y: f32,
 }
 
+fn choose_image(app: &EventAutoPinApp, add: bool, cx: &mut Context<EventAutoPinApp>) {
+    let Some(event) = app.state.current_event.as_ref() else {
+        return;
+    };
+    let dir = event.entry.dir.clone();
+    let target = if add {
+        app.state
+            .map_slots
+            .iter()
+            .map(|s| s.map_number)
+            .chain(
+                event
+                    .document
+                    .circles()
+                    .iter()
+                    .filter_map(|c| c.map_number()),
+            )
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    } else {
+        app.state.active_map().map_or(1, |s| s.map_number)
+    };
+    let dialog = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("マップ画像を選択".into()),
+    });
+    cx.spawn(async move |this, cx| {
+        let Ok(Ok(Some(paths))) = dialog.await else {
+            return;
+        };
+        let Some(path) = paths.first() else {
+            return;
+        };
+        let _ = this.update(cx, |app, cx| {
+            if let Err(error) = import_map(app, &dir, target, path) {
+                app.state
+                    .set_error(format!("マップ画像の保存に失敗しました: {error}"));
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn import_map(
+    app: &mut EventAutoPinApp,
+    dir: &std::path::Path,
+    target: i64,
+    path: &std::path::Path,
+) -> anyhow::Result<()> {
+    use image::ImageFormat;
+    let state = &mut app.state;
+    let Some(event) = state.current_event.as_mut().filter(|e| e.entry.dir == dir) else {
+        return Ok(());
+    };
+    let maps = dir.join("maps");
+    std::fs::create_dir_all(&maps)?;
+    anyhow::ensure!(
+        maps.canonicalize()?.parent() == Some(dir.canonicalize()?.as_path()),
+        "マップの保存先を確認してください"
+    );
+    let mut bytes = std::fs::read(path)?;
+    let format = image::guess_format(&bytes)?;
+    let image = image::load_from_memory_with_format(&bytes, format)?;
+    let slot = state.map_slots.iter().find(|s| s.map_number == target);
+    let dest = if let Some(existing) = slot {
+        // ファイル名を保つことで差し替え前の画像が別のマップとして自動検出されるのを防ぐ。
+        anyhow::ensure!(
+            existing.abs_path.parent() == Some(maps.as_path()),
+            "イベントの maps 内の画像だけを差し替えられます"
+        );
+        let old_format = ImageFormat::from_path(&existing.abs_path)?;
+        if old_format != format {
+            bytes.clear();
+            image.write_to(&mut std::io::Cursor::new(&mut bytes), old_format)?;
+        }
+        existing.abs_path.clone()
+    } else {
+        let ext = match format {
+            ImageFormat::Png => "png",
+            ImageFormat::Jpeg => "jpg",
+            ImageFormat::WebP => "webp",
+            _ => anyhow::bail!("PNG・JPEG・WebP を選択してください"),
+        };
+        let out = maps.join(format!("map_{target:02}.{ext}"));
+        anyhow::ensure!(!out.exists(), "同じ番号のマップ画像があります");
+        out
+    };
+    eap_store::atomic::write_atomic(&dest, &bytes)?;
+    if slot.is_none() {
+        let mut entries = event
+            .document
+            .event()
+            .array("maps")
+            .map(|a| a.to_vec())
+            .unwrap_or_default();
+        let filename = dest.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
+        entries.push(serde_json::json!({"map_number": target, "filename": filename}));
+        event
+            .document
+            .event_mut()
+            .set("maps", Value::Array(entries));
+        state.dirty = true;
+    }
+    state.map_slots = crate::state::discover_maps(dir, &event.document);
+    state.active_map_index = state
+        .map_slots
+        .iter()
+        .position(|s| s.map_number == target)
+        .unwrap_or(0);
+    state.map_zoom = 1.0;
+    state.map_pan_x = 0.0;
+    state.map_pan_y = 0.0;
+    app.images.clear();
+    if state.dirty {
+        state.save_current_event()?;
+    }
+    Ok(())
+}
+
+fn linked_text(id: &'static str, value: String) -> impl IntoElement {
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    while let Some(index) = value[cursor..].find("http") {
+        let start = cursor + index;
+        let rest = &value[start..];
+        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+            cursor = start + 4;
+            continue;
+        }
+        let url = rest
+            .split(|c: char| c.is_whitespace() || "「」『』<>（）【】、。".contains(c))
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(['.', ',', ')', ']']);
+        cursor = start + url.len();
+        if url.len() > 8 {
+            ranges.push(start..cursor);
+        }
+    }
+    let style = gpui::HighlightStyle {
+        color: Some(rgb(0x60a5fa).into()),
+        ..Default::default()
+    };
+    let text = gpui::StyledText::new(value.clone())
+        .with_highlights(ranges.iter().cloned().map(|range| (range, style)));
+    let urls: Vec<_> = ranges
+        .iter()
+        .map(|range| value[range.clone()].to_owned())
+        .collect();
+    gpui::InteractiveText::new(id, text).on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
+}
+
+fn map_select(
+    id: &'static str,
+    values: Vec<String>,
+    selected: usize,
+    window: &mut Window,
+    cx: &mut Context<EventAutoPinApp>,
+    set: impl Fn(&mut EventAutoPinApp, usize, &mut Context<EventAutoPinApp>) + 'static,
+) -> gpui::Div {
+    let state = window.use_keyed_state(id, cx, |_, _| {
+        std::cell::Cell::new(None::<gpui::Bounds<gpui::Pixels>>)
+    });
+    let focused = window.use_keyed_state((id, 100_001usize), cx, |_, cx| {
+        cx.focus_handle().tab_stop(true)
+    });
+    let focus = focused.read(cx).clone();
+    if !focus.is_focused(window) {
+        state.read(cx).set(None);
+    }
+    let open = state.read(cx).get();
+    let draft = window.use_keyed_state((id, 100_002usize), cx, |_, _| {
+        std::cell::Cell::new(selected)
+    });
+    let last = values.len().saturating_sub(1);
+    if open.is_none() {
+        draft.read(cx).set(selected);
+    }
+    let highlighted = draft.read(cx).get().min(last);
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+    let rect = bounds.clone();
+    let trigger = state.clone();
+    let dismiss = state.clone();
+    let set = std::rc::Rc::new(set);
+    let keyboard_set = set.clone();
+    let key_bounds = bounds.clone();
+    let keyboard = state.clone();
+    let empty = values.is_empty();
+    let apply_key =
+        move |key: &str, app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>| {
+            if empty || app.state.viewer.is_some() || app.state.map_pin_add_modal.is_some() {
+                cx.propagate();
+                return;
+            }
+            let current = draft.read(cx).get().min(last);
+            match key {
+                "escape" if keyboard.read(cx).take().is_none() => {
+                    cx.propagate();
+                    return;
+                }
+                "escape" => {}
+                "enter" | "space" | "f4" => {
+                    if keyboard.read(cx).take().is_some() {
+                        keyboard_set(app, current, cx);
+                    } else {
+                        keyboard.read(cx).set(key_bounds.get());
+                    }
+                }
+                "up" | "left" | "down" | "right" | "home" | "end" | "pageup" | "pagedown" => {
+                    let index = match key {
+                        "up" | "left" => current.saturating_sub(1),
+                        "down" | "right" => (current + 1).min(last),
+                        "home" => 0,
+                        "end" => last,
+                        "pageup" => current.saturating_sub(8),
+                        _ => (current + 8).min(last),
+                    };
+                    draft.read(cx).set(index);
+                    if keyboard.read(cx).get().is_none() {
+                        keyboard_set(app, index, cx);
+                    }
+                }
+                _ => {
+                    cx.propagate();
+                    return;
+                }
+            }
+            cx.stop_propagation();
+            cx.notify();
+        };
+    let prev = apply_key.clone();
+    let next = apply_key.clone();
+    let left = apply_key.clone();
+    let right = apply_key.clone();
+    let enter = apply_key.clone();
+    let escape = apply_key.clone();
+    div()
+        .relative()
+        .flex_none()
+        .child(
+            div()
+                .id(id)
+                .track_focus(&focus)
+                .tab_stop(true)
+                .on_action(
+                    cx.listener(move |app, _: &crate::app::CirclePrev, _, cx| prev("up", app, cx)),
+                )
+                .on_action(
+                    cx.listener(move |app, _: &crate::app::CircleNext, _, cx| {
+                        next("down", app, cx)
+                    }),
+                )
+                .on_action(
+                    cx.listener(move |app, _: &crate::app::ViewerPrev, _, cx| {
+                        left("left", app, cx)
+                    }),
+                )
+                .on_action(cx.listener(move |app, _: &crate::app::ViewerNext, _, cx| {
+                    right("right", app, cx)
+                }))
+                .on_action(
+                    cx.listener(move |app, _: &crate::app::ToggleCircleExpand, _, cx| {
+                        enter("enter", app, cx)
+                    }),
+                )
+                .on_action(
+                    cx.listener(move |app, _: &crate::app::CloseOverlay, _, cx| {
+                        escape("escape", app, cx)
+                    }),
+                )
+                .on_key_down(cx.listener(move |app, ev: &gpui::KeyDownEvent, _, cx| {
+                    if !ev.keystroke.modifiers.control {
+                        apply_key(ev.keystroke.key.as_str(), app, cx);
+                    }
+                }))
+                .relative()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .bg(rgb(BG_ELEVATED))
+                .border_1()
+                .border_color(rgb(BORDER_STRONG))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .child(values.get(selected).cloned().unwrap_or_default())
+                .child("⌄")
+                .child(
+                    canvas(move |b, _, _| rect.set(Some(b)), |_, _, _, _| {})
+                        .absolute()
+                        .inset_0(),
+                )
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    window.focus(&focus, cx);
+                    trigger
+                        .read(cx)
+                        .set(if open.is_some() { None } else { bounds.get() });
+                    cx.notify();
+                })),
+        )
+        .when_some(open, |el, at| {
+            el.child(gpui::deferred(
+                gpui::anchored()
+                    .attach(at, gpui::Anchor::BottomLeft)
+                    .snap_to_window()
+                    .child(
+                        div()
+                            .id((id, 100_000usize))
+                            .w(at.size.width)
+                            .max_h(px(260.0))
+                            .overflow_y_scroll()
+                            .bg(rgb(BG_ELEVATED))
+                            .border_1()
+                            .border_color(rgb(BORDER_STRONG))
+                            .occlude()
+                            .on_mouse_down_out(cx.listener(move |_, _, _, cx| {
+                                dismiss.read(cx).set(None);
+                                cx.notify();
+                            }))
+                            .children(values.into_iter().enumerate().map(|(i, label)| {
+                                let choose = set.clone();
+                                let menu = state.clone();
+                                div()
+                                    .id((id, i))
+                                    .px_2()
+                                    .py_1()
+                                    .cursor_pointer()
+                                    .when(i == highlighted, |d| d.bg(rgb(ACCENT)))
+                                    .hover(|d| d.bg(rgb(BG_HOVER)))
+                                    .child(label)
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        menu.read(cx).set(None);
+                                        choose(app, i, cx);
+                                        cx.notify();
+                                    }))
+                            })),
+                    ),
+            ))
+        })
+}
+
 pub fn render(
     app: &mut EventAutoPinApp,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
     if app.state.current_event.is_none() {
@@ -106,16 +536,32 @@ pub fn render(
 
     let active_map = app.state.active_map().cloned();
     let active_map_number = active_map.as_ref().map_or(1, |m| m.map_number);
-    let selected_circle_idx = app.state.selected_circle_index;
+    let event_key = app
+        .state
+        .current_event
+        .as_ref()
+        .map(|e| e.entry.dir_name.clone())
+        .unwrap_or_default();
+    let selection = window.use_keyed_state(
+        gpui::SharedString::from(format!("map-selection-{event_key}")),
+        cx,
+        |_, _| std::cell::Cell::new(false),
+    );
+    let selected_circle_idx = app
+        .state
+        .selected_circle_index
+        .filter(|_| selection.read(cx).get());
+    let clear_selection = selection.clone();
     let hovered_pin_idx = app.state.map_hovered_pin;
+    let opacities = pin_opacities(
+        format!("map-fade-{event_key}-{active_map_number}"),
+        hovered_pin_idx,
+        selected_circle_idx,
+        window,
+        cx,
+    );
     let dragging_pin = app.state.map_dragging_pin;
     let show_labels = app.state.map_show_pin_labels;
-
-    let selected_circle_label = app
-        .state
-        .selected_circle()
-        .map(|c| format!("[{}] {}", c.space(), c.name()))
-        .unwrap_or_else(|| "未選択".into());
 
     // マップ画像を Rust でデコード
     let decoded_map = active_map
@@ -123,23 +569,44 @@ pub fn render(
         .and_then(|slot| app.request_image(&slot.abs_path, 2048, cx));
     let (base_w, base_h) = decoded_map
         .as_ref()
-        .map(|d| (d.decoded_width as f32, d.decoded_height as f32))
+        .map(|d| (d.orig_width as f32, d.orig_height as f32))
         .unwrap_or((900.0, 640.0));
-    let fit_scale = (820.0 / base_w.max(1.0))
-        .min(620.0 / base_h.max(1.0))
-        .min(1.5);
-    let disp_w = (base_w * fit_scale * app.state.map_zoom).max(200.0);
-    let disp_h = (base_h * fit_scale * app.state.map_zoom).max(200.0);
+    let vp = app.map_scroll.bounds().size;
+    let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+    let ui_scale = f32::from(window.rem_size()) / 16.;
+    let fit_scale = ((vw - 16.0 * ui_scale) / base_w)
+        .min((vh - 16.0 * ui_scale) / base_h)
+        .max(0.001);
+    let scale = fit_scale * app.state.map_zoom;
+    let (disp_w, disp_h) = (base_w * scale, base_h * scale);
+    let left = (vw - disp_w) / 2.0 + app.state.map_pan_x;
+    let top = (vh - disp_h) / 2.0 + app.state.map_pan_y;
+    let gesture = window.use_state(cx, |_, _| {
+        std::cell::Cell::new(None::<gpui::Point<gpui::Pixels>>)
+    });
+    let pan_start = gesture.clone();
+    let pan_end = gesture.clone();
+    let pan_cancel = gesture.clone();
+    let pin_grab = window.use_state(cx, |_, _| std::cell::Cell::new((0.0_f64, 0.0_f64)));
+    let grab_move = pin_grab.clone();
+    let grab_end = pin_grab.clone();
+    let pin_size = window.use_state(cx, |_, _| [77.0_f32, 24.0, 0.0, 0.0]);
+    let [pin_w, pin_h, offset_x, offset_y] = *pin_size.read(cx);
+    let orientation = window.use_state(cx, |_, _| false);
+    let horizontal = *orientation.read(cx);
+    let view = cx.entity().downgrade();
+    let list_scroll = window
+        .use_state(cx, |_, _| gpui::ScrollHandle::new())
+        .read(cx)
+        .clone();
 
     // ピン一覧・校正点一覧を収集
     let mut pins_on_map: Vec<PinRenderItem> = Vec::new();
-    let mut total_pins_on_map = 0usize;
+
     let mut cal_points_on_map: Vec<CalibrationRenderItem> = Vec::new();
-    let mut total_cal_count = 0usize;
 
     let pin_snapshots: Vec<_> = if let Some(loaded) = &app.state.current_event {
         if let Some(arr) = loaded.document.event().array("map_calibration_points") {
-            total_cal_count = arr.len();
             for (ci, val) in arr.iter().enumerate() {
                 let map_num = val.get("map_number").and_then(Value::as_i64).unwrap_or(1);
                 if map_num != active_map_number {
@@ -177,7 +644,7 @@ pub fn render(
                 if circle.map_number().unwrap_or(1) != active_map_number {
                     return None;
                 }
-                total_pins_on_map += 1;
+
                 let raw_prio = circle.get("priority_color").and_then(Value::as_i64);
                 let slot = map_color_slot(raw_prio);
                 if !app.state.map_color_filter[slot] {
@@ -193,11 +660,8 @@ pub fn render(
                     py_norm,
                     full_space_label(circle.hall(), circle.space()),
                     circle.name().to_string(),
-                    circle.penname().to_string(),
                     circle.effective_priority(),
-                    circle.is_absent(),
-                    circle.status(),
-                    circle.item_count(),
+                    pin_span(circle.space()),
                 ))
             })
             .collect()
@@ -205,10 +669,8 @@ pub fn render(
         Vec::new()
     };
 
-    for (idx, px_norm, py_norm, full_space, name, penname, prio, absent, status, item_count) in
-        pin_snapshots
-    {
-        let need_thumb = hovered_pin_idx == Some(idx);
+    for (idx, px_norm, py_norm, full_space, name, prio, span) in pin_snapshots {
+        let need_thumb = opacities.contains_key(&idx);
         let cut_thumb = if need_thumb {
             app.state
                 .circle_cut_path(idx)
@@ -222,11 +684,8 @@ pub fn render(
             py_norm,
             full_space,
             name,
-            penname,
             prio,
-            absent,
-            status,
-            item_count,
+            span,
             cut_thumb,
         });
     }
@@ -246,292 +705,203 @@ pub fn render(
     let map_scroll = app.map_scroll.clone();
     let pin_add_modal = app.state.map_pin_add_modal;
 
-    let color_filter_defs: [(usize, &'static str, u32); 5] = [
-        (0, "最優先", eap_core::row_theme::priority_color(15)),
-        (1, "高", eap_core::row_theme::priority_color(10)),
-        (2, "中", eap_core::row_theme::priority_color(11)),
-        (3, "低", eap_core::row_theme::priority_color(5)),
-        (4, "未設定", TEXT_MUTED),
+    let color_filter_defs = [
+        (3, "低", 5, 0xd9effb),
+        (2, "中", 11, 0xddf2df),
+        (1, "高", 10, 0xfff3c4),
+        (0, "最優先", 15, 0xf9d7e0),
+        (4, "未設定", 0, 0xeeeeee),
     ];
-
     div()
         .relative()
-        .size_full()
+        .size_full().p_4()
         .flex()
         .flex_col()
         .child(
-            // ツールバー（現行の良好なボタン配置を維持し、優先度フィルタ・ラベル表示を追加）
+            // 旧 .map-toolbar
             div()
                 .flex_none()
-                .px_3()
-                .py_2()
+                .px_2()
+                .py_1p5()
                 .bg(rgb(BG_SURFACE))
                 .border_b_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .children(app.state.map_slots.iter().enumerate().map(|(i, slot)| {
-                            let active = i == app.state.active_map_index;
-                            div()
-                                .id(("map-tab", i))
-                                .px_2()
-                                .py(px(3.0))
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .text_xs()
-                                .bg(if active {
-                                    rgb(ACCENT)
-                                } else {
-                                    rgb(BG_ELEVATED)
-                                })
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.state.active_map_index = i;
-                                    this.state.map_hovered_pin = None;
-                                    this.state.map_dragging_pin = None;
-                                    cx.notify();
-                                }))
-                                .child(format!("Map #{}", slot.map_number))
-                        }))
-                        .children(
-                            [MapMode::PlacePin, MapMode::SelectPin, MapMode::AddCalibration]
-                                .into_iter()
-                                .map(|mode| {
-                                    let active = app.state.map_mode == mode;
-                                    div()
-                                        .id(("map-mode", mode as usize))
-                                        .px_2()
-                                        .py(px(3.0))
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .font_weight(if active {
-                                            gpui::FontWeight::SEMIBOLD
-                                        } else {
-                                            gpui::FontWeight::NORMAL
-                                        })
-                                        .bg(if active {
-                                            rgb(WARNING)
-                                        } else {
-                                            rgb(BG_ELEVATED)
-                                        })
-                                        .text_color(if active {
-                                            rgb(0x111111)
-                                        } else {
-                                            rgb(TEXT_SECONDARY)
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.state.map_mode = mode;
-                                            cx.notify();
-                                        }))
-                                        .child(mode.label())
-                                }),
-                        )
-                        .child(div().w(px(6.0)))
-                        .children(color_filter_defs.into_iter().map(|(slot, label, color)| {
+                .gap_3()
+                .child("マップ:")
+                .child(map_select("map-number", app.state.map_slots.iter().map(|s| format!("マップ {}", s.map_number)).collect(),
+                    app.state.active_map_index, window, cx, |app, index, _| {
+                        app.state.active_map_index = index;
+                        app.state.map_pan_x = 0.0;
+                        app.state.map_pan_y = 0.0;
+                        app.state.map_zoom = 1.0;
+                        app.state.map_hovered_pin = None;
+                        app.state.map_dragging_pin = None;
+                    }))
+                .child(btn("map-replace","画像差し替え").px_2().py_1().text_xs().line_height(px(16.0))
+                    .on_click(cx.listener(|this,_,_,cx| choose_image(this, false, cx))))
+                .child(btn("map-add","マップ追加").px_2().py_1().text_xs().line_height(px(16.0))
+                    .on_click(cx.listener(|this,_,_,cx| choose_image(this, true, cx))))
+                .child(btn_primary("btn-map-auto-place", "自動配置")
+                        .px_2().py_1().text_xs().line_height(px(16.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let job = this.state.enqueue_auto_place(active_map_number);
+                            this.after_enqueue("マップのピン自動配置", job, cx);
+                        })))
+                .child(btn("map-calibrate", "校正点で再処理").px_2().py_1().text_xs().line_height(px(16.0))
+                    .on_click(cx.listener(move |this,_,_,cx| {
+                        let job = this.state.enqueue_map_placement(active_map_number, true);
+                        this.after_enqueue("マップの校正点で再処理",job,cx);
+                    })))
+                .child(div().flex().flex_wrap().items_center().gap_1()
+                        .children(color_filter_defs.into_iter().map(|(slot, label, priority, bg)| {
                             let active = app.state.map_color_filter[slot];
-                            div()
-                                .id(("map-cfilter", slot))
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .border_1()
-                                .border_color(if active {
-                                    rgb(color)
-                                } else {
-                                    rgb(BORDER_SUBTLE)
-                                })
-                                .bg(if active {
-                                    rgb(color).opacity(0.18)
-                                } else {
-                                    rgb(BG_ELEVATED)
-                                })
-                                .opacity(if active { 1.0 } else { 0.4 })
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                            let color = if slot==4 {0x666666} else {crate::theme::priority_color(&app.state.desktop_config, priority)};
+                            div().id(("map-cfilter",slot)).px_2().py_1().rounded_sm().cursor_pointer()
+                                .border_1().border_color(rgb(if slot==4 {0x999999} else {color})).bg(rgb(bg))
+                                .opacity(if active {1.0} else {0.35}).text_xs().line_height(gpui::rems(1.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(color))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.state.map_color_filter[slot] =
                                         !this.state.map_color_filter[slot];
                                     cx.notify();
                                 }))
-                                .child(
-                                    div()
-                                        .w(px(7.0))
-                                        .h(px(7.0))
-                                        .rounded_full()
-                                        .bg(rgb(color)),
-                                )
                                 .child(label)
                         }))
-                        .child(
-                            choice_chip("btn-map-pin-labels", "ラベル表示", show_labels).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.state.map_show_pin_labels =
-                                        !this.state.map_show_pin_labels;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(format!(
-                                    "対象: {selected_circle_label} | ピン {}/{total_pins_on_map} | 校正点 {total_cal_count}",
-                                    pins_on_map.len(),
-                                )),
-                        )
-                        .child(
-                            btn("btn-zoom-out", "−")
-                                .px_2()
-                                .py(px(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.map_zoom = (this.state.map_zoom * 0.8).max(0.4);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(format!("{}%", (app.state.map_zoom * 100.0).round() as i32)),
-                        )
-                        .child(
-                            btn("btn-zoom-in", "+")
-                                .px_2()
-                                .py(px(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.map_zoom = (this.state.map_zoom * 1.25).min(4.0);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            btn("btn-zoom-reset", "100%")
-                                .px_2()
-                                .py(px(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.map_zoom = 1.0;
-                                    this.map_scroll.set_offset(point(px(0.0), px(0.0)));
-                                    cx.notify();
-                                })),
-                        )
-                        .when_some(active_map.clone(), |d, slot| {
-                            d.child(
-                                btn("btn-map-viewer", "拡大ビューア")
-                                    .px_2()
-                                    .py(px(2.0))
-                                    .text_xs()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_single_image_viewer(
-                                            format!("Map #{}", slot.map_number),
-                                            slot.abs_path.clone(),
-                                            cx,
-                                        );
-                                    })),
-                            )
-                        })
-                        .child(
-                            btn("btn-map-auto-place", "OCRで自動配置")
-                                .px_2()
-                                .py(px(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let job = this.state.enqueue_auto_place(active_map_number);
-                                    this.after_enqueue("マップのピン自動配置", job, cx);
-                                })),
-                        )
-                        .child(
-                            btn_danger("btn-clear-pin", "ピン解除")
-                                .px_2()
-                                .py(px(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    match this.state.clear_pin_for_selected() {
-                                        Ok(()) => {
-                                            this.schedule_autosave(cx);
-                                            this.state
-                                                .set_info("選択サークルのピンを解除しました");
-                                        }
-                                        Err(e) => this.state.set_error(format!("{e}")),
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                ),
+                .children(["幅", "高", "X補正", "Y補正"].into_iter().enumerate().map(|(i, label)| {
+                    let low = if i < 2 { 10.0 } else { -160.0 };
+                    let fraction = (pin_size.read(cx)[i] - low) / (160.0 - low);
+                    let start = std::rc::Rc::new(std::cell::Cell::new(0.0));
+                    let origin = start.clone();
+                    let settings = pin_size.clone();
+                    let set = move |x: gpui::Pixels, cx: &mut Context<EventAutoPinApp>| {
+                        let v = ((f32::from(x) - start.get() - 6.0) / (52.0 * ui_scale)).clamp(0.0, 1.0);
+                        settings.update(cx, |values, _| values[i] = (low + v * (160.0 - low)).round());
+                        cx.notify();
+                    };
+                    let drag = set.clone();
+                    div().flex().items_center().gap_1().text_xs().child(label)
+                        .child(div().id(("pin-range",i)).relative().w(gpui::rems(4.)).h(gpui::rems(1.)).cursor_pointer()
+                            .child(canvas(move |b,_,_| origin.set(f32::from(b.left())),|_,_,_,_|{}).absolute().inset_0())
+                            .child(div().absolute().top(px(6.)).w_full().h(px(4.)).rounded_full().bg(rgb(BORDER_STRONG)))
+                            .child(div().absolute().top(px(6.)).w(px(6.0+52.0*ui_scale*fraction)).h(px(4.)).rounded_full().bg(rgb(ACCENT)))
+                            .child(div().absolute().top(px(2.)).left(px(52.0*ui_scale*fraction)).size(px(12.)).rounded_full().bg(rgb(ACCENT)))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |_, ev: &MouseDownEvent, _, cx| set(ev.position.x, cx)))
+                            .on_mouse_move(cx.listener(move |_, ev: &MouseMoveEvent, _, cx| {
+                                if ev.pressed_button == Some(MouseButton::Left) { drag(ev.position.x,cx); }
+                            })))
+                }))
+                .child(div().text_xs().child(map_select("pin-orientation", vec!["縦伸長".into(), "横伸長".into()], usize::from(horizontal), window,cx,move |_,i,cx| {
+                    orientation.update(cx, |v, _| *v = i == 1);
+                })))
+                .child(div().id("map-zoom-info").cursor_pointer().text_xs().text_color(rgb(TEXT_MUTED)).child(format!("{:.0}%",scale*100.0/ui_scale))
+                    .on_click(cx.listener(|this,_,_,cx| {
+                        this.state.map_pan_x = 0.0;
+                        this.state.map_pan_y = 0.0;
+                        this.state.map_zoom = 1.0;
+                        cx.notify();
+                    }))),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_row()
-                .child(
-                    // 中央マップキャンバス（スクロール＋Ctrlホイールズーム＋ドラッグ移動）
+        .child(div().flex().flex_1().min_h_0().overflow_hidden().child(
+                    // 中央マップキャンバス（スクロール＋ホイールズーム＋ドラッグ移動）
                     div()
                         .id("map-scroll-area")
+                        .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
+                            style.border_2().border_dashed().border_color(rgb(0x60a5fa)).bg(rgb(0x2563eb).opacity(0.14))
+                        })
+                        .on_drop(cx.listener(move |this, files: &gpui::ExternalPaths, _, cx| {
+                            cx.stop_propagation();
+                            let Some(path) = files.paths().first() else { return; };
+                            let Some(event) = this.state.current_event.as_ref() else { return; };
+                            let dir = event.entry.dir.clone();
+                            if let Err(error) = import_map(this, &dir, active_map_number, path) {
+                                this.state.set_error(format!("マップ画像のドロップに失敗しました: {error}"));
+                            }
+                            cx.notify();
+                        }))
                         .flex_1()
                         .h_full()
-                        .overflow_scroll()
+                        .relative()
+                        .overflow_hidden()
                         .track_scroll(&map_scroll)
-                        .p_4()
                         .bg(rgb(BG_BASE))
-                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                            if !ev.modifiers.control {
-                                return;
+                        .cursor_grab()
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                            this.state.map_show_pin_labels = !this.state.map_show_pin_labels;
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, _, cx| {
+                            if let Some(slot) = this.state.active_map().cloned() {
+                                this.open_single_image_viewer(format!("Map #{}",slot.map_number), slot.abs_path,cx);
                             }
+                        }))
+                        .child(canvas(move |bounds, window, _| {
+                            if bounds.size != vp {
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = view.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                        }, |_, _, _, _| {}).absolute().inset_0())
+                        .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                             cx.stop_propagation();
                             let delta_y = match ev.delta {
                                 ScrollDelta::Lines(pt) => pt.y,
                                 ScrollDelta::Pixels(pt) => f32::from(pt.y),
                             };
+                            if delta_y == 0.0 { return; }
                             let factor = if delta_y > 0.0 { 1.15 } else { 1.0 / 1.15 };
-                            this.state.map_zoom = (this.state.map_zoom * factor).clamp(0.4, 4.0);
+                            let viewport = this.map_scroll.bounds();
+                            let x = f32::from(ev.position.x - viewport.left()) - vw * 0.5;
+                            let y = f32::from(ev.position.y - viewport.top()) - vh * 0.5;
+                            let old = this.state.map_zoom;
+                            let new = (old * fit_scale * factor).clamp(0.1 * ui_scale, 10.0 * ui_scale) / fit_scale;
+                            this.state.map_pan_x = x - (x - this.state.map_pan_x) * (new / old);
+                            this.state.map_pan_y = y - (y - this.state.map_pan_y) * (new / old);
+                            this.state.map_zoom = new;
                             cx.notify();
                         }))
-                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                            pan_start.read(cx).set(Some(event.position));
+                        }))
+                        .on_mouse_up_out(MouseButton::Left,cx.listener(move |this, _, _, cx| {
+                            pan_cancel.read(cx).set(None);
+                            if this.state.map_dragging_pin.take().is_some() { cx.notify(); }
+                        }))
+                        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                            if event.pressed_button != Some(MouseButton::Left) { return; }
+                            if let Some(prev) = gesture.read(cx).get() {
+                                this.state.map_pan_x += f32::from(event.position.x - prev.x);
+                                this.state.map_pan_y += f32::from(event.position.y - prev.y);
+                                gesture.read(cx).set(Some(event.position));
+                                cx.notify();
+                                return;
+                            }
                             if this.state.map_dragging_pin.is_none() {
                                 return;
                             }
                             if let Some((nx, ny)) = mouse_to_normalized(this, event.position)
                                 && let Some(drag) = &mut this.state.map_dragging_pin
                             {
-                                drag.current_x = nx;
-                                drag.current_y = ny;
+                                let (dx,dy) = grab_move.read(cx).get();
+                                drag.current_x = (nx-dx).clamp(0.0,1.0);
+                                drag.current_y = (ny-dy).clamp(0.0,1.0);
                                 cx.notify();
                             }
                         }))
                         .on_mouse_up(
                             MouseButton::Left,
-                            cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                            cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                                pan_end.read(cx).set(None);
                                 let Some(mut drag) = this.state.map_dragging_pin.take() else {
                                     return;
                                 };
                                 if let Some((nx, ny)) = mouse_to_normalized(this, event.position) {
-                                    drag.current_x = nx;
-                                    drag.current_y = ny;
+                                    let (dx,dy) = grab_end.read(cx).get();
+                                    drag.current_x = (nx-dx).clamp(0.0,1.0);
+                                    drag.current_y = (ny-dy).clamp(0.0,1.0);
                                 }
                                 let moved = (drag.current_x - drag.start_x)
                                     .hypot(drag.current_y - drag.start_y);
@@ -565,18 +935,12 @@ pub fn render(
                             let cursor_placing = app.state.map_mode != MapMode::SelectPin;
                             div()
                                 .id("map-canvas-container")
-                                .relative()
+                                .absolute().left(px(left)).top(px(top))
                                 .w(px(disp_w))
                                 .h(px(disp_h))
                                 .bg(rgb(BG_ELEVATED))
-                                .border_1()
-                                .border_color(if cursor_placing {
-                                    rgb(WARNING)
-                                } else {
-                                    rgb(BORDER_SUBTLE)
-                                })
                                 .when(cursor_placing, |d| d.cursor_crosshair())
-                                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                     if this.state.map_dragging_pin.is_some() {
                                         return;
                                     }
@@ -585,6 +949,14 @@ pub fn render(
                                     else {
                                         return;
                                     };
+                                    if event.modifiers().shift && this.state.selected_circle_index.is_some() {
+                                        match this.state.add_calibration_for_selected(nx, ny) {
+                                            Ok(()) => this.schedule_autosave(cx),
+                                            Err(e) => this.state.set_error(format!("{e}")),
+                                        }
+                                        cx.notify();
+                                        return;
+                                    }
                                     match this.state.map_mode {
                                         MapMode::PlacePin => {
                                             if this.state.selected_circle_index.is_some() {
@@ -608,10 +980,8 @@ pub fn render(
                                                 this.state.map_pin_add_modal = Some((nx, ny));
                                                 this.map_pin_add_search_input
                                                     .update(cx, |i, cx| i.clear(cx));
-                                            } else if let Some(hit) =
-                                                this.state.find_nearest_pin(nx, ny, 0.03)
-                                            {
-                                                this.select_circle_index(hit, cx);
+                                            } else {
+                                                clear_selection.read(cx).set(false);
                                             }
                                         }
                                         MapMode::AddCalibration => {
@@ -700,27 +1070,14 @@ pub fn render(
                                     let is_hovered = hovered_pin_idx == Some(idx);
                                     let is_dragging =
                                         dragging_pin.is_some_and(|d| d.circle_index == idx);
-                                    let pin_size = if is_sel || is_dragging {
-                                        18.0
-                                    } else if is_hovered {
-                                        15.0
-                                    } else {
-                                        11.0
-                                    };
-                                    let left = (pin.px_norm * disp_w) - pin_size / 2.0;
-                                    let top = (pin.py_norm * disp_h) - pin_size / 2.0;
-                                    let pin_color = if pin.absent {
-                                        rgb(TEXT_MUTED)
-                                    } else {
-                                        priority_color_rgb(pin.prio)
-                                    };
-                                    let status_style =
-                                        status_colors(pin.status.code(), Scheme::Dark);
-                                    let prio_label = priority_option(pin.prio)
-                                        .map_or("低", |o| o.label);
-                                    let show_side_label = show_labels || is_sel || is_hovered;
-                                    let flip_left = pin.px_norm > 0.65;
-                                    let flip_below = pin.py_norm < 0.28;
+                                    let width = pin_w * scale * if horizontal { pin.span } else { 1.0 };
+                                    let height = pin_h * scale * if horizontal { 1.0 } else { pin.span };
+                                    let left = pin.px_norm * disp_w + offset_x * scale - width / 2.0;
+                                    let top = pin.py_norm * disp_h + offset_y * scale - height / 2.0;
+                                    let pin_color = priority_color_rgb(&app.state.desktop_config, pin.prio);
+                                    let show_side_label = show_labels && !is_sel && !is_hovered;
+                                    let grab = pin_grab.clone();
+                                    let select = selection.clone();
                                     let px_start = f64::from(pin.px_norm);
                                     let py_start = f64::from(pin.py_norm);
 
@@ -740,8 +1097,12 @@ pub fn render(
                                         }))
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
+                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                                 cx.stop_propagation();
+                                                if let Some((x,y)) = mouse_to_normalized(this, ev.position) {
+                                                    grab.read(cx).set((x-px_start,y-py_start));
+                                                }
+                                                select.read(cx).set(true);
                                                 this.select_circle_index(idx, cx);
                                                 this.state.map_dragging_pin =
                                                     Some(MapPinDragState {
@@ -770,23 +1131,12 @@ pub fn render(
                                                     );
                                                     this.open_context_menu(
                                                         pos,
-                                                        vec![
-                                                            ContextMenuItem {
-                                                                label: "校正点に追加".into(),
-                                                                action:
-                                                                    ContextMenuAction::MapAddCalibrationFromPin(
-                                                                        idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
-                                                            ContextMenuItem {
-                                                                label: "サークル編集へ移動".into(),
-                                                                action:
-                                                                    ContextMenuAction::MapJumpToCircle(
-                                                                        idx,
-                                                                    ),
-                                                                danger: false,
-                                                            },
+                                                        if event.modifiers.shift || event.modifiers.control {
+                                                            vec![
+                                                                ContextMenuItem { label:"校正点に追加".into(),action:ContextMenuAction::MapAddCalibrationFromPin(idx),danger:false },
+                                                                ContextMenuItem { label:"サークル編集へ移動".into(),action:ContextMenuAction::MapJumpToCircle(idx),danger:false },
+                                                            ]
+                                                        } else { vec![
                                                             ContextMenuItem {
                                                                 label: "ピンを削除".into(),
                                                                 action:
@@ -795,55 +1145,24 @@ pub fn render(
                                                                     ),
                                                                 danger: true,
                                                             },
-                                                        ],
+                                                        ] },
                                                         cx,
                                                     );
                                                 },
                                             ),
                                         )
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(
-                                            // ピン本体（優先度カラー＋選択リング＋購入済みドット）
-                                            div()
-                                                .w(px(pin_size))
-                                                .h(px(pin_size))
-                                                .flex_none()
-                                                .rounded_full()
-                                                .bg(if is_sel || is_hovered || is_dragging {
-                                                    pin_color
-                                                } else {
-                                                    pin_color.opacity(0.86)
-                                                })
-                                                .border_2()
-                                                .border_color(if is_sel || is_dragging {
-                                                    rgb(0xffffff)
-                                                } else {
-                                                    rgb(0x0b0d14)
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .when(
-                                                    pin.status
-                                                        != eap_core::purchase::PurchaseStatus::NotYet,
-                                                    |d| {
-                                                        d.child(
-                                                            div()
-                                                                .w(px(5.0))
-                                                                .h(px(5.0))
-                                                                .rounded_full()
-                                                                .bg(rgb(status_style.background)),
-                                                        )
-                                                    },
-                                                ),
-                                        )
+                                        .w(px(width)).h(px(height))
+                                        .opacity(if is_dragging { 0.6 } else { 1.0 })
+                                        .child(div().absolute().inset_0()
+                                            .rounded(px(scale))
+                                            .bg(pin_color.opacity(0.36))
+                                            .border(px(if is_sel { 2.0 } else { 1.0 } * scale))
+                                            .border_color(if is_sel {rgb(0xffffff).opacity(0.86)} else {pin_color.opacity(0.76)}))
                                         // ピン横の常時/選択ラベル（スペース＋サークル名）
                                         .when(show_side_label && !is_hovered, |el| {
                                             el.child(
                                                 div()
-                                                    .max_w(px(160.0))
+                                                    .absolute().left(px(width + 4.0)).max_w(px(160.0))
                                                     .px(px(5.0))
                                                     .py(px(1.0))
                                                     .rounded_sm()
@@ -880,105 +1199,28 @@ pub fn render(
                                                     ),
                                             )
                                         })
-                                        // ホバー時のリッチツールチップ（サークルカット＋スペース＋サークル名＋状態）
-                                        .when(is_hovered && !is_dragging, |el| {
-                                            el.child(
-                                                div()
-                                                    .absolute()
-                                                    .when(flip_left, |d| d.right(px(22.0)))
-                                                    .when(!flip_left, |d| d.left(px(22.0)))
-                                                    .when(flip_below, |d| d.top(px(4.0)))
-                                                    .when(!flip_below, |d| d.bottom(px(4.0)))
-                                                    .w(px(220.0))
-                                                    .p_2()
-                                                    .rounded_md()
-                                                    .bg(rgb(BG_ELEVATED))
-                                                    .border_1()
-                                                    .border_color(pin_color)
-                                                    .flex()
-                                                    .gap_2()
-                                                    .when_some(pin.cut_thumb, |d, decoded| {
-                                                        d.child(
-                                                            div()
-                                                                .w(px(52.0))
-                                                                .h(px(52.0))
-                                                                .flex_none()
-                                                                .rounded_sm()
-                                                                .overflow_hidden()
-                                                                .bg(rgb(BG_SURFACE))
-                                                                .child(
-                                                                    img(decoded.render).size_full(),
-                                                                ),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap(px(2.0))
-                                                            .child(
-                                                                div()
-                                                                    .text_xs()
-                                                                    .font_weight(
-                                                                        gpui::FontWeight::BOLD,
-                                                                    )
-                                                                    .text_color(pin_color)
-                                                                    .truncate()
-                                                                    .child(pin.full_space.clone()),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_xs()
-                                                                    .font_weight(
-                                                                        gpui::FontWeight::SEMIBOLD,
-                                                                    )
-                                                                    .text_color(rgb(TEXT_PRIMARY))
-                                                                    .truncate()
-                                                                    .child(pin.name.clone()),
-                                                            )
-                                                            .when(!pin.penname.is_empty(), |d| {
-                                                                d.child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .text_color(rgb(
-                                                                            TEXT_SECONDARY,
-                                                                        ))
-                                                                        .truncate()
-                                                                        .child(pin.penname.clone()),
-                                                                )
-                                                            })
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .flex_wrap()
-                                                                    .items_center()
-                                                                    .gap(px(4.0))
-                                                                    .child(badge(
-                                                                        prio_label,
-                                                                        pin_color,
-                                                                    ))
-                                                                    .child(badge(
-                                                                        pin.status.label(),
-                                                                        status_color(pin.status),
-                                                                    ))
-                                                                    .when(pin.item_count > 0, |d| {
-                                                                        d.child(
-                                                                            div()
-                                                                                .text_xs()
-                                                                                .text_color(rgb(
-                                                                                    TEXT_MUTED,
-                                                                                ))
-                                                                                .child(format!(
-                                                                                    "{}品",
-                                                                                    pin.item_count
-                                                                                )),
-                                                                        )
-                                                                    }),
-                                                            ),
-                                                    ),
-                                            )
+                                        // 旧 .map-pin-tooltip は mapInner と共に拡縮する。
+                                        .when_some(opacities.get(&idx).copied(), |el, alpha| {
+                                            el.child(div().absolute()
+                                                .bottom(px(height + 8.0 * scale))
+                                                .left(px(width / 2.0 - 104.0 * scale))
+                                                .w(px(208.0 * scale))
+                                                .px(px(10.0 * scale)).py(px(8.0 * scale))
+                                                .rounded(px(6.0 * scale))
+                                                .bg(rgb(0x0f172a).opacity(0.72))
+                                                .border(px(scale)).border_l(px(4.0 * scale))
+                                                .border_color(rgb(0xffffff).opacity(0.22))
+                                                .shadow_xl().flex().flex_col().items_center()
+                                                .child(div().absolute().left(px(-4.0 * scale)).top_0().bottom_0().w(px(4.0 * scale)).bg(pin_color.opacity(0.86)))
+                                                .when_some(pin.cut_thumb, |d, decoded| {
+                                                    d.child(img(decoded.render)
+                                                        .size(px(112.0 * scale)).object_fit(gpui::ObjectFit::Cover)
+                                                        .rounded(px(6.0 * scale)).mb(px(8.0 * scale)))
+                                                })
+                                                .child(div().w_full().text_center().text_color(rgb(0xffffff))
+                                                    .text_size(px(14.0 * scale)).line_height(px(19.25 * scale))
+                                                    .child(format!("{} {}", pin.full_space, pin.name)))
+                                                .opacity(alpha))
                                         })
                                 }))
                                 .into_any_element()
@@ -987,13 +1229,16 @@ pub fn render(
                 .child(render_map_sidebar(
                     app,
                     &cal_points_on_map,
-                    disp_w,
-                    disp_h,
+                    &list_scroll,
+                    &selection,
+                    window,
+                    (disp_w,disp_h),
                     cx,
                 )),
         )
+        .child(crate::scrollbar::render(list_scroll, cx))
         .when_some(pin_add_modal, |el, (nx, ny)| {
-            el.child(render_pin_add_modal(app, nx, ny, cx))
+            el.child(render_pin_add_modal(app, nx, ny, &selection, cx))
         })
         .into_any_element()
 }
@@ -1013,11 +1258,16 @@ struct SidebarCircleItem {
 fn render_map_sidebar(
     app: &mut EventAutoPinApp,
     cal_points: &[CalibrationRenderItem],
-    disp_w: f32,
-    disp_h: f32,
+    list_scroll: &gpui::ScrollHandle,
+    selection: &gpui::Entity<std::cell::Cell<bool>>,
+    window: &mut Window,
+    (disp_w, disp_h): (f32, f32),
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
-    let selected_idx = app.state.selected_circle_index;
+    let selected_idx = app
+        .state
+        .selected_circle_index
+        .filter(|_| selection.read(cx).get());
     let selected_circle = app.state.selected_circle().cloned();
     let selected_cut = selected_idx
         .and_then(|idx| app.state.circle_cut_path(idx))
@@ -1033,8 +1283,7 @@ fn render_map_sidebar(
     let placing_active = app.state.map_mode == MapMode::PlacePin;
 
     // サイドバーの件数集計とサークル一覧（優先度順）
-    let mut unplaced_total = 0usize;
-    let mut placed_total = 0usize;
+
     let mut sidebar_items: Vec<SidebarCircleItem> = Vec::new();
     let raw_list: Vec<_> = if let Some(loaded) = &app.state.current_event {
         let mut v: Vec<_> = loaded
@@ -1049,11 +1298,6 @@ fn render_map_sidebar(
                 }
                 let pin_info = c.pin().map(|p| (p.x, p.y, c.map_number().unwrap_or(1)));
                 let placed = pin_info.is_some();
-                if placed {
-                    placed_total += 1;
-                } else {
-                    unplaced_total += 1;
-                }
                 match filter_mode {
                     MapCircleFilter::Unplaced if placed => return None,
                     MapCircleFilter::Placed if !placed => return None,
@@ -1103,7 +1347,7 @@ fn render_map_sidebar(
     }
 
     div()
-        .w(px(304.0))
+        .w(gpui::rems(18.))
         .flex_none()
         .h_full()
         .bg(rgb(BG_SURFACE))
@@ -1121,282 +1365,139 @@ fn render_map_sidebar(
                 .flex()
                 .flex_col()
                 .gap_2()
+                .when(selected_idx.is_none(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child("サークル情報"),
+                            )
+                            .child(
+                                div()
+                                    .id("map-info-help-trigger")
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .rounded_full()
+                                    .bg(rgb(BG_ELEVATED))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_STRONG))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_help_popover(MAP_INFO_HELP_TEXT, cx);
+                                    }))
+                                    .child("?"),
+                            ),
+                    )
+                })
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child("サークル情報"),
-                        )
-                        .child(
-                            div()
-                                .id("map-info-help-trigger")
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .rounded_full()
-                                .bg(rgb(BG_ELEVATED))
-                                .border_1()
-                                .border_color(rgb(BORDER_STRONG))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT_PRIMARY)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_help_popover(MAP_INFO_HELP_TEXT, cx);
-                                }))
-                                .child("?"),
-                        ),
-                )
-                .child(if let (Some(idx), Some(circle)) = (selected_idx, selected_circle) {
-                    let full_space = full_space_label(circle.hall(), circle.space());
-                    let prio = circle.effective_priority();
-                    let prio_opt = priority_option(prio);
-                    let prio_label = prio_opt.map_or("低", |o| o.label);
-                    let status = circle.status();
-                    let absent = circle.is_absent();
-                    let pin = circle.pin();
-                    let coord_label = match (pin, circle.map_number()) {
-                        (Some(p), Some(m)) => format!("Map #{m} ({:.4}, {:.4})", p.x, p.y),
-                        (Some(p), None) => format!("Map #1 ({:.4}, {:.4})", p.x, p.y),
-                        _ => "未配置".to_string(),
-                    };
-                    let memo = circle.text("memo").trim().to_string();
-                    let item_count = circle.item_count();
+                    if let (Some(idx), Some(circle)) = (selected_idx, selected_circle) {
+                        let full_space = full_space_label(circle.hall(), circle.space());
+                        let prio = circle.effective_priority();
+                        let prio_opt = priority_option(prio);
+                        let prio_label = prio_opt.map_or("低", |o| o.label);
+                        let pin = circle.pin();
+                        let coord = pin.map_or_else(
+                            || "未配置".to_owned(),
+                            |p| format!("({:.4}, {:.4})", p.x, p.y),
+                        );
+                        let memo = circle.text("memo").trim().to_string();
 
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
+                        let fields = [
+                            ("タグ", circle.penname().to_string()),
+                            ("優先度", prio_label.to_owned()),
+                            ("座標", coord),
+                            ("メモ", memo),
+                        ];
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .mb_2()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(linked_text(
+                                        "map-title",
+                                        format!("{} {}", full_space, circle.name()),
+                                    )),
+                            )
+                            .when_some(selected_cut, |el, d| {
+                                el.child(
                                     div()
                                         .id("map-info-thumb")
-                                        .w(px(64.0))
-                                        .h(px(64.0))
-                                        .flex_none()
-                                        .rounded_sm()
-                                        .bg(rgb(BG_ELEVATED))
-                                        .border_1()
-                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .mx_auto()
+                                        .mb_3()
+                                        .size(px(160.0))
+                                        .rounded_md()
                                         .overflow_hidden()
                                         .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_circle_viewer(idx, 0, cx);
+                                            this.open_circle_viewer(idx, 0, cx)
                                         }))
-                                        .child(if let Some(d) = selected_cut {
-                                            img(d.render).size_full().into_any_element()
-                                        } else {
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_MUTED))
-                                                .child("画像無")
-                                                .into_any_element()
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(3.0))
                                         .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .text_color(priority_color_rgb(prio))
-                                                        .child(if full_space.is_empty() {
-                                                            "未設定".to_string()
-                                                        } else {
-                                                            full_space
-                                                        }),
-                                                )
-                                                .when(absent, |d| {
-                                                    d.child(badge("欠席", rgb(DANGER)))
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT_PRIMARY))
-                                                .truncate()
-                                                .child(circle.name().to_string()),
-                                        )
-                                        .when(!circle.penname().is_empty(), |d| {
-                                            d.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(TEXT_SECONDARY))
-                                                    .truncate()
-                                                    .child(circle.penname().to_string()),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap(px(4.0))
-                                                .child(
-                                                    div()
-                                                        .id("map-info-prio")
-                                                        .cursor_pointer()
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            cx.listener(
-                                                                move |this,
-                                                                      ev: &MouseDownEvent,
-                                                                      _,
-                                                                      cx| {
-                                                                    let x = (f32::from(
-                                                                        ev.position.x,
-                                                                    ) - 100.0)
-                                                                        .max(16.0);
-                                                                    let y = f32::from(
-                                                                        ev.position.y,
-                                                                    ) + 12.0;
-                                                                    this.open_priority_dropdown(
-                                                                        idx,
-                                                                        (x, y),
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            ),
-                                                        )
-                                                        .child(badge(
-                                                            prio_label,
-                                                            priority_color_rgb(prio),
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("map-info-status")
-                                                        .cursor_pointer()
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                if this
-                                                                    .state
-                                                                    .cycle_circle_status_with_items(
-                                                                        idx,
-                                                                    )
-                                                                    .is_some()
-                                                                {
-                                                                    this.schedule_autosave(cx);
-                                                                }
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .child(badge(
-                                                            status.label(),
-                                                            status_color(status),
-                                                        )),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(TEXT_MUTED))
-                                                        .child(format!("頒布物 {item_count}件")),
-                                                ),
+                                            img(d.render)
+                                                .size_full()
+                                                .object_fit(gpui::ObjectFit::Cover),
                                         ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(format!("座標: {coord_label}")),
-                        )
-                        .when(!memo.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .p(px(6.0))
-                                    .rounded_sm()
-                                    .bg(rgb(BG_ELEVATED))
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .truncate()
-                                    .child(memo),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_1()
-                                .when(pin.is_some(), |d| {
-                                    d.child(
-                                        btn("btn-map-add-cal", "校正点に追加")
-                                            .px_2()
-                                            .py(px(2.0))
+                                )
+                            })
+                            .children(
+                                fields
+                                    .into_iter()
+                                    .filter(|(label, v)| *label != "メモ" || !v.is_empty())
+                                    .map(|(label, value)| {
+                                        div()
+                                            .flex()
+                                            .items_start()
                                             .text_xs()
+                                            .gap_2()
+                                            .mb(px(2.0))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_color(rgb(TEXT_MUTED))
+                                                    .child(label),
+                                            )
+                                            .child(div().min_w_0().child(linked_text(label, value)))
+                                    }),
+                            )
+                            .when(pin.is_some(), |el| {
+                                el.child(
+                                    div().flex().child(
+                                        btn("btn-map-add-cal", "校正点に追加")
+                                            .mt_2()
+                                            .px_2()
+                                            .py_1()
+                                            .text_xs()
+                                            .line_height(px(16.0))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 match this.state.add_calibration_from_pin(idx) {
-                                                    Ok((sp, x, y)) => {
-                                                        this.schedule_autosave(cx);
-                                                        this.state.set_info(format!(
-                                                            "校正点を追加しました: {sp} ({x:.4}, {y:.4})"
-                                                        ));
-                                                    }
+                                                    Ok(_) => this.schedule_autosave(cx),
                                                     Err(e) => this.state.set_error(format!("{e}")),
                                                 }
                                                 cx.notify();
                                             })),
-                                    )
-                                    .child(
-                                        btn_danger("btn-map-info-clear", "ピン解除")
-                                            .px_2()
-                                            .py(px(2.0))
-                                            .text_xs()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if this.state.clear_pin_for_circle(idx).is_ok() {
-                                                    this.schedule_autosave(cx);
-                                                    this.state.set_info("ピンを解除しました");
-                                                }
-                                                cx.notify();
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    btn("btn-map-jump-circles", "サークル編集へ")
-                                        .px_2()
-                                        .py(px(2.0))
-                                        .text_xs()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.select_circle_index(idx, cx);
-                                            this.state.expanded_circle_index = Some(idx);
-                                            this.switch_tab(ActiveTab::Circles, window, cx);
-                                        })),
-                                ),
-                        )
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("マップ上のピンまたは下の一覧からサークルを選択してください")
-                        .into_any_element()
-                })
+                                    ),
+                                )
+                            })
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    },
+                )
                 .when(!cal_points.is_empty(), |el| {
                     el.child(
                         div()
@@ -1412,53 +1513,48 @@ fn render_map_sidebar(
                                     .text_color(rgb(TEXT_MUTED))
                                     .child(format!("このマップの校正点 ({} 件)", cal_points.len())),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(4.0))
-                                    .children(cal_points.iter().map(|cal| {
-                                        let ci = cal.index;
-                                        let label = if cal.space.is_empty() {
-                                            cal.circle_name.clone()
-                                        } else {
-                                            cal.space.clone()
-                                        };
-                                        div()
-                                            .id(("cal-chip", ci))
-                                            .px(px(5.0))
-                                            .py(px(1.0))
-                                            .rounded_sm()
-                                            .bg(rgb(WARNING).opacity(0.15))
-                                            .border_1()
-                                            .border_color(rgb(WARNING).opacity(0.5))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.0))
-                                            .text_xs()
-                                            .text_color(rgb(WARNING))
-                                            .child(label)
-                                            .child(
-                                                div()
-                                                    .id(("cal-del", ci))
-                                                    .cursor_pointer()
-                                                    .text_color(rgb(DANGER))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if this
-                                                            .state
-                                                            .remove_calibration_point(ci)
-                                                            .is_ok()
-                                                        {
-                                                            this.schedule_autosave(cx);
-                                                            this.state
-                                                                .set_info("校正点を削除しました");
-                                                        }
-                                                        cx.notify();
-                                                    }))
-                                                    .child("✕"),
-                                            )
-                                    })),
-                            ),
+                            .child(div().flex().flex_wrap().gap(px(4.0)).children(
+                                cal_points.iter().map(|cal| {
+                                    let ci = cal.index;
+                                    let label = if cal.space.is_empty() {
+                                        cal.circle_name.clone()
+                                    } else {
+                                        cal.space.clone()
+                                    };
+                                    div()
+                                        .id(("cal-chip", ci))
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .bg(rgb(WARNING).opacity(0.15))
+                                        .border_1()
+                                        .border_color(rgb(WARNING).opacity(0.5))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .text_xs()
+                                        .text_color(rgb(WARNING))
+                                        .child(label)
+                                        .child(
+                                            div()
+                                                .id(("cal-del", ci))
+                                                .cursor_pointer()
+                                                .text_color(rgb(DANGER))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if this
+                                                        .state
+                                                        .remove_calibration_point(ci)
+                                                        .is_ok()
+                                                    {
+                                                        this.schedule_autosave(cx);
+                                                        this.state.set_info("校正点を削除しました");
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child("✕"),
+                                        )
+                                }),
+                            )),
                     )
                 }),
         )
@@ -1472,60 +1568,53 @@ fn render_map_sidebar(
                 .child(
                     div()
                         .flex_none()
-                        .p_2()
-                        .border_b_1()
-                        .border_color(rgb(BORDER_SUBTLE))
+                        .px_3()
+                        .pt_3()
+                        .pb(px(6.0))
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("サークル一覧"),
+                        )
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap(px(4.0))
+                                .gap_1()
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child(format!("サークル一覧 ({} 件)", sidebar_items.len())),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(app.map_circle_search_input.clone()),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap(px(4.0))
-                                        .children(MapCircleFilter::ALL.into_iter().map(|mode| {
-                                            let count = match mode {
-                                                MapCircleFilter::Unplaced => unplaced_total,
-                                                MapCircleFilter::Placed => placed_total,
-                                                MapCircleFilter::All => {
-                                                    unplaced_total + placed_total
-                                                }
-                                            };
-                                            choice_chip(
-                                                ("map-list-filter", mode as usize),
-                                                format!("{}({count})", mode.label()),
-                                                filter_mode == mode,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.state.map_circle_filter = mode;
-                                                cx.notify();
-                                            }))
-                                        })),
-                                ),
-                        )
-                        .child(app.map_circle_search_input.clone()),
+                                .child(map_select(
+                                    "map-filter",
+                                    MapCircleFilter::ALL
+                                        .iter()
+                                        .map(|m| m.label().to_owned())
+                                        .collect(),
+                                    filter_mode as usize,
+                                    window,
+                                    cx,
+                                    |app, i, _| {
+                                        app.state.map_circle_filter = MapCircleFilter::ALL[i]
+                                    },
+                                )),
+                        ),
                 )
                 .child(
                     div()
                         .id("map-circle-list-scroll")
+                        .track_scroll(list_scroll)
                         .flex_1()
+                        .min_h_0()
                         .overflow_y_scroll()
-                        .p_2()
+                        .mx_3()
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
                         .when(sidebar_items.is_empty(), |el| {
                             el.child(
                                 div()
@@ -1536,151 +1625,142 @@ fn render_map_sidebar(
                             )
                         })
                         .children(sidebar_items.into_iter().map(|item| {
-                                let SidebarCircleItem {
-                                    idx,
-                                    full_space,
-                                    name,
-                                    penname,
-                                    prio,
-                                    absent,
-                                    pin_info,
-                                    thumb,
-                                } = item;
-                                let is_sel = selected_idx == Some(idx);
-                                let is_placing_this = is_sel && placing_active && pin_info.is_none();
-                                let pcolor = if absent {
-                                    rgb(TEXT_MUTED)
+                            let SidebarCircleItem {
+                                idx,
+                                full_space,
+                                name,
+                                penname,
+                                prio,
+                                absent,
+                                pin_info,
+                                thumb,
+                            } = item;
+                            let select = selection.clone();
+                            let is_sel = selected_idx == Some(idx);
+                            let is_placing_this = is_sel && placing_active && pin_info.is_none();
+                            let pcolor = if absent {
+                                rgb(TEXT_MUTED)
+                            } else {
+                                priority_color_rgb(&app.state.desktop_config, prio)
+                            };
+                            div()
+                                .id(("map-circle-row", idx))
+                                .relative()
+                                .flex_none()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .opacity(if pin_info.is_some() { 0.7 } else { 1.0 })
+                                .cursor_pointer()
+                                .bg(if is_placing_this {
+                                    rgb(WARNING).opacity(0.2)
+                                } else if is_sel {
+                                    rgb(BG_SELECTED)
                                 } else {
-                                    priority_color_rgb(prio)
-                                };
-                                div()
-                                    .id(("map-circle-row", idx))
-                                    .px_2()
-                                    .py(px(5.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .bg(if is_placing_this {
-                                        rgb(WARNING).opacity(0.2)
-                                    } else if is_sel {
-                                        rgb(BG_SELECTED)
-                                    } else {
-                                        rgb(BG_ELEVATED)
-                                    })
-                                    .border_1()
-                                    .border_color(if is_placing_this {
-                                        rgb(WARNING)
-                                    } else if is_sel {
-                                        rgb(ACCENT)
-                                    } else {
-                                        rgb(BORDER_SUBTLE)
-                                    })
-                                    .hover(|s| s.bg(rgb(BG_HOVER)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some((px_x, px_y, map_num)) = pin_info {
-                                            // 配置済み → ピンにフォーカス＆対象マップへ切替＆パン
-                                            if let Some(slot_idx) = this
-                                                .state
-                                                .map_slots
-                                                .iter()
-                                                .position(|s| s.map_number == map_num)
-                                            {
-                                                this.state.active_map_index = slot_idx;
-                                            }
-                                            this.select_circle_index(idx, cx);
-                                            this.state.map_mode = MapMode::SelectPin;
-                                            let vp = this.map_scroll.bounds().size;
-                                            let vp_w: f32 = vp.width.into();
-                                            let vp_h: f32 = vp.height.into();
-                                            let target_x =
-                                                -((px_x as f32 * disp_w) - vp_w / 2.0).max(0.0);
-                                            let target_y =
-                                                -((px_y as f32 * disp_h) - vp_h / 2.0).max(0.0);
-                                            this.map_scroll
-                                                .set_offset(point(px(target_x), px(target_y)));
-                                        } else if this.state.selected_circle_index == Some(idx)
-                                            && this.state.map_mode == MapMode::PlacePin
+                                    rgb(BG_SURFACE)
+                                })
+                                .border_b_1()
+                                .border_color(if is_placing_this {
+                                    rgb(WARNING)
+                                } else if is_sel {
+                                    rgb(ACCENT)
+                                } else {
+                                    rgb(BORDER_SUBTLE)
+                                })
+                                .hover(|s| s.bg(rgb(BG_HOVER)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    select.read(cx).set(true);
+                                    if let Some((px_x, px_y, map_num)) = pin_info {
+                                        // 配置済み → ピンにフォーカス＆対象マップへ切替＆パン
+                                        if let Some(slot_idx) = this
+                                            .state
+                                            .map_slots
+                                            .iter()
+                                            .position(|s| s.map_number == map_num)
                                         {
-                                            // 同じ未配置サークルを再クリック → 配置モード解除
-                                            this.state.map_mode = MapMode::SelectPin;
-                                        } else {
-                                            // 未配置 → 配置モード開始
-                                            this.select_circle_index(idx, cx);
-                                            this.state.map_mode = MapMode::PlacePin;
+                                            this.state.active_map_index = slot_idx;
                                         }
-                                        cx.notify();
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .w(px(3.0))
-                                            .h(px(32.0))
-                                            .flex_none()
-                                            .rounded_sm()
-                                            .bg(pcolor),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(32.0))
-                                            .h(px(32.0))
-                                            .flex_none()
-                                            .rounded_sm()
-                                            .bg(rgb(BG_SURFACE))
-                                            .overflow_hidden()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(if let Some(d) = thumb {
-                                                img(d.render).size_full().into_any_element()
-                                            } else {
+                                        this.select_circle_index(idx, cx);
+                                        this.state.map_mode = MapMode::SelectPin;
+                                        this.state.map_pan_x = (0.5 - px_x as f32) * disp_w;
+                                        this.state.map_pan_y = (0.5 - px_y as f32) * disp_h;
+                                    } else if this.state.selected_circle_index == Some(idx)
+                                        && this.state.map_mode == MapMode::PlacePin
+                                    {
+                                        // 同じ未配置サークルを再クリック → 配置モード解除
+                                        this.state.map_mode = MapMode::SelectPin;
+                                    } else {
+                                        // 未配置 → 配置モード開始
+                                        this.select_circle_index(idx, cx);
+                                        this.state.map_mode = MapMode::PlacePin;
+                                    }
+                                    cx.notify();
+                                }))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(px(3.0))
+                                        .flex_none()
+                                        .rounded_sm()
+                                        .bg(pcolor),
+                                )
+                                .child(
+                                    div()
+                                        .size(gpui::rems(2.25))
+                                        .flex_none()
+                                        .rounded_sm()
+                                        .bg(rgb(BG_SURFACE))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(if let Some(d) = thumb {
+                                            img(d.render)
+                                                .size_full()
+                                                .object_fit(gpui::ObjectFit::Cover)
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(TEXT_MUTED))
+                                                .child("-")
+                                                .into_any_element()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(rgb(TEXT_PRIMARY))
+                                                .truncate()
+                                                .child(format!("{full_space} {name}")),
+                                        )
+                                        .when(!penname.is_empty(), |d| {
+                                            d.child(
                                                 div()
                                                     .text_xs()
                                                     .text_color(rgb(TEXT_MUTED))
-                                                    .child("-")
-                                                    .into_any_element()
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
                                                     .truncate()
-                                                    .child(format!("{full_space} {name}")),
+                                                    .child(penname),
                                             )
-                                            .when(!penname.is_empty(), |d| {
-                                                d.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(TEXT_MUTED))
-                                                        .truncate()
-                                                        .child(penname),
-                                                )
-                                            }),
+                                        }),
+                                )
+                                .when(pin_info.is_some(), |d| {
+                                    d.child(
+                                        div().size(px(10.0)).flex_none().rounded_full().bg(pcolor),
                                     )
-                                    .child(
-                                        div()
-                                            .w(px(8.0))
-                                            .h(px(8.0))
-                                            .flex_none()
-                                            .rounded_full()
-                                            .bg(if pin_info.is_some() {
-                                                rgb(SUCCESS)
-                                            } else if is_placing_this {
-                                                rgb(WARNING)
-                                            } else {
-                                                rgb(BORDER_STRONG)
-                                            }),
-                                    )
-                            },
-                        )),
+                                })
+                        })),
                 ),
         )
 }
@@ -1690,6 +1770,7 @@ fn render_pin_add_modal(
     app: &mut EventAutoPinApp,
     nx: f64,
     ny: f64,
+    selection: &gpui::Entity<std::cell::Cell<bool>>,
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
     let q = app
@@ -1802,6 +1883,7 @@ fn render_pin_add_modal(
                             )
                         })
                         .children(unplaced.into_iter().map(|(idx, full_space, name, prio)| {
+                            let select = selection.clone();
                             div()
                                 .id(("pin-add-opt", idx))
                                 .px_2()
@@ -1817,6 +1899,7 @@ fn render_pin_add_modal(
                                     match this.state.place_pin_for_circle(idx, nx, ny) {
                                         Ok(()) => {
                                             this.state.map_pin_add_modal = None;
+                                            select.read(cx).set(true);
                                             this.select_circle_index(idx, cx);
                                             this.schedule_autosave(cx);
                                             this.state.set_info(format!(
@@ -1833,7 +1916,7 @@ fn render_pin_add_modal(
                                         .h(px(8.0))
                                         .flex_none()
                                         .rounded_full()
-                                        .bg(priority_color_rgb(prio)),
+                                        .bg(priority_color_rgb(&app.state.desktop_config, prio)),
                                 )
                                 .child(
                                     div()

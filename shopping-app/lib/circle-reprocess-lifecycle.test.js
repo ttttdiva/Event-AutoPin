@@ -96,6 +96,12 @@ async function runCircleReprocessLifecycleTests() {
     "expo-router": { useLocalSearchParams: () => ({ id: "21" }), useRouter: () => ({ back() {} }) },
     "@react-navigation/native": { useFocusEffect: (effect) => React.useEffect(effect, [effect]) },
     "expo-image": { Image: "Image" },
+    "expo-camera": { CameraView: "CameraView", useCameraPermissions: () => [null, () => {}] },
+    // お品書き参照はDB層（expo-sqlite）を引き込むため、この試験では読み取り専用の偽物に置き換える。
+    "@/lib/catalog-refs-store": {
+      readCatalogSnapshot: async () => null,
+      saveCatalogSnapshot: async () => {},
+    },
     "@expo/vector-icons/FontAwesome": "FontAwesome",
     "@/components/KeyboardLayout": {
       InputTextInput: "TextInput", InputModal: nativeModal, InputScrollView: "ScrollView",

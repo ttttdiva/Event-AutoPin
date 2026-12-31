@@ -24,17 +24,27 @@
 - ダウンロードは Android `DownloadManager` を使い、保存先はアプリ専用
   外部領域の `Download/EventAutoPin-update.apk`（公開Downloads直下に置かない）。
   受領記録（id / version / url / bytes）を保持する。
-- 完了通知はアプリ自身が出し、タップで検証済みインストーラーを開く
-  （FileProvider、`com.eventtrail.go.updates`）。DownloadManager 自身の
-  完了通知には頼らない。通知権限（`POST_NOTIFICATIONS`）が無い場合は
-  アプリ内ダイアログで案内し、離席中に完了した分は次回起動時に再提示する。
+- 更新は通知に依存しない。DownloadManager は `VISIBILITY_HIDDEN` +
+  `DOWNLOAD_WITHOUT_NOTIFICATION` で通知を一切出さず、完了レシーバー・
+  自前通知・更新用 `POST_NOTIFICATIONS` 要求はない。進捗・完了・失敗は
+  ルート常駐のアプリ内モーダル（`AppUpdateModal`）と設定画面の常時
+  ステータスで表示し、検証済みAPKのインストーラー（FileProvider、
+  `com.eventtrail.go.updates`）もアプリ内から直接起動する。
+  閉じる・再入場・フォアグラウンド復帰でも状態を復元し、
   「後で」した版は自動チェックでは再提示しない（手動チェックでは出す）。
+- 状態取得は定量進捗を含む: 受信済みバイト・総量（実総量優先、次に期待
+  サイズ、不明ならnull）・`progressPercent`（総量不明時はnullで不定表示）・
+  詳細状態（pending/running/paused/verifying）・日本語の失敗理由・
+  `canRequestPackageInstalls`。同一URLの進行中ダウンロードは二重開始せず、
+  取消（キャンセル）はDownloadManager行・APK・受領記録を消す。
 - インストール前検証: 受領記録・実バイト数・`bytes`・packageName・
   versionName・versionCode増加・署名。証明書は固定せず
   （`certificateSha256` は空）、APKの署名者集合がインストール済み
-  アプリの署名者集合と一致すること。
+  アプリの署名者集合と一致すること。許可が無い場合はインストーラーを
+  起動せず `permission_required` を返し、アプリ内から許可画面へ遷移できる。
 - 起動時に一度チェックし（失敗は無言）、設定画面から手動でも確認できる。
-  失敗時は「ブラウザで開く」フォールバックを出す。文言は日本語で統一する。
+  失敗時は日本語の理由と「再試行」「キャンセル」「ブラウザで開く」を出す。
+  文言は日本語で統一する。
 - debuggable ビルドでは更新チェックを無効にする。
 
 ## latest.json
@@ -65,14 +75,15 @@
 ## 実装の置き場所
 
 - ネイティブ: `shopping-app/modules/apk-installer/android/src/main/java/expo/modules/apkinstaller/MobileUpdater.kt`
-  （latest.json取得・判定・DownloadManager・受領記録・完了通知・検証）。
-  receiver と FileProvider はモジュール同梱の `AndroidManifest.xml` で宣言し、
+  （latest.json取得・判定・DownloadManager・受領記録・検証）。
+  FileProvider はモジュール同梱の `AndroidManifest.xml` で宣言し、
   `res/xml/update_paths.xml` でアプリ専用 `Download/` だけを公開する。
   config plugin は使わない。
-- JS: `shopping-app/lib/update-service.ts`（Alert・通知権限・進捗監視）と
-  `shopping-app/lib/update-core.ts`（semver・正規URL・bytes・サイズ表示の
-  純粋判定。desktop/mobile 両セクションの厳密検証を含み、ネイティブ結果も
-  同じ基準で再検証する）。
+- JS: `shopping-app/lib/update-service.ts`（状態配信・進捗監視・開始/取消/
+  インストール）と `shopping-app/lib/update-core.ts`（semver・正規URL・
+  bytes・サイズ表示・進捗文言の純粋判定。desktop/mobile 両セクションの
+  厳密検証を含み、ネイティブ結果も同じ基準で再検証する）、
+  `shopping-app/components/AppUpdateModal.tsx`（ルート常駐モーダル）。
 - テスト: `shopping-app/lib/update-service.test.js`（JS判定・release.json同期・
   公開validator）、
   `shopping-app/modules/apk-installer/android/src/test/.../UpdateTest.kt`
@@ -83,10 +94,14 @@
 - タイトル: `アプリの更新があります`
 - キャンセル: `後で`、実行: `更新する`
 - サイズ: `約 NN MB`
-- ダウンロード中: `ダウンロード中です` / `完了後、通知をタップしてインストールしてください。`
-- 完了: `更新のダウンロードが完了しました` / `インストール`
-- 失敗: `ダウンロードに失敗` / `再試行` / `ブラウザで開く`
-- 通知 title: `<アプリ名> 更新`、description: `APKをダウンロードしています...`
+- ダウンロード中: `更新をダウンロード中`。総量判明時は進捗バー＋
+  `XX.X MB / YY.Y MB (NN%)`、総量不明時は不定スピナー＋`ダウンロード中…`
+  （受信済み量や待機/一時停止を表示）。ボタンは`キャンセル`と`閉じる`。
+- 完了: `更新のダウンロードが完了しました`。許可済みなら
+  `アプリ内からそのままインストールを開始できます。`＋`後で`/`インストール`、
+  未許可なら許可案内文＋`後で`/`許可を設定`。
+- 失敗: `ダウンロードに失敗しました`＋失敗理由。ボタンは
+  `閉じる`/`キャンセル`/`再試行`/`ブラウザで開く`。
 
 ## 公開手順
 

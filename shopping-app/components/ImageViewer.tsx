@@ -29,6 +29,8 @@ interface ImageViewerProps {
   onNavigateNext?: () => void;
   canNavigatePrevious?: boolean;
   canNavigateNext?: boolean;
+  /** Remote catalog proxy: do not persist image bytes, show generic failure. */
+  remotePreview?: boolean;
 }
 
 const AnimatedImage = Animated.createAnimatedComponent(Image);
@@ -43,6 +45,7 @@ export default function ImageViewer({
   onNavigateNext,
   canNavigatePrevious = false,
   canNavigateNext = false,
+  remotePreview = false,
 }: ImageViewerProps) {
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
@@ -52,6 +55,8 @@ export default function ImageViewer({
   const savedTranslateY = useSharedValue(0);
 
   const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(null);
+  const [remoteError, setRemoteError] = useState(false);
+  useEffect(() => setRemoteError(false), [visible, uri]);
 
   useEffect(() => {
     if (!visible) setContainerSize(null);
@@ -222,8 +227,10 @@ export default function ImageViewer({
               ]}
               contentFit="contain"
               allowDownscaling={false}
+              {...(remotePreview ? { cachePolicy: "none" as const, onError: () => setRemoteError(true) } : {})}
             />
           </GestureDetector> : null}
+          {remotePreview && remoteError ? <View pointerEvents="none" style={styles.remoteError}><Text style={styles.closeBtnText}>画像を取得できません。PC接続を確認してください。</Text></View> : null}
         </View>
       </GestureHandlerRootView>}
     </Modal>
@@ -231,6 +238,7 @@ export default function ImageViewer({
 }
 
 const styles = StyleSheet.create({
+  remoteError: { position: "absolute", top: "45%", alignSelf: "center", backgroundColor: "#222d", borderRadius: 8, padding: 12 },
   root: {
     flex: 1,
   },

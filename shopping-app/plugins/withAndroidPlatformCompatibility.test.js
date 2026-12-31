@@ -3,6 +3,7 @@ const {
   addSplashBehaviorTargetApi,
   upsertOptionalCameraFeature,
   addWindowsNativeBuildDirectory,
+  addNativeLibPickFirsts,
 } = require("./withAndroidPlatformCompatibility");
 const appConfig = require("../app.json");
 
@@ -104,5 +105,23 @@ assert.ok(migratedGradle.includes('-DCMAKE_OBJECT_PATH_MAX=250'));
 assert.ok(migratedGradle.includes('// 後続設定を保持'));
 assert.equal((migratedGradle.match(/EventAutoPin: Windows native build path/g) || []).length, 1);
 assert.equal(addWindowsNativeBuildDirectory(migratedGradle), migratedGradle);
+
+const pickFirstGradle = addNativeLibPickFirsts('android { defaultConfig { versionCode 198 } }\n');
+assert.ok(pickFirstGradle.includes("android.packagingOptions.jniLibs.pickFirsts.add('**/libworklets.so')"));
+assert.ok(pickFirstGradle.includes('versionCode 198'));
+assert.equal(addNativeLibPickFirsts(pickFirstGradle), pickFirstGradle);
+assert.equal(
+  (pickFirstGradle.match(/EventAutoPin: Deduplicate worklets JNI library/g) || []).length,
+  1,
+);
+assert.equal(
+  (
+    addNativeLibPickFirsts(`// EventAutoPin: Deduplicate worklets JNI library
+android.packagingOptions.jniLibs.pickFirsts.add('**/libworklets.so')
+android { defaultConfig { versionCode 198 } }
+`).split("pickFirsts.add('**/libworklets.so')").length - 1
+  ),
+  1,
+);
 
 console.log("Android platform compatibility plugin tests passed");

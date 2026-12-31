@@ -1,14 +1,19 @@
-//! タブ 6: 設定画面（旧 UI のセクション構成 + 優先度カラー + キーボードショートカット表 +
-//! ? ヘルプ整理 + 直接編集/即時保存）。`config.yaml` / `desktop.config.json` / `.env` の既存形式を保持する。
+//! 設定。旧版の2列フォームを保ち、追加の項目は詳細設定にまとめる。
 
+use crate::text_input::TextInput;
+#[cfg(not(windows))]
+use crate::text_input::TextInputEvent;
+use crate::theme::priority_color;
+use crate::theme::rgb;
+use eap_core::desktop_config::DesktopConfig;
 use eap_core::llm_settings::{
     GROK_SEARCH_MODES, PROVIDERS, ROLES, Slot, Which, efforts_for, model_suggestions, role_label,
 };
 use eap_core::row_theme::{PRIORITY_OPTIONS, to_hex};
 use eap_pipeline::model_catalog::CatalogModel;
-use eap_store::config_store::save_desktop_config;
 use eap_store::env_file::EnvKeys;
-use gpui::{Context, Div, IntoElement, Window, div, prelude::*, px, rgb};
+use gpui::Entity;
+use gpui::{Context, Div, IntoElement, Window, div, prelude::*, px, rems};
 use serde_json::Value;
 
 use crate::app::EventAutoPinApp;
@@ -17,62 +22,15 @@ use crate::settings_model::ProbeState;
 use crate::theme::{
     ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_INPUT, BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE,
     DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_primary,
-    choice_chip, panel, row_gradient, toggle_chip,
+    panel,
 };
 
-const HELP_DESKTOP_CFG: &str =
-    "desktop.config.json に保存される基本設定です。\n既存の未知キーを保持したまま更新します。";
-const HELP_OCR: &str = "マップ画像からスペース番号を自動検出する Unlimited OCR の設定です。\n「OCR環境を診断」は保存済みの設定で専用環境（venv・モデル・CUDA）を読み取り専用で確認し、結果をログへ出力します。";
-const HELP_FOAM: &str =
-    "Foam の Inbox フォルダを指定します。頒布物の「感想」ボタンからここへノートを作成します。";
-const HELP_PRIORITY_COLORS: &str = "サークルリスト行・マップピンで使う優先度カラー（4 段階）です。\nデスクトップとモバイルアプリで共通の配色契約を使用します。サークル編集時は 1〜4 キーで即座に優先度を変更できます。";
-const HELP_ENV_KEYS: &str = "プロジェクト直下の .env に API キーを保存します。\n他のキーやコメントを保持したまま安全に更新します。";
 const HELP_CATALOG: &str = ".env に設定済みの API キーで各プロバイダーのモデル一覧を 1 回だけ取得します（モデル推論は実行しません）。\n取得できた一覧は AI 設定の「取得済み」候補に表示されます。";
 const HELP_AI_ROLES: &str = "config.yaml の各用途（画像解析・投稿解析等）で使う LLM プロバイダー・モデル・推論強度を設定します。\n予備候補をオンにすると主候補失敗時にフォールバックします。";
 const HELP_GROK: &str = "config.yaml の use_grok_search / grok_search_mode を設定します。\nON/OFF や方式を切り替えると即時保存されます。「疎通確認」は送信せずに利用可否だけを確認します。";
 const HELP_CONFIG_YAML: &str = "フォームに無い config.yaml のキーを直接追記・更新します。\n既存の未知キーと順序を保持したまま安全にマージ保存します。";
 const HELP_EVENT_MONITOR: &str = ".env の EVENT_AUTOPIN_EVENT_MONITOR_PATH を設定します。\nEventMonitor チェックアウトの絶対パス（配下に venv の Python と src/event_post_candidates.py が必要）を指定してください。空にして保存すると連携を無効化します。";
 const HELP_COOKIE: &str = "プロジェクトの cookies/ フォルダに Netscape 形式の .txt（最大 2MB）を置くと実行時に自動検出します。\n実際のログインは行わず、ファイル名・Cookie 値は画面にもログにも出力しません。\n取得コマンドはブラウザの Console で実行して保存します（HttpOnly Cookie は取得対象外）。";
-const HELP_UPDATE: &str = "公開リポジトリの latest.json を 1 回だけ確認し、新しい版があればダウンロードして終了後に差し替えます。\n更新は配布版（EventAutoPin.exe）でのみ利用可能です。";
-
-fn help_btn(
-    id: &'static str,
-    help_text: &'static str,
-    cx: &mut Context<EventAutoPinApp>,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .w(px(20.0))
-        .h(px(20.0))
-        .rounded_full()
-        .bg(rgb(BG_ELEVATED))
-        .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_xs()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(TEXT_SECONDARY))
-        .cursor_pointer()
-        .hover(|s| {
-            s.bg(rgb(BG_HOVER))
-                .border_color(rgb(BORDER_STRONG))
-                .text_color(rgb(TEXT_PRIMARY))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggle_help_popover(help_text, cx);
-        }))
-        .child("?")
-}
-
-fn section_title(text: &'static str) -> Div {
-    div()
-        .text_base()
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(TEXT_PRIMARY))
-        .child(text)
-}
 
 fn section_header_with_help(
     title: &'static str,
@@ -80,12 +38,40 @@ fn section_header_with_help(
     help_text: &'static str,
     cx: &mut Context<EventAutoPinApp>,
 ) -> Div {
+    div().child(
+        div()
+            .id(help_id)
+            .cursor_pointer()
+            .text_sm()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(title)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_help_popover(help_text, cx))),
+    )
+}
+
+fn radio_field(
+    id: impl Into<gpui::ElementId>,
+    label: impl std::fmt::Display,
+    selected: bool,
+) -> gpui::Stateful<Div> {
     div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(section_title(title))
-        .child(help_btn(help_id, help_text, cx))
+        .id(id)
+        .cursor_pointer()
+        .text_sm()
+        .text_color(rgb(if selected {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        }))
+        .child(format!("{} {label}", if selected { "◉" } else { "○" }))
+}
+
+fn check(id: impl Into<gpui::ElementId>, label: &str, on: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .text_sm()
+        .child(format!("{} {label}", if on { "☑" } else { "☐" }))
 }
 
 fn caption(text: impl Into<gpui::SharedString>) -> Div {
@@ -100,21 +86,971 @@ fn chip_id(role: usize, slot: usize, group: usize, index: usize) -> usize {
     role * 10_000 + slot * 1_000 + group * 100 + index
 }
 
+#[derive(Clone, Copy)]
+enum AdvancedTarget {
+    Role(usize),
+    Catalog,
+    Grok,
+    Cookie,
+    EventMonitor,
+    Yaml,
+}
+
+impl AdvancedTarget {
+    fn panel(self, cx: &mut Context<EventAutoPinApp>) -> Div {
+        panel().on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.settings_form.menu = Some((self, ev.position));
+                cx.notify();
+            }),
+        )
+    }
+
+    fn menu(
+        self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<EventAutoPinApp>,
+    ) -> impl IntoElement {
+        let choices: &[&'static str] = match self {
+            Self::Role(_) => &["この設定を保存", "保存済みに戻す", "既定値を入れる"],
+            Self::Catalog => &["モデル一覧を更新"],
+            Self::Grok => &["疎通確認"],
+            Self::Cookie => &["Cookieフォルダを再確認", "取得コマンドをコピー"],
+            Self::EventMonitor => &["保存"],
+            Self::Yaml => &["マージ保存"],
+        };
+        gpui::deferred(
+            gpui::anchored().position(position).snap_to_window().child(
+                div()
+                    .occlude()
+                    .w(px(220.))
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(BORDER_STRONG))
+                    .bg(rgb(BG_ELEVATED))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.settings_form.menu = None;
+                        cx.notify();
+                    }))
+                    .children(choices.iter().enumerate().map(|(index, &label)| {
+                        div()
+                            .id(("advanced-choice", index))
+                            .px_3()
+                            .py_1()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(BG_HOVER)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_form.menu = None;
+                                self.apply(index, this, cx);
+                                cx.notify();
+                            }))
+                    })),
+            ),
+        )
+    }
+
+    fn apply(self, index: usize, this: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) {
+        match self {
+            Self::Role(role) => match index {
+                0 => this.save_role_from_inputs(role, cx),
+                1 => {
+                    this.state.reload_settings();
+                    this.sync_role_inputs(role, cx);
+                }
+                _ => {
+                    if let Some(draft) = this.state.settings.roles.get_mut(role) {
+                        draft.fill_defaults();
+                    }
+                    this.sync_role_inputs(role, cx);
+                }
+            },
+            Self::Catalog => this.run_catalog_fetch(cx),
+            Self::Grok => this.run_grok_probe(cx),
+            Self::Cookie if index == 0 => this.state.refresh_cookie_status(),
+            Self::Cookie => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    eap_store::cookie::CONSOLE_COMMAND.to_string(),
+                ));
+                this.state
+                    .set_info("Cookie取得コマンドをコピーしました（コマンド文字列のみ）");
+            }
+            Self::EventMonitor => this.save_event_monitor_from_input(cx),
+            Self::Yaml => {
+                let patch = this.cfg_yaml_patch_input.read(cx).text().to_owned();
+                if patch.trim().is_empty() {
+                    this.state.set_error("更新する YAML キーを入力してください");
+                    return;
+                }
+                match this.state.save_config_yaml_patch(&patch) {
+                    Ok(()) => {
+                        this.cfg_yaml_patch_input.update(cx, |i, cx| i.clear(cx));
+                        this.state.set_info("config.yaml へマージ保存しました");
+                    }
+                    Err(e) => this.state.set_error(format!("YAML 保存エラー: {e}")),
+                }
+            }
+        }
+    }
+}
+
+pub struct SettingsForm {
+    menu: Option<(AdvancedTarget, gpui::Point<gpui::Pixels>)>,
+    root: Entity<TextInput>,
+    model_path: Entity<TextInput>,
+    venv: Entity<TextInput>,
+    hf: Entity<TextInput>,
+    revision: Entity<TextInput>,
+    selections: [String; 3],
+    select_focus: [gpui::FocusHandle; 3],
+    open: Option<(usize, gpui::Bounds<gpui::Pixels>)>,
+    colors: bool,
+    #[cfg(windows)]
+    choosing: bool,
+    #[cfg(windows)]
+    custom_colors: [u32; 16],
+    #[cfg(not(windows))]
+    picker: Option<(i64, gpui::Bounds<gpui::Pixels>)>,
+    #[cfg(not(windows))]
+    hex: Entity<TextInput>,
+    search: bool,
+    search_focus: gpui::FocusHandle,
+    jobs: bool,
+    advanced: bool,
+}
+
+impl SettingsForm {
+    pub fn new(cfg: &DesktopConfig, cx: &mut Context<EventAutoPinApp>) -> Self {
+        #[cfg(not(windows))]
+        let hex = cx.new(|cx| TextInput::new("#rrggbb", cx));
+        #[cfg(not(windows))]
+        cx.subscribe(&hex, |this, _, event: &TextInputEvent, cx| {
+            let Some((priority, _)) = this.settings_form.picker else {
+                return;
+            };
+            let (TextInputEvent::Changed(value) | TextInputEvent::Submitted(value)) = event;
+            let normalized = format!("#{}", value.trim().trim_start_matches('#'));
+            if let Some(color) = eap_core::row_theme::parse_hex(&normalized) {
+                if priority_color(&this.state.desktop_config, priority) != color {
+                    save_priority_color(this, Some((priority, color)), cx);
+                }
+                if matches!(event, TextInputEvent::Submitted(_)) {
+                    this.settings_form.picker = None;
+                }
+            } else if matches!(event, TextInputEvent::Submitted(_)) {
+                this.state.set_error("色は #rrggbb 形式で入力してください");
+            }
+            cx.notify();
+        })
+        .detach();
+        let mut field = |placeholder: &'static str, value: &str| {
+            cx.new(|cx| TextInput::new(placeholder, cx).with_value(value))
+        };
+        Self {
+            root: field("", &cfg.project_root),
+            model_path: field(
+                r"例: <model-directory>\\Unlimited-OCR",
+                &cfg.unlimited_ocr_model_path,
+            ),
+            venv: field("空欄: temp/unlimited_ocr_venv", &cfg.unlimited_ocr_venv),
+            hf: field("空欄: temp/hf_cache", &cfg.unlimited_ocr_hf_home),
+            revision: field("", &cfg.unlimited_ocr_revision),
+            select_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            selections: [
+                cfg.unlimited_ocr_device.clone(),
+                cfg.unlimited_ocr_mode.clone(),
+                cfg.unlimited_ocr_strategy.clone(),
+            ],
+            open: None,
+            menu: None,
+            colors: false,
+            #[cfg(windows)]
+            choosing: false,
+            #[cfg(windows)]
+            custom_colors: [0xffffff; 16],
+            #[cfg(not(windows))]
+            picker: None,
+            #[cfg(not(windows))]
+            hex,
+            jobs: false,
+            advanced: false,
+            search_focus: cx.focus_handle().tab_stop(true),
+            search: cfg
+                .extra
+                .get("globalSearchEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    }
+    pub fn dismiss(&mut self) -> bool {
+        #[cfg(not(windows))]
+        if self.picker.take().is_some() {
+            return true;
+        }
+        self.open.take().is_some() || self.menu.take().is_some()
+    }
+}
+
+fn row(label: &'static str, field: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_4()
+        .child(
+            div()
+                .w(rems(
+                    (if label.ends_with("Key") {
+                        126.0
+                    } else {
+                        188.33
+                    }) / 16.,
+                ))
+                .flex_none()
+                .text_right()
+                .text_color(rgb(TEXT_SECONDARY))
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(field))
+}
+
+fn select(
+    app: &EventAutoPinApp,
+    id: usize,
+    options: &'static [(&'static str, &'static str)],
+    cx: &mut Context<EventAutoPinApp>,
+) -> Div {
+    let rect = std::rc::Rc::new(std::cell::Cell::new(None));
+    let measure = rect.clone();
+    let keys = rect.clone();
+    let current = &app.settings_form.selections[id];
+    let label = options
+        .iter()
+        .find(|x| x.0 == current.as_str())
+        .map(|x| x.1)
+        .unwrap_or(current);
+    div()
+        .relative()
+        .child(
+            div()
+                .id(("ocr-select", id))
+                .track_focus(&app.settings_form.select_focus[id])
+                .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                    let form = &mut this.settings_form;
+                    let current = options
+                        .iter()
+                        .position(|o| o.0 == form.selections[id])
+                        .unwrap_or(0);
+                    let last = options.len() - 1;
+                    match ev.keystroke.key.as_str() {
+                        "enter" | "space" => {
+                            form.open = if form.open.is_some() {
+                                None
+                            } else {
+                                keys.get().map(|r| (id, r))
+                            };
+                        }
+                        "up" | "down" | "home" | "end" => {
+                            let index = match ev.keystroke.key.as_str() {
+                                "up" => current.saturating_sub(1),
+                                "down" => (current + 1).min(last),
+                                "home" => 0,
+                                _ => last,
+                            };
+                            form.selections[id] = options[index].0.to_string();
+                        }
+                        "tab" => {
+                            form.open = None;
+                            cx.notify();
+                            return;
+                        }
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .relative()
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| measure.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .flex()
+                .justify_between()
+                .px_2()
+                .py_1()
+                .bg(rgb(BG_INPUT))
+                .border_1()
+                .border_color(rgb(BORDER_STRONG))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .child(label.to_owned())
+                .child(
+                    div()
+                        .font_family("Segoe MDL2 Assets")
+                        .text_size(rems(0.55))
+                        .child("\u{e70d}"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.settings_form.select_focus[id], cx);
+                    this.settings_form.open =
+                        if this.settings_form.open.is_some_and(|(key, _)| key == id) {
+                            None
+                        } else {
+                            rect.get().map(|r| (id, r))
+                        };
+                    cx.notify();
+                })),
+        )
+        .when_some(
+            app.settings_form.open.filter(|(key, _)| *key == id),
+            |d, (_, bounds)| {
+                d.child(gpui::deferred(
+                    gpui::anchored()
+                        .attach(bounds, gpui::Anchor::BottomLeft)
+                        .snap_to_window()
+                        .child(
+                            div()
+                                .w(bounds.size.width)
+                                .bg(rgb(BG_INPUT))
+                                .border_1()
+                                .border_color(rgb(BORDER_STRONG))
+                                .occlude()
+                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                    this.settings_form.dismiss();
+                                    cx.notify();
+                                }))
+                                .children(options.iter().enumerate().map(
+                                    |(index, &(value, label))| {
+                                        div()
+                                            .id(("ocr-value", index))
+                                            .px_2()
+                                            .py_1()
+                                            .cursor_pointer()
+                                            .when(value == current.as_str(), |d| d.bg(rgb(ACCENT)))
+                                            .hover(|d| d.bg(rgb(BG_HOVER)))
+                                            .child(label)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.settings_form.selections[id] = value.into();
+                                                this.settings_form.dismiss();
+                                                cx.notify();
+                                            }))
+                                    },
+                                )),
+                        ),
+                ))
+            },
+        )
+}
+
+fn save_priority_color(
+    app: &mut EventAutoPinApp,
+    choice: Option<(i64, u32)>,
+    cx: &mut Context<EventAutoPinApp>,
+) {
+    let mut config = app.state.desktop_config.clone();
+    if let Some((priority, color)) = choice {
+        let mut colors = config
+            .extra
+            .get("priorityColors")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        colors.insert(priority.to_string(), Value::String(to_hex(color)));
+        config
+            .extra
+            .insert("priorityColors".into(), Value::Object(colors));
+    } else {
+        config.extra.remove("priorityColors");
+    }
+    match eap_store::config_store::save_desktop_config(&app.state.desktop_config_path, &config) {
+        Ok(()) => app.state.desktop_config = config,
+        Err(error) => app.state.set_error(error.to_string()),
+    }
+    cx.notify();
+}
+
+#[cfg(windows)]
+mod native_color {
+    use super::*;
+    use std::ffi::c_void;
+
+    // Win32 commdlg.h の CHOOSECOLORW。32 ビット版のみ pack(1)。
+    #[repr(C)]
+    #[cfg_attr(target_arch = "x86", repr(packed))]
+    struct ChooseColor {
+        size: u32,
+        owner: isize,
+        instance: isize,
+        result: u32,
+        custom: *mut u32,
+        flags: u32,
+        data: isize,
+        hook: *const c_void,
+        template: *const u16,
+    }
+
+    #[link(name = "comdlg32")]
+    unsafe extern "system" {
+        fn ChooseColorW(options: *mut ChooseColor) -> i32;
+        fn CommDlgExtendedError() -> u32;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetActiveWindow() -> isize;
+    }
+
+    // COLORREF は 0x00BBGGRR、アプリの色は 0x00RRGGBB。
+    fn swap_channels(color: u32) -> u32 {
+        color.swap_bytes() >> 8
+    }
+
+    fn choose(owner: isize, color: u32, custom: &mut [u32; 16]) -> Result<Option<u32>, u32> {
+        const CC_RGBINIT: u32 = 1;
+        const CC_FULLOPEN: u32 = 2;
+        let mut options = ChooseColor {
+            size: std::mem::size_of::<ChooseColor>() as u32,
+            owner,
+            instance: 0,
+            result: swap_channels(color),
+            custom: custom.as_mut_ptr(),
+            flags: CC_RGBINIT | CC_FULLOPEN,
+            data: 0,
+            hook: std::ptr::null(),
+            template: std::ptr::null(),
+        };
+        // SAFETY: options と 16 要素の作成色バッファは同期呼び出しの完了まで有効。
+        if unsafe { ChooseColorW(&mut options) } != 0 {
+            return Ok(Some(swap_channels(options.result)));
+        }
+        // SAFETY: 同じスレッドで直前のダイアログの終了理由を読み取る。
+        match unsafe { CommDlgExtendedError() } {
+            0 => Ok(None),
+            error => Err(error),
+        }
+    }
+
+    pub(super) fn open(
+        app: &mut EventAutoPinApp,
+        priority: i64,
+        color: u32,
+        cx: &mut Context<EventAutoPinApp>,
+    ) {
+        // SAFETY: 引数なしのスレッドローカルな HWND の取得。別アプリを所有者にしない。
+        let owner = unsafe { GetActiveWindow() };
+        if owner == 0 || app.settings_form.choosing {
+            return;
+        }
+        app.settings_form.choosing = true;
+        let mut custom = app.settings_form.custom_colors;
+        // GPUI の更新処理中にダイアログのメッセージループを再入させない。
+        let task = cx.background_executor().spawn(async move {
+            let result = choose(owner, color, &mut custom);
+            (result, custom)
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, custom) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.settings_form.choosing = false;
+                app.settings_form.custom_colors = custom;
+                match result {
+                    Ok(Some(new_color)) if new_color != color => {
+                        save_priority_color(app, Some((priority, new_color)), cx)
+                    }
+                    Ok(_) => {}
+                    Err(code) => app
+                        .state
+                        .set_error(format!("色の選択を開けませんでした（{code:#x}）")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(not(windows))]
+fn channel_strip(priority: i64, color: u32, shift: u32, cx: &mut Context<EventAutoPinApp>) -> Div {
+    let rect = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
+    let measure = rect.clone();
+    let base = color & !(255u32 << shift);
+    let set =
+        move |this: &mut EventAutoPinApp, x: gpui::Pixels, cx: &mut Context<EventAutoPinApp>| {
+            let Some(bounds) = rect.get() else {
+                return;
+            };
+            let value = (255.
+                * (f32::from(x - bounds.left()) / f32::from(bounds.size.width)).clamp(0., 1.))
+            .round() as u32;
+            let next = base | (value << shift);
+            if next != priority_color(&this.state.desktop_config, priority) {
+                save_priority_color(this, Some((priority, next)), cx);
+                this.settings_form
+                    .hex
+                    .update(cx, |i, cx| i.set_text(to_hex(next), cx));
+            }
+        };
+    let drag = set.clone();
+    div()
+        .flex()
+        .gap_2()
+        .items_center()
+        .child(div().w_4().child(match shift {
+            16 => "R",
+            8 => "G",
+            _ => "B",
+        }))
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .h_5()
+                .cursor_pointer()
+                .bg(crate::theme::row_gradient(base, base | (255u32 << shift)))
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| measure.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(gpui::relative(((color >> shift) & 255) as f32 / 255.))
+                        .w(px(3.))
+                        .h_full()
+                        .border_1()
+                        .border_color(rgb(0))
+                        .bg(rgb(0xffffff)),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        set(this, ev.position.x, cx)
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                        drag(this, ev.position.x, cx);
+                    }
+                })),
+        )
+        .child(
+            div()
+                .w_8()
+                .text_right()
+                .child(((color >> shift) & 255).to_string()),
+        )
+}
+
+fn priority_palette(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
+    let palette = div()
+        .flex()
+        .flex_none()
+        .flex_wrap()
+        .items_center()
+        .p_2()
+        .gap_2()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(BORDER_STRONG))
+        .bg(rgb(BG_ELEVATED))
+        .text_xs()
+        .children(PRIORITY_OPTIONS.iter().enumerate().map(|(index, opt)| {
+            let priority = opt.value;
+            let color = priority_color(&app.state.desktop_config, priority);
+            #[cfg(not(windows))]
+            let rect = std::rc::Rc::new(std::cell::Cell::new(None));
+            #[cfg(not(windows))]
+            let measure = rect.clone();
+            let swatch = div()
+                .relative()
+                .w_10()
+                .h_8()
+                .p(px(2.))
+                .border_1()
+                .border_color(rgb(BORDER_STRONG))
+                .child(div().size_full().bg(rgb(color)));
+            #[cfg(not(windows))]
+            let swatch = swatch.child(
+                gpui::canvas(
+                    move |bounds, _, _| measure.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+            div()
+                .id(("priority-palette", index))
+                .relative()
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(opt.label),
+                )
+                .child(swatch)
+                .child(div().w_3().h_3().rounded_full().bg(rgb(color)))
+                .child(div().font_family("Consolas").child(to_hex(color)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    #[cfg(windows)]
+                    native_color::open(this, priority, color, cx);
+                    #[cfg(not(windows))]
+                    {
+                        this.settings_form.picker = rect.get().map(|bounds| (priority, bounds));
+                        this.settings_form
+                            .hex
+                            .update(cx, |i, cx| i.set_text(to_hex(color), cx));
+                        cx.notify();
+                    }
+                }))
+        }))
+        .child(
+            div()
+                .id("priority-color-reset")
+                .cursor_pointer()
+                .text_color(rgb(TEXT_SECONDARY))
+                .px_2()
+                .py_1()
+                .border_1()
+                .border_color(rgb(BORDER_STRONG))
+                .rounded(px(4.))
+                .child("初期値に戻す")
+                .on_click(cx.listener(|this, _, _, cx| save_priority_color(this, None, cx))),
+        );
+    #[cfg(not(windows))]
+    let palette = palette.when_some(app.settings_form.picker, |d, (priority, bounds)| {
+        let color = priority_color(&app.state.desktop_config, priority);
+        d.child(gpui::deferred(
+            gpui::anchored()
+                .attach(bounds, gpui::Anchor::BottomLeft)
+                .snap_to_window()
+                .child(
+                    div()
+                        .occlude()
+                        .w(rems(18.))
+                        .p_3()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .bg(rgb(BG_ELEVATED))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
+                        .children([16, 8, 0].map(|shift| channel_strip(priority, color, shift, cx)))
+                        .child(app.settings_form.hex.clone())
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.settings_form.picker = None;
+                            cx.notify();
+                        })),
+                ),
+        ))
+    });
+    palette
+}
+
+fn toggle_search(this: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) {
+    let mut cfg = this.state.desktop_config.clone();
+    let next = !this.settings_form.search;
+    cfg.extra
+        .insert("globalSearchEnabled".into(), Value::Bool(next));
+    match eap_store::config_store::save_desktop_config(&this.state.desktop_config_path, &cfg) {
+        Ok(()) => {
+            this.settings_form.search = next;
+            this.state.desktop_config = cfg;
+            if !next {
+                this.circle_search_input
+                    .update(cx, |input, cx| input.clear(cx));
+            }
+        }
+        Err(e) => this.state.set_error(e.to_string()),
+    }
+    cx.notify();
+}
+
+fn heading(title: &'static str) -> Div {
+    div()
+        .mt_7()
+        .flex_none()
+        .text_sm()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(title)
+}
+
 pub fn render(
     app: &mut EventAutoPinApp,
     _window: &mut Window,
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
+    let form = &app.settings_form;
+    let updater = update_panel(app, cx);
+    let shortcuts = shortcuts_table_panel();
+    let hint = "専用venv・モデルキャッシュはPCごとに異なるため、配布先で設定してください。モデルパスを指定した場合はHub IDより優先します。";
+    let grid = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_2()
+        .child(row("Python実行ファイル", app.cfg_python_input.clone()))
+        .child(row("プロジェクトルート", form.root.clone()))
+        .child(row("タイムアウト（ms）", app.cfg_timeout_input.clone()))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(
+                    div()
+                        .w(rems(188.33 / 16.))
+                        .flex_none()
+                        .child("マップOCR（Unlimited OCR）"),
+                )
+                .child(div().flex_1().min_w_0().child(hint)),
+        )
+        .child(row("モデル名（Hub ID）", app.cfg_ocr_model_input.clone()))
+        .child(row("モデルパス（任意）", form.model_path.clone()))
+        .child(row("OCR専用venv（任意）", form.venv.clone()))
+        .child(row("HFキャッシュ（任意）", form.hf.clone()))
+        .child(row("モデルrevision", form.revision.clone()))
+        .child(row(
+            "実行デバイス",
+            select(
+                app,
+                0,
+                &[
+                    ("auto", "自動（CUDA優先 / 既定モデルはCUDA必須）"),
+                    ("cuda", "CUDA"),
+                    ("cpu", "CPU（CPU対応モデルのみ）"),
+                ],
+                cx,
+            ),
+        ))
+        .child(row(
+            "画像モード",
+            select(
+                app,
+                1,
+                &[
+                    ("gundam", "gundam（高解像度マップ）"),
+                    ("base", "base（標準）"),
+                ],
+                cx,
+            ),
+        ))
+        .child(row(
+            "小文字連番戦略",
+            select(
+                app,
+                2,
+                &[
+                    ("small_digits", "small_digits（推奨）"),
+                    ("gundam_then_base", "gundam → base"),
+                    ("balanced", "指定モードのみ"),
+                ],
+                cx,
+            ),
+        ))
+        .child(row(
+            "",
+            btn("btn-ocr-doctor", "OCR環境を診断")
+                .text_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let config = form_config(this, cx).normalized();
+                    let payload = eap_pipeline::crawl::ocr_doctor_payload(
+                        this.state.root.path(),
+                        &config.ocr_payload(),
+                    );
+                    let job = this.state.enqueue_job(
+                        eap_pipeline::queue::Kind::UnlimitedOcrDoctor,
+                        payload,
+                        1,
+                    );
+                    this.after_enqueue("Unlimited OCR の診断", job, cx);
+                })),
+        ))
+        .child(row("感想フォルダ（Foam）", app.cfg_foam_input.clone()))
+        .child(row(
+            "全体検索",
+            div()
+                .id("toggle-global-search")
+                .track_focus(&form.search_focus)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .size(rems(13. / 16.))
+                        .rounded(px(2.))
+                        .border_1()
+                        .border_color(rgb(if form.search { ACCENT } else { 0x858585 }))
+                        .bg(rgb(if form.search { ACCENT } else { 0x3b3b3b }))
+                        .text_size(rems(0.625))
+                        .line_height(rems(0.6875))
+                        .text_center()
+                        .when(form.search, |el| el.child("✓")),
+                )
+                .child("サークルリストに全体検索バーを表示")
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "space" {
+                        toggle_search(this, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.settings_form.search_focus, cx);
+                    toggle_search(this, cx);
+                })),
+        ));
+    div()
+        .id("settings-tab-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&app.settings_scroll)
+        .p_4()
+        .pr(rems(1.9375))
+        .bg(rgb(BG_BASE))
+        .text_sm()
+        .line_height(rems(1.25))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_none()
+                .py_2()
+                .text_base()
+                .line_height(rems(1.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("設定"),
+        )
+        .child(grid)
+        .child(heading("優先度カラー"))
+        .child(
+            div()
+                .id("color-summary")
+                .flex_none()
+                .cursor_pointer()
+                .py_1()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(if form.colors {
+                    "▼ 優先度カラー設定"
+                } else {
+                    "▶ 優先度カラー設定"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings_form.colors = !this.settings_form.colors;
+                    cx.notify();
+                })),
+        )
+        .when(form.colors, |d| d.child(priority_palette(app, cx)))
+        .child(div().h_2().flex_none())
+        .child(heading("APIキー"))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(row("OpenAI API Key", app.env_openai_input.clone()))
+                .child(row("Gemini API Key", app.env_gemini_input.clone()))
+                .child(row("Anthropic API Key", app.env_anthropic_input.clone()))
+                .child(row("xAI (Grok) API Key", app.env_xai_input.clone())),
+        )
+        .child(
+            div()
+                .mt_4()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .flex_none()
+                .child(
+                    btn("btn-reload-desktop-cfg", "設定読み込み").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.state.reload_settings();
+                            this.sync_settings_inputs(cx);
+                            this.state.set_info("設定を再読み込みしました");
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    btn_primary("btn-save-desktop-cfg", "設定保存")
+                        .on_click(cx.listener(|this, _, _, cx| save_desktop_from_inputs(this, cx))),
+                )
+                .child(
+                    btn("settings-ping", "接続確認").on_click(cx.listener(|this, _, _, cx| {
+                        let job = this.state.enqueue_job(
+                            eap_pipeline::queue::Kind::Ping,
+                            serde_json::json!({}),
+                            1,
+                        );
+                        this.after_enqueue("接続確認", job, cx);
+                    })),
+                )
+                .child(btn("settings-jobs", "ジョブ一覧").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.state.refresh_queue();
+                        this.settings_form.jobs = !this.settings_form.jobs;
+                        cx.notify();
+                    },
+                ))),
+        )
+        .when(form.jobs, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .when(app.state.queue_jobs.is_empty(), |el| {
+                        el.child("ジョブはありません")
+                    })
+                    .children(
+                        app.state.queue_jobs.iter().map(|job| {
+                            div().child(format!("#{} {} {}", job.id, job.kind, job.state))
+                        }),
+                    ),
+            )
+        })
+        .child(shortcuts)
+        .child(updater)
+        .child(
+            div()
+                .id("settings-advanced")
+                .mt_7()
+                .py_1()
+                .flex_none()
+                .cursor_pointer()
+                .text_color(rgb(TEXT_SECONDARY))
+                .child(if form.advanced {
+                    "▼ 詳細設定"
+                } else {
+                    "▶ 詳細設定"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings_form.advanced = !this.settings_form.advanced;
+                    cx.notify();
+                })),
+        )
+        .when(form.advanced, |d| d.child(advanced_settings(app, cx)))
+        .when_some(form.menu, |d, (target, position)| {
+            d.child(target.menu(position, cx))
+        })
+        .into_any_element()
+}
+
+fn advanced_settings(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
     let cm = app.state.circle_master_stats.clone();
-    let configured_keys = app.state.env_keys.configured_names();
-    let global_search_enabled = app
-        .state
-        .desktop_config
-        .extra
-        .get("globalSearchEnabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let ocr_mode_current = app.cfg_ocr_mode_input.read(cx).text().trim().to_string();
     let yaml_preview: String = app
         .state
         .config_yaml_raw
@@ -129,485 +1065,14 @@ pub fn render(
     let cookie = cookie_panel(app, cx);
     let monitor = event_monitor_panel(app, cx);
     let catalog = catalog_panel(app, cx);
-    let updater = update_panel(app, cx);
-    let priority_colors = priority_colors_panel(cx);
-    let shortcuts = shortcuts_table_panel();
-    let root_path_display = app.state.root.path().display().to_string();
-
     div()
-        .id("settings-tab-scroll")
-        .size_full()
-        .overflow_y_scroll()
-        .p_4()
-        .bg(rgb(BG_BASE))
+        .flex_none()
         .flex()
         .flex_col()
         .gap_4()
-        .child(
-            // 1. 基本設定・マップOCR・Foam・全体検索（desktop.config.json）
-            panel()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(section_header_with_help(
-                    "設定（desktop.config.json）",
-                    "help-desktop-cfg",
-                    HELP_DESKTOP_CFG,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(200.0))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .child("Python 実行ファイル"),
-                                )
-                                .child(app.cfg_python_input.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(200.0))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .child("プロジェクトルート"),
-                                )
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .bg(rgb(BG_INPUT))
-                                        .border_1()
-                                        .border_color(rgb(BORDER_SUBTLE))
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child(root_path_display),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w(px(160.0))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .child("タイムアウト (ms)"),
-                                )
-                                .child(app.cfg_timeout_input.clone()),
-                        ),
-                )
-                .child(
-                    // マップOCR（Unlimited OCR）
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .bg(rgb(BG_ELEVATED))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT_PRIMARY))
-                                                .child("マップOCR（Unlimited OCR）"),
-                                        )
-                                        .child(help_btn("help-ocr", HELP_OCR, cx)),
-                                )
-                                .child(btn("btn-ocr-doctor", "OCR環境を診断").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        let job = this.state.enqueue_ocr_doctor();
-                                        this.after_enqueue("Unlimited OCR の診断", job, cx);
-                                    }),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .items_end()
-                                .child(
-                                    div()
-                                        .w(px(180.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(rgb(TEXT_SECONDARY))
-                                                        .child("画像モード"),
-                                                )
-                                                .child(
-                                                    choice_chip(
-                                                        "ocr-mode-gundam",
-                                                        "gundam",
-                                                        ocr_mode_current == "gundam",
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.cfg_ocr_mode_input.update(
-                                                            cx,
-                                                            |i, cx| {
-                                                                i.set_text("gundam".to_string(), cx)
-                                                            },
-                                                        );
-                                                        save_desktop_from_inputs(this, cx);
-                                                    })),
-                                                )
-                                                .child(
-                                                    choice_chip(
-                                                        "ocr-mode-base",
-                                                        "base",
-                                                        ocr_mode_current == "base",
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.cfg_ocr_mode_input.update(
-                                                            cx,
-                                                            |i, cx| {
-                                                                i.set_text("base".to_string(), cx)
-                                                            },
-                                                        );
-                                                        save_desktop_from_inputs(this, cx);
-                                                    })),
-                                                ),
-                                        )
-                                        .child(app.cfg_ocr_mode_input.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_SECONDARY))
-                                                .child("モデル名（Hub ID）"),
-                                        )
-                                        .child(app.cfg_ocr_model_input.clone()),
-                                ),
-                        ),
-                )
-                .child(
-                    // 感想フォルダ（Foam） + 全体検索トグル
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_end()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(260.0))
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_SECONDARY))
-                                                .child("感想フォルダ（Foam）"),
-                                        )
-                                        .child(help_btn("help-foam", HELP_FOAM, cx)),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(div().flex_1().child(app.cfg_foam_input.clone()))
-                                        .child(btn("btn-save-foam", "保存").on_click(cx.listener(
-                                            |this, _, _, cx| {
-                                                let dir =
-                                                    this.cfg_foam_input.read(cx).text().to_string();
-                                                match this.state.save_foam_dir(&dir) {
-                                                    Ok(()) => this
-                                                        .state
-                                                        .set_info("感想フォルダを保存しました"),
-                                                    Err(e) => this.state.set_error(format!("{e}")),
-                                                }
-                                                cx.notify();
-                                            },
-                                        ))),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .child("全体検索（横断検索）"),
-                                )
-                                .child(
-                                    toggle_chip(
-                                        "toggle-global-search",
-                                        "サークルリストに全体検索バーを表示",
-                                        global_search_enabled,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            let next = !global_search_enabled;
-                                            let mut cfg = this.state.desktop_config.clone();
-                                            cfg.extra.insert(
-                                                "globalSearchEnabled".to_string(),
-                                                Value::Bool(next),
-                                            );
-                                            match save_desktop_config(
-                                                &this.state.desktop_config_path,
-                                                &cfg,
-                                            ) {
-                                                Ok(()) => {
-                                                    this.state.desktop_config = cfg;
-                                                    this.state.set_info(if next {
-                                                        "全体検索バーを表示に設定しました"
-                                                    } else {
-                                                        "全体検索バーを非表示に設定しました"
-                                                    });
-                                                }
-                                                Err(e) => this.state.set_error(format!("{e}")),
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(btn_primary("btn-save-desktop-cfg", "設定保存").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                save_desktop_from_inputs(this, cx);
-                            }),
-                        ))
-                        .child(btn("btn-reload-desktop-cfg", "設定読み込み").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.state.reload_settings();
-                                this.sync_settings_inputs(cx);
-                                this.state.set_info("設定を再読み込みしました");
-                                cx.notify();
-                            }),
-                        )),
-                ),
-        )
-        .child(priority_colors)
-        .child(
-            // 3. API キー（.env / 未知キー・コメント保持）
-            panel()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(section_header_with_help(
-                            "API キー（.env）",
-                            "help-env-keys",
-                            HELP_ENV_KEYS,
-                            cx,
-                        ))
-                        .child(badge(
-                            if configured_keys.is_empty() {
-                                "設定済みキーなし".to_string()
-                            } else {
-                                format!("設定済: {}", configured_keys.join(", "))
-                            },
-                            if configured_keys.is_empty() {
-                                rgb(WARNING)
-                            } else {
-                                rgb(SUCCESS)
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(220.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_SECONDARY))
-                                                .child("OpenAI API Key"),
-                                        )
-                                        .child(app.env_openai_input.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(220.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_SECONDARY))
-                                                .child("Gemini API Key"),
-                                        )
-                                        .child(app.env_gemini_input.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(220.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_SECONDARY))
-                                                .child("Anthropic API Key"),
-                                        )
-                                        .child(app.env_anthropic_input.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(220.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_SECONDARY))
-                                                .child("xAI (Grok) API Key"),
-                                        )
-                                        .child(app.env_xai_input.clone()),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            btn_primary("btn-save-env", ".env を保存").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    let keys = EnvKeys {
-                                        openai_api_key: this
-                                            .env_openai_input
-                                            .read(cx)
-                                            .text()
-                                            .trim()
-                                            .to_string(),
-                                        gemini_api_key: this
-                                            .env_gemini_input
-                                            .read(cx)
-                                            .text()
-                                            .trim()
-                                            .to_string(),
-                                        anthropic_api_key: this
-                                            .env_anthropic_input
-                                            .read(cx)
-                                            .text()
-                                            .trim()
-                                            .to_string(),
-                                        xai_api_key: this
-                                            .env_xai_input
-                                            .read(cx)
-                                            .text()
-                                            .trim()
-                                            .to_string(),
-                                    };
-                                    match this.state.save_env_api_keys(keys) {
-                                        Ok(true) => this.state.set_info(".env を更新しました"),
-                                        Ok(false) => this.state.set_info(".env に変更はありません"),
-                                        Err(e) => this.state.set_error(format!("{e}")),
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(btn("btn-reload-settings", "再読込").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.state.reload_settings();
-                                this.sync_settings_inputs(cx);
-                                this.state.set_info("設定を再読み込みしました");
-                                cx.notify();
-                            },
-                        ))),
-                ),
-        )
-        .child(shortcuts)
-        .child(updater)
+        .child(caption(
+            "各設定を右クリックすると、保存や更新などの操作を選べます。",
+        ))
         .child(catalog)
         .children(role_cards)
         .child(grok)
@@ -615,7 +1080,8 @@ pub fn render(
         .child(cookie)
         .child(
             // config.yaml 直接編集（未知キー・順序保持）
-            panel()
+            AdvancedTarget::Yaml
+                .panel(cx)
                 .p_4()
                 .flex()
                 .flex_col()
@@ -627,42 +1093,12 @@ pub fn render(
                     cx,
                 ))
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(240.0))
-                                .child(app.cfg_yaml_patch_input.clone()),
-                        )
-                        .child(
-                            btn_primary("btn-merge-yaml", "マージ保存").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    let patch =
-                                        this.cfg_yaml_patch_input.read(cx).text().to_string();
-                                    if patch.trim().is_empty() {
-                                        this.state
-                                            .set_error("更新する YAML キーを入力してください");
-                                        cx.notify();
-                                        return;
-                                    }
-                                    match this.state.save_config_yaml_patch(&patch) {
-                                        Ok(()) => {
-                                            this.cfg_yaml_patch_input
-                                                .update(cx, |i, cx| i.clear(cx));
-                                            this.state.set_info("config.yaml へマージ保存しました");
-                                        }
-                                        Err(e) => {
-                                            this.state.set_error(format!("YAML 保存エラー: {e}"))
-                                        }
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
+                    div().flex().flex_wrap().items_center().gap_2().child(
+                        div()
+                            .flex_1()
+                            .min_w(px(240.0))
+                            .child(app.cfg_yaml_patch_input.clone()),
+                    ),
                 )
                 .when(!yaml_preview.is_empty(), |el| {
                     el.child(
@@ -707,216 +1143,128 @@ pub fn render(
                         )),
                 ),
         )
-        .into_any_element()
 }
 
-fn save_desktop_from_inputs(this: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) {
-    let py = this.cfg_python_input.read(cx).text().to_string();
-    let timeout = this.cfg_timeout_input.read(cx).text().to_string();
-    let ocr_mode = this.cfg_ocr_mode_input.read(cx).text().to_string();
-    let ocr_model = this.cfg_ocr_model_input.read(cx).text().to_string();
-    match this
-        .state
-        .save_desktop_settings(&py, &timeout, &ocr_mode, &ocr_model)
+fn form_config(this: &EventAutoPinApp, cx: &gpui::App) -> DesktopConfig {
+    let form = &this.settings_form;
+    let text = |input: &Entity<TextInput>| input.read(cx).text().trim().to_owned();
+    let mut config = this.state.desktop_config.clone();
+    config.project_root = text(&form.root);
+    config.unlimited_ocr_model_path = text(&form.model_path);
+    config.unlimited_ocr_venv = text(&form.venv);
+    config.unlimited_ocr_hf_home = text(&form.hf);
+    config.unlimited_ocr_revision = text(&form.revision);
+    config.unlimited_ocr_device = form.selections[0].clone();
+    config.unlimited_ocr_strategy = form.selections[2].clone();
+    config.foam_dir = text(&this.cfg_foam_input);
+    config
+        .extra
+        .insert("globalSearchEnabled".into(), Value::Bool(form.search));
+    config.unlimited_ocr_mode = form.selections[1].clone();
+    config.unlimited_ocr_model = text(&this.cfg_ocr_model_input);
+    config
+}
+
+pub(crate) fn save_desktop_from_inputs(
+    this: &mut EventAutoPinApp,
+    cx: &mut Context<EventAutoPinApp>,
+) {
+    if this.state.dirty
+        && let Err(error) = this.state.save_current_event()
     {
-        Ok(()) => this.state.set_info("desktop.config.json を保存しました"),
-        Err(e) => this.state.set_error(format!("{e}")),
+        this.state
+            .set_error(format!("イベントの保存に失敗しました。{error}"));
+        cx.notify();
+        return;
+    }
+    let config = form_config(this, cx);
+    let form = &this.settings_form;
+    let text = |input: &Entity<TextInput>| input.read(cx).text().trim().to_owned();
+    let keys = EnvKeys {
+        openai_api_key: text(&this.env_openai_input),
+        gemini_api_key: text(&this.env_gemini_input),
+        anthropic_api_key: text(&this.env_anthropic_input),
+        xai_api_key: text(&this.env_xai_input),
+    };
+    let previous = std::mem::replace(&mut this.state.desktop_config, config);
+    match this.state.save_desktop_settings(
+        &text(&this.cfg_python_input),
+        &text(&this.cfg_timeout_input),
+        &form.selections[1],
+        &text(&this.cfg_ocr_model_input),
+    ) {
+        Ok(()) => match this.state.save_env_api_keys(keys) {
+            Ok(_) => this.state.set_info("設定を保存しました"),
+            Err(error) => this.state.set_error(format!(
+                "基本設定は保存済みです。APIキーの保存に失敗しました。{error}"
+            )),
+        },
+        Err(error) => {
+            this.state.desktop_config = previous;
+            this.state.set_error(format!("{error}"));
+        }
     }
     cx.notify();
 }
 
-/// 旧 UI の「優先度カラー」セクション（4 段階の配色・ショートカットキー・行プレビュー）。
-fn priority_colors_panel(cx: &mut Context<EventAutoPinApp>) -> Div {
-    panel()
-        .p_4()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(section_header_with_help(
-            "優先度カラー",
-            "help-priority-colors",
-            HELP_PRIORITY_COLORS,
-            cx,
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(PRIORITY_OPTIONS.iter().enumerate().map(|(i, opt)| {
-                    let hex = to_hex(opt.color);
-                    let row_start = eap_core::row_theme::mix(opt.color, 0.24, BG_SURFACE);
-                    let row_end = eap_core::row_theme::mix(opt.color, 0.08, BG_SURFACE);
-                    div()
-                        .min_w(px(150.0))
-                        .flex_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .bg(row_gradient(row_start, row_end))
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .child(div().w(px(5.0)).h_full().bg(rgb(opt.color)))
-                        .child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .flex_1()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .w(px(12.0))
-                                                .h(px(12.0))
-                                                .rounded_sm()
-                                                .bg(rgb(opt.color)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT_PRIMARY))
-                                                .child(opt.label),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .px_1()
-                                                .rounded_sm()
-                                                .bg(rgb(BG_ELEVATED))
-                                                .border_1()
-                                                .border_color(rgb(BORDER_STRONG))
-                                                .text_xs()
-                                                .text_color(rgb(TEXT_PRIMARY))
-                                                .child(format!("{}", i + 1)),
-                                        )
-                                        .child(
-                                            div().text_xs().text_color(rgb(TEXT_MUTED)).child(hex),
-                                        ),
-                                ),
-                        )
-                })),
-        )
-}
-
-/// 旧 UI の「キーボードショートカット」一覧表（Wave 1 実装済みショートカットを網羅）。
 fn shortcuts_table_panel() -> Div {
-    const ROWS: [(&str, &str); 19] = [
+    const ROWS: &[(&str, &str)] = &[
         ("Alt + 1", "クロール実行タブ"),
         ("Alt + 2", "サークルリスト編集タブ"),
         ("Alt + 3", "マップ編集タブ"),
         ("Alt + 4", "過去出展検索タブ"),
         ("Alt + 5", "モバイル連携タブ"),
         ("Alt + 6", "設定タブ"),
-        ("Ctrl + Tab", "次のタブへ移動"),
-        ("Ctrl + Shift + Tab", "前のタブへ移動"),
-        ("Tab / Shift + Tab", "フォーカス移動（次 / 前）"),
-        ("Ctrl + Enter", "巡回・解析を実行開始"),
-        ("↑ / ↓", "サークル行を上下移動"),
-        ("← / →", "マップ切替 / 画像ビューア前後移動"),
-        ("Enter", "サークル詳細（頒布物）を展開・折りたたみ"),
-        ("1 〜 4", "優先度ドロップダウン表示中に優先度を即決"),
-        ("F2", "選択中イベントをインライン編集"),
-        ("Delete", "選択中イベントの削除確認"),
-        ("Ctrl + S", "現在のイベントを手動保存"),
-        ("F5", "データ・設定を再読み込み"),
-        (
-            "Escape",
-            "ポップオーバー / メニュー / フォーム / ビューアを閉じる",
-        ),
+        ("Ctrl + Enter", "実行開始"),
+        ("Ctrl + Tab", "次のタブ"),
+        ("↑ / ↓", "サークル行移動"),
+        ("← / →", "マップ編集タブでマップ切り替え"),
+        ("Enter", "アイテムパネル展開"),
+        ("Ctrl + Z", "画像Undo"),
     ];
-
-    panel()
-        .p_4()
+    div()
+        .flex_none()
         .flex()
         .flex_col()
-        .gap_3()
-        .child(section_title("キーボードショートカット"))
+        .max_w(rems(32.))
+        .child(heading("キーボードショートカット"))
         .child(
             div()
-                .w_full()
-                .max_w(px(640.0))
-                .rounded_sm()
-                .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
-                .overflow_hidden()
                 .flex()
-                .flex_col()
-                .child(
-                    // テーブルヘッダ
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(rgb(BG_ELEVATED))
-                        .border_b_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .w(px(180.0))
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child("キー"),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child("操作"),
-                        ),
-                )
-                .children(ROWS.iter().enumerate().map(|(idx, (keys, desc))| {
-                    div()
-                        .px_3()
-                        .py(px(5.0))
-                        .bg(rgb(if idx % 2 == 0 { BG_SURFACE } else { BG_BASE }))
-                        .border_t_1()
-                        .border_color(rgb(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div().w(px(180.0)).flex().child(
-                                div()
-                                    .px_2()
-                                    .py(px(1.0))
-                                    .rounded_sm()
-                                    .bg(rgb(BG_ELEVATED))
-                                    .border_1()
-                                    .border_color(rgb(BORDER_STRONG))
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child(*keys),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(*desc),
-                        )
-                })),
+                .px_2()
+                .py(px(6.))
+                .bg(rgb(BG_ELEVATED))
+                .border_b_1()
+                .border_color(rgb(BORDER_STRONG))
+                .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT_SECONDARY))
+                .child(div().w(px(120.)).child("キー"))
+                .child("操作"),
         )
+        .children(ROWS.iter().map(|&(keys, desc)| {
+            div()
+                .flex()
+                .items_center()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(
+                    div().w(px(120.)).flex().child(
+                        div()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(rgb(0x374151))
+                            .text_color(rgb(0xe5e7eb))
+                            .font_family("Consolas")
+                            .text_xs()
+                            .child(keys),
+                    ),
+                )
+                .child(desc)
+        }))
 }
 
 /// 主候補または予備候補 1 つの編集欄（プロバイダー・モデル・推論強度）。
@@ -956,7 +1304,7 @@ fn slot_editor(
                 )
                 .children(PROVIDERS.iter().enumerate().map(|(i, choice)| {
                     let value = choice.value;
-                    choice_chip(
+                    radio_field(
                         ("llm-provider", chip_id(role, slot_no, 0, i)),
                         choice.label,
                         slot.provider == value,
@@ -1006,7 +1354,7 @@ fn slot_editor(
                             .map(|(i, model)| {
                                 let selected = model_text.trim() == model.id;
                                 let id = model.id.clone();
-                                choice_chip(
+                                radio_field(
                                     ("llm-model", chip_id(role, slot_no, 1, i)),
                                     model.id,
                                     selected,
@@ -1041,7 +1389,7 @@ fn slot_editor(
                     )
                     .children(suggestions.iter().enumerate().map(|(i, name)| {
                         let name = *name;
-                        choice_chip(
+                        radio_field(
                             ("llm-model", chip_id(role, slot_no, 1, i)),
                             name,
                             model_text.trim() == name,
@@ -1066,7 +1414,7 @@ fn slot_editor(
                         .child("推論強度"),
                 )
                 .children(efforts.into_iter().enumerate().map(|(i, effort)| {
-                    choice_chip(
+                    radio_field(
                         ("llm-effort", chip_id(role, slot_no, 2, i)),
                         effort,
                         selected_effort == effort,
@@ -1095,7 +1443,8 @@ fn role_card(app: &EventAutoPinApp, index: usize, cx: &mut Context<EventAutoPinA
         .role_dirty(index, &primary_text, &fallback_text);
     let unconfigured = draft.primary.is_empty();
 
-    panel()
+    AdvancedTarget::Role(index)
+        .panel(cx)
         .p_4()
         .flex()
         .flex_col()
@@ -1118,7 +1467,12 @@ fn role_card(app: &EventAutoPinApp, index: usize, cx: &mut Context<EventAutoPinA
                                 .child(format!("AI設定: {}", role_label(role))),
                         )
                         .when(index == 0, |d| {
-                            d.child(help_btn("help-ai-roles", HELP_AI_ROLES, cx))
+                            d.child(section_header_with_help(
+                                "使い方",
+                                "help-ai-roles",
+                                HELP_AI_ROLES,
+                                cx,
+                            ))
                         }),
                 )
                 .child(
@@ -1129,19 +1483,6 @@ fn role_card(app: &EventAutoPinApp, index: usize, cx: &mut Context<EventAutoPinA
                         .when(dirty, |d| d.child(badge("未保存", rgb(WARNING)))),
                 ),
         )
-        .when(unconfigured, |el| {
-            el.child(
-                btn(("btn-role-defaults", index), "現行の既定値を入れる").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if let Some(draft) = this.state.settings.roles.get_mut(index) {
-                            draft.fill_defaults();
-                        }
-                        this.sync_role_inputs(index, cx);
-                        cx.notify();
-                    },
-                )),
-            )
-        })
         .child(
             div()
                 .p_2()
@@ -1188,7 +1529,7 @@ fn role_card(app: &EventAutoPinApp, index: usize, cx: &mut Context<EventAutoPinA
                                 .child("予備候補"),
                         )
                         .child(
-                            toggle_chip(
+                            check(
                                 ("llm-fallback-enabled", index),
                                 "予備を使う",
                                 draft.fallback_enabled,
@@ -1221,33 +1562,10 @@ fn role_card(app: &EventAutoPinApp, index: usize, cx: &mut Context<EventAutoPinA
                     ))
                 }),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    btn_primary(("btn-save-role", index), "この設定を保存").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.save_role_from_inputs(index, cx);
-                        },
-                    )),
-                )
-                .child(
-                    btn(("btn-reload-role", index), "保存済みに戻す").on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.state.reload_settings();
-                            this.sync_role_inputs(index, cx);
-                            cx.notify();
-                        },
-                    )),
-                ),
-        )
 }
 
 /// プロバイダー API のモデル一覧の取得。一覧の GET だけで、モデルは呼び出さない。
 fn catalog_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
-    let running = matches!(app.state.extras.catalog, CatalogState::Running);
     let status: gpui::AnyElement = match &app.state.extras.catalog {
         CatalogState::Idle => caption("未取得").into_any_element(),
         CatalogState::Running => div()
@@ -1266,7 +1584,8 @@ fn catalog_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Di
             .child(format!("取得失敗: {reason}"))
             .into_any_element(),
     };
-    panel()
+    AdvancedTarget::Catalog
+        .panel(cx)
         .p_4()
         .flex()
         .flex_col()
@@ -1277,19 +1596,7 @@ fn catalog_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Di
             HELP_CATALOG,
             cx,
         ))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .child(
-                    btn_primary("btn-fetch-catalog", "モデル一覧を更新")
-                        .when(running, |b| b.opacity(0.5))
-                        .on_click(cx.listener(|this, _, _, cx| this.run_catalog_fetch(cx))),
-                )
-                .child(status),
-        )
+        .child(status)
 }
 
 /// 自己更新。公開リポジトリの `latest.json` を確認し、新しい版を取得して、終了後に差し替える。
@@ -1299,7 +1606,47 @@ fn update_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div
         app.state.extras.update,
         UpdateState::Checking | UpdateState::Downloading(_)
     );
-    let mut actions = div()
+    let status = div().text_sm().text_color(rgb(TEXT_MUTED));
+    let status = match &app.state.extras.update {
+        UpdateState::Idle => None,
+        UpdateState::Checking => Some(status.child("確認中...").into_any_element()),
+        UpdateState::Checked(info) if info.available => Some(
+            status
+                .id("update-version")
+                .cursor_pointer()
+                .underline()
+                .text_color(rgb(ACCENT))
+                .child(format!("Event AutoPin v{} をダウンロード", info.latest))
+                .when(!info.notes.is_empty(), |el| {
+                    el.child(format!("（{}）", info.notes))
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.run_update_download(cx)))
+                .into_any_element(),
+        ),
+        UpdateState::Checked(_) => Some(status.child("最新バージョンです").into_any_element()),
+        UpdateState::Downloading(info) => Some(
+            status
+                .child(format!("{} をダウンロード中…", info.latest))
+                .into_any_element(),
+        ),
+        UpdateState::Ready(info) => Some(
+            status
+                .id("update-ready")
+                .cursor_pointer()
+                .underline()
+                .text_color(rgb(ACCENT))
+                .child(format!("v{} を適用して再起動", info.latest))
+                .on_click(cx.listener(|this, _, _, cx| this.apply_update_and_quit(cx)))
+                .into_any_element(),
+        ),
+        UpdateState::Failed(reason) => Some(
+            status
+                .text_color(rgb(DANGER))
+                .child(format!("更新失敗: {reason}"))
+                .into_any_element(),
+        ),
+    };
+    let actions = div()
         .flex()
         .flex_wrap()
         .items_center()
@@ -1307,95 +1654,21 @@ fn update_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div
         .child(
             div()
                 .text_sm()
-                .text_color(rgb(TEXT_SECONDARY))
-                .child(format!("バージョン: v{version}")),
+                .text_color(rgb(TEXT_MUTED))
+                .child(format!("バージョン: {version}")),
         )
         .child(
             btn("btn-update-check", "更新を確認")
                 .when(busy, |b| b.opacity(0.5))
                 .on_click(cx.listener(|this, _, _, cx| this.run_update_check(cx))),
         );
-    let status: Option<gpui::AnyElement> = match &app.state.extras.update {
-        UpdateState::Idle => None,
-        UpdateState::Checking => Some(
-            div()
-                .text_xs()
-                .text_color(rgb(ACCENT))
-                .child("確認中…")
-                .into_any_element(),
-        ),
-        UpdateState::Checked(info) if info.available => {
-            actions = actions.child(
-                btn_primary("btn-update-download", "ダウンロード")
-                    .on_click(cx.listener(|this, _, _, cx| this.run_update_download(cx))),
-            );
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(badge(
-                        format!("新しい版 {} あり（現在 {}）", info.latest, info.current),
-                        rgb(WARNING),
-                    ))
-                    .child(caption(info.notes.clone()))
-                    .into_any_element(),
-            )
-        }
-        UpdateState::Checked(info) => Some(
-            div()
-                .text_xs()
-                .text_color(rgb(SUCCESS))
-                .child(format!(
-                    "最新です（現在 {} / 公開 {}）",
-                    info.current, info.latest
-                ))
-                .into_any_element(),
-        ),
-        UpdateState::Downloading(info) => Some(
-            div()
-                .text_xs()
-                .text_color(rgb(ACCENT))
-                .child(format!("{} をダウンロード中…", info.latest))
-                .into_any_element(),
-        ),
-        UpdateState::Ready(info) => {
-            actions = actions.child(
-                btn_primary("btn-update-apply", "適用して再起動")
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_update_and_quit(cx))),
-            );
-            Some(
-                div()
-                    .text_xs()
-                    .text_color(rgb(SUCCESS))
-                    .child(format!(
-                        "{} の準備完了（「適用して再起動」で更新）",
-                        info.latest
-                    ))
-                    .into_any_element(),
-            )
-        }
-        UpdateState::Failed(reason) => Some(
-            div()
-                .text_xs()
-                .text_color(rgb(DANGER))
-                .child(format!("更新失敗: {reason}"))
-                .into_any_element(),
-        ),
-    };
-    panel()
-        .p_4()
+    div()
+        .flex_none()
         .flex()
         .flex_col()
         .gap_2()
-        .child(section_header_with_help(
-            "アプリ情報",
-            "help-update",
-            HELP_UPDATE,
-            cx,
-        ))
-        .child(actions)
-        .when_some(status, |el, s| el.child(s))
+        .child(heading("アプリ情報"))
+        .child(actions.when_some(status, |el, s| el.child(s)))
 }
 
 /// Grok 検索の方式と、送信しない利用可否の確認（トグル・方式切替で即時保存）。
@@ -1403,7 +1676,6 @@ fn grok_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
     let settings = &app.state.settings;
     let enabled = settings.grok_enabled;
     let mode = settings.grok_mode.clone();
-    let running = app.state.grok_probe.is_running();
 
     let result: Option<gpui::AnyElement> = match &settings.probe {
         ProbeState::Idle => None,
@@ -1473,7 +1745,8 @@ fn grok_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
         ),
     };
 
-    panel()
+    AdvancedTarget::Grok
+        .panel(cx)
         .p_4()
         .flex()
         .flex_col()
@@ -1491,7 +1764,7 @@ fn grok_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
                 .items_center()
                 .gap_2()
                 .child(
-                    toggle_chip("grok-enabled", "Grok検索", enabled).on_click(cx.listener(
+                    check("grok-enabled", "Grok検索", enabled).on_click(cx.listener(
                         |this, _, _, cx| {
                             let next = !this.state.settings.grok_enabled;
                             let mode = this.state.settings.grok_mode.clone();
@@ -1506,7 +1779,7 @@ fn grok_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
                 )
                 .children(GROK_SEARCH_MODES.iter().enumerate().map(|(i, name)| {
                     let name = *name;
-                    choice_chip(("grok-mode", i), name.to_uppercase(), mode == name).on_click(
+                    radio_field(("grok-mode", i), name.to_uppercase(), mode == name).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.state.settings.grok_mode = name.to_string();
                             let enabled = this.state.settings.grok_enabled;
@@ -1517,20 +1790,7 @@ fn grok_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
                             cx.notify();
                         }),
                     )
-                }))
-                .child(
-                    btn(
-                        "btn-probe-grok",
-                        if running {
-                            "確認中…"
-                        } else {
-                            "疎通確認"
-                        },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.run_grok_probe(cx);
-                    })),
-                ),
+                })),
         )
         .when_some(result, |el, r| el.child(r))
 }
@@ -1542,7 +1802,8 @@ fn cookie_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div
         Some(Err(message)) => ("確認失敗".to_string(), false, message.clone(), true),
         None => ("未確認".to_string(), false, String::new(), false),
     };
-    panel()
+    AdvancedTarget::Cookie
+        .panel(cx)
         .p_4()
         .flex()
         .flex_col()
@@ -1580,34 +1841,6 @@ fn cookie_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div
                     .child(detail),
             )
         })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    btn("btn-cookie-refresh", "Cookieフォルダを再確認").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.state.refresh_cookie_status();
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    btn(
-                        "btn-cookie-copy-command",
-                        "取得コマンドをコピー（コマンド文字列のみ）",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                            eap_store::cookie::CONSOLE_COMMAND.to_string(),
-                        ));
-                        this.state
-                            .set_info("Cookie取得コマンドをコピーしました（コマンド文字列のみ）");
-                        cx.notify();
-                    })),
-                ),
-        )
 }
 
 /// EventMonitor（48）の場所。`.env` の EVENT_AUTOPIN_EVENT_MONITOR_PATH を読み書きする。
@@ -1623,7 +1856,8 @@ fn event_monitor_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
         eap_store::event_monitor::EventMonitorCheck::NotConfigured => rgb(TEXT_MUTED),
         eap_store::event_monitor::EventMonitorCheck::Invalid(_) => rgb(DANGER),
     };
-    panel()
+    AdvancedTarget::EventMonitor
+        .panel(cx)
         .p_4()
         .flex()
         .flex_col()
@@ -1650,13 +1884,6 @@ fn event_monitor_panel(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(
-                    btn_primary("btn-save-event-monitor", "保存").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.save_event_monitor_from_input(cx);
-                        },
-                    )),
-                )
                 .when(dirty, |d| {
                     d.child(
                         div()

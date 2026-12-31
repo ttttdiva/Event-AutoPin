@@ -126,6 +126,24 @@ pub fn decode_to_render_image(path: &Path, max_edge: u32) -> Result<DecodedImage
     let dyn_img = reader
         .decode()
         .map_err(|e| format!("画像をデコードできません: {e}"))?;
+    render_decoded(dyn_img, max_edge)
+}
+
+/// Memory-only catalog image decoder. Never writes a second copy on disk.
+pub fn decode_catalog_image(bytes: &[u8], max_edge: u32) -> Result<DecodedImage, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let dyn_img = reader.decode().map_err(|e| e.to_string())?;
+    render_decoded(dyn_img, max_edge)
+}
+
+fn render_decoded(dyn_img: image::DynamicImage, max_edge: u32) -> Result<DecodedImage, String> {
     let orig_width = dyn_img.width();
     let orig_height = dyn_img.height();
 

@@ -2,33 +2,34 @@
 //! テンプレート規約に従い、状態に応じた明確なコントラストと最小のアニメーションを保つ。
 
 use eap_core::purchase::PurchaseStatus;
-use gpui::{Div, Rgba, Stateful, div, prelude::*, px, rgb};
+use gpui::{Div, Rgba, Stateful, div, prelude::*, px};
 
-pub const BG_BASE: u32 = 0x11131a;
-pub const BG_SURFACE: u32 = 0x181b25;
-pub const BG_ELEVATED: u32 = 0x222634;
-pub const BG_HOVER: u32 = 0x2c3144;
-pub const BG_INPUT: u32 = 0x0d0f15;
-pub const BG_SELECTED: u32 = 0x273554;
-pub const BG_COMPLETED: u32 = 0x141720;
+pub const BG_SURFACE2: u32 = 0x2a2f3e;
+pub const BG_BASE: u32 = 0x111827;
+pub const BG_SURFACE: u32 = 0x1a1f2e;
+pub const BG_ELEVATED: u32 = 0x1f2937;
+pub const BG_HOVER: u32 = 0x282e3b;
+pub const BG_INPUT: u32 = 0x1f2937;
+pub const BG_SELECTED: u32 = 0x1b3057;
+pub const BG_COMPLETED: u32 = 0x323541;
 pub const BG_OVERLAY_BACKDROP: u32 = 0x000000;
 
-pub const BORDER_SUBTLE: u32 = 0x2a2f42;
-pub const BORDER_STRONG: u32 = 0x3e4663;
+pub const BORDER_SUBTLE: u32 = 0x2c3240;
+pub const BORDER_STRONG: u32 = 0x4b5563;
 
-pub const TEXT_PRIMARY: u32 = 0xe6eaf5;
-pub const TEXT_SECONDARY: u32 = 0x9aa4bf;
-pub const TEXT_MUTED: u32 = 0x6b7490;
+pub const TEXT_PRIMARY: u32 = 0xf3f4f6;
+pub const TEXT_SECONDARY: u32 = 0xd1d5db;
+pub const TEXT_MUTED: u32 = 0x6b7280;
 
-pub const ACCENT: u32 = 0x5b8cff;
-pub const ACCENT_HOVER: u32 = 0x739dff;
+pub const ACCENT: u32 = 0x60a5fa;
+pub const ACCENT_HOVER: u32 = 0x93bbfd;
 pub const SUCCESS: u32 = 0x34c77b;
 pub const WARNING: u32 = 0xf0b429;
 pub const DANGER: u32 = 0xef5b6c;
 pub const SKIPPED: u32 = 0x7a849e;
-pub const PROGRESS_TRACK: u32 = 0x31384c;
+pub const PROGRESS_TRACK: u32 = 0x374151;
 
-pub const FONT_UI: &str = "Yu Gothic UI";
+pub const FONT_UI: &str = "Segoe UI";
 
 pub fn status_color(status: PurchaseStatus) -> Rgba {
     match status {
@@ -39,9 +40,19 @@ pub fn status_color(status: PurchaseStatus) -> Rgba {
     }
 }
 
-/// 優先度（`event.json` の 4 値）の表示色。未知の値は「低」の色。
-pub fn priority_color_rgb(priority: i64) -> Rgba {
-    rgb(eap_core::row_theme::priority_color(priority))
+/// 優先度の値自体はイベントと共有し、色だけをこの端末の設定から取得する。
+pub fn priority_color(config: &eap_core::desktop_config::DesktopConfig, priority: i64) -> u32 {
+    config
+        .extra
+        .get("priorityColors")
+        .and_then(|colors| colors.get(priority.to_string()))
+        .and_then(serde_json::Value::as_str)
+        .and_then(eap_core::row_theme::parse_hex)
+        .unwrap_or_else(|| eap_core::row_theme::priority_color(priority))
+}
+
+pub fn priority_color_rgb(config: &eap_core::desktop_config::DesktopConfig, priority: i64) -> Rgba {
+    gpui::rgb(priority_color(config, priority))
 }
 
 /// 行の背景。左端から右端まで連続する不透明なグラデーション（途中で打ち切らない）。
@@ -67,53 +78,27 @@ pub fn btn(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>)
     div()
         .id(id)
         .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(BG_ELEVATED))
-        .border_1()
-        .border_color(rgb(BORDER_SUBTLE))
+        .py_1p5()
+        .rounded(px(4.))
+        .bg(rgb(BG_SURFACE2))
         .text_color(rgb(TEXT_PRIMARY))
         .text_sm()
+        .line_height(gpui::rems(1.25))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_STRONG)))
+        .hover(|s| s.opacity(0.8))
         .child(label.into())
 }
-
 pub fn btn_primary(
     id: impl Into<gpui::ElementId>,
     label: impl Into<gpui::SharedString>,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(ACCENT))
-        .text_color(rgb(0xffffff))
-        .text_sm()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(ACCENT_HOVER)))
-        .child(label.into())
+    btn(id, label).bg(rgb(0x155dfc)).text_color(rgb(0xffffff))
 }
-
 pub fn btn_danger(
     id: impl Into<gpui::ElementId>,
     label: impl Into<gpui::SharedString>,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(0x3b1a23))
-        .border_1()
-        .border_color(rgb(DANGER))
-        .text_color(rgb(0xffb4be))
-        .text_sm()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(0x52212e)))
-        .child(label.into())
+    btn(id, label).bg(rgb(0xe7000b)).text_color(rgb(0xffffff))
 }
 
 pub fn badge(label: impl Into<gpui::SharedString>, color: Rgba) -> Div {
@@ -169,4 +154,47 @@ pub fn toggle_chip(id: impl Into<gpui::ElementId>, label: &str, on: bool) -> Sta
         format!("{label}: {}", if on { "ON" } else { "OFF" }),
         on,
     )
+}
+
+// 旧 styles.css の :root と html.dark の対応。写真やピンに指定された任意色は変換しない。
+thread_local! {
+    static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub fn set_light(light: bool) {
+    LIGHT.set(light);
+}
+pub fn rgb(value: u32) -> Rgba {
+    gpui::rgb(if LIGHT.get() {
+        match value {
+            BG_BASE => 0xf8fafc,
+            BG_SURFACE => 0xf1f5f9,
+            BG_SURFACE2 | PROGRESS_TRACK => 0xe2e8f0,
+            BG_ELEVATED => 0xffffff,
+            BG_HOVER => 0xeceef0,
+            BG_SELECTED => 0xdbeafe,
+            BG_COMPLETED => 0xe2e8f0,
+            BORDER_SUBTLE => 0xdfe3e7,
+            BORDER_STRONG => 0xcbd5e1,
+            TEXT_PRIMARY => 0x1e293b,
+            TEXT_SECONDARY => 0x475569,
+            TEXT_MUTED => 0x94a3b8,
+            ACCENT => 0x2563eb,
+            ACCENT_HOVER => 0x1d4ed8,
+            0x0d1724 | 0x101c2b => 0xffffff,
+            0x182534 => 0xf1f5f9,
+            0x33475d => 0xcbd5e1,
+            _ => value,
+        }
+    } else {
+        value
+    })
+}
+
+pub fn scheme() -> eap_core::row_theme::Scheme {
+    use eap_core::row_theme::Scheme;
+    if LIGHT.get() {
+        Scheme::Light
+    } else {
+        Scheme::Dark
+    }
 }

@@ -1,205 +1,255 @@
-//! 画像ビューアオーバーレイ（拡大縮小・前後切替・Rust デコード・原寸情報表示）。
-
+//! 旧版 showImageModal と同じ、一覧を背後に残したまま開く画像表示。
+use crate::theme::rgb;
+use crate::{
+    app::EventAutoPinApp,
+    catalog_ui::{CatalogImage, DETAIL},
+    features::adjacent_image,
+    state::{ActiveTab, AppState, ViewerImage},
+};
 use gpui::{
-    Context, IntoElement, MouseButton, ScrollDelta, ScrollEvent, div, img, prelude::*, px, rgb,
-    rgba,
+    ClickEvent, Context, IntoElement, ScrollDelta, ScrollEvent, Window, div, img, point,
+    prelude::*, px, rgba,
 };
 
-use crate::app::{EventAutoPinApp, ZoomChange};
-use crate::theme::{
-    BG_ELEVATED, BG_SURFACE, BORDER_STRONG, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, btn,
-    btn_danger,
-};
+// 旧版 catalogImagePathsForCircle と同じく、item_images と各頒布物の
+// image を続けて送る。先頭に挿入されるサークルカットのみ単体で開く。
+fn catalogs(state: &AppState, circle: usize, images: &[ViewerImage]) -> std::ops::Range<usize> {
+    let cut = state.current_event.as_ref().and_then(|loaded| {
+        let row = loaded.document.circles().get(circle)?;
+        let name = row.text("circle_cut_filename");
+        (!name.is_empty()).then(|| loaded.entry.dir.join(name))
+    });
+    let start = usize::from(
+        images
+            .first()
+            .is_some_and(|i| Some(&i.path) == cut.as_ref()),
+    );
+    start..images.len()
+}
+pub fn navigate(app: &mut EventAutoPinApp, direction: i32, cx: &mut Context<EventAutoPinApp>) {
+    let Some(viewer) = &app.state.viewer else {
+        return;
+    };
+    if let Some(circle) = viewer.circle {
+        let Some(index) =
+            catalogs(&app.state, circle, &viewer.images).position(|i| i == viewer.current_index)
+        else {
+            if app.state.viewer_step(direction) {
+                app.sync_circle_inputs(cx);
+                app.viewer_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
+            return;
+        };
+        let path = viewer.images[viewer.current_index].path.clone();
+        let order = app
+            .state
+            .filtered_circle_indices(&app.circle_search_input.read(cx).text().to_lowercase());
+        let current = app.state.circle_images(circle);
+        if catalogs(&app.state, circle, &current)
+            .nth(index)
+            .is_none_or(|i| current[i].path != path)
+        {
+            return;
+        }
+        let Some((next, page)) = adjacent_image(&order, circle, index, direction, |i| {
+            catalogs(&app.state, i, &app.state.circle_images(i)).len()
+        }) else {
+            return;
+        };
+        let images = app.state.circle_images(next);
+        let Some(image_idx) = catalogs(&app.state, next, &images).nth(page) else {
+            return;
+        };
+        let Some(v) = &mut app.state.viewer else {
+            return;
+        };
+        v.circle = Some(next);
+        v.images = images;
+        v.current_index = image_idx;
+        v.reset_zoom();
+    } else {
+        let Some(next) = viewer
+            .current_index
+            .checked_add_signed(direction as isize)
+            .filter(|i| *i < viewer.images.len())
+        else {
+            return;
+        };
+        let Some(viewer) = &mut app.state.viewer else {
+            return;
+        };
+        viewer.current_index = next;
+        viewer.reset_zoom();
+    }
+    app.viewer_scroll.set_offset(point(px(0.), px(0.)));
+    cx.notify();
+}
 
-pub fn render(app: &mut EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> impl IntoElement {
-    let Some(viewer) = app.state.viewer.clone() else {
+fn origin(viewport: f32, image: f32, offset: f32) -> f32 {
+    if image <= viewport {
+        (viewport - image) * 0.5
+    } else {
+        offset.clamp(viewport - image, 0.)
+    }
+}
+
+pub fn render(
+    app: &mut EventAutoPinApp,
+    window: &mut Window,
+    cx: &mut Context<EventAutoPinApp>,
+) -> impl IntoElement {
+    let Some(viewer) = app.state.viewer.as_ref() else {
         return div().into_any_element();
     };
     let Some(current) = viewer.current() else {
         return div().into_any_element();
     };
-
-    let decoded = app.request_image(&current.path, 2400, cx);
-    let (w, h, fit_scale, meta_text) = if let Some(d) = &decoded {
-        let base_w = d.decoded_width as f32;
-        let base_h = d.decoded_height as f32;
-        let fit = (960.0 / base_w.max(1.0))
-            .min(640.0 / base_h.max(1.0))
-            .min(1.0);
-        (
-            base_w * fit * viewer.zoom,
-            base_h * fit * viewer.zoom,
-            fit,
-            format!("原寸 {}x{}", d.orig_width, d.orig_height),
-        )
+    let path = current.path.clone();
+    let zoom = viewer.zoom;
+    let arrows = viewer.circle.is_some_and(|circle| {
+        catalogs(&app.state, circle, &viewer.images).contains(&viewer.current_index)
+    });
+    let decoded = if app.state.active_tab == ActiveTab::CatalogNotices && viewer.title == "お品書き"
+    {
+        match app.request_catalog_image(&path.to_string_lossy(), DETAIL, cx) {
+            Some(CatalogImage::Ready(image)) => Some(image),
+            _ => None,
+        }
     } else {
-        (480.0, 360.0, 1.0, "デコード中...".to_string())
+        app.request_image(&path, 4096, cx)
     };
-    let toggle_zoom_target = if (viewer.zoom - 1.0).abs() < 0.08 {
-        (1.0 / fit_scale.max(0.25)).clamp(1.75, 4.0)
-    } else {
-        1.0
-    };
-    let total = viewer.images.len();
-    let idx_disp = viewer.current_index + 1;
-    // サークルの画像は、端で前後のサークルへ移れる。それ以外は一覧が 2 枚以上のときだけ。
-    let can_step = total > 1 || viewer.circle().is_some();
-    let scroll = app.viewer_scroll.clone();
+    let size = window.viewport_size();
+    let (vw, vh) = (f32::from(size.width), f32::from(size.height));
+    let (w, h) = decoded
+        .as_ref()
+        .map(|d| (d.orig_width as f32, d.orig_height as f32))
+        .unwrap_or((1., 1.));
+    let fit = (vw * 0.9 / w).min(vh * 0.9 / h).clamp(f32::EPSILON, 1.);
+    let (width, height) = (w * fit * zoom, h * fit * zoom);
+    let offset = app.viewer_scroll.offset();
+    let (left, top) = (
+        origin(vw, width, offset.x.into()),
+        origin(vh, height, offset.y.into()),
+    );
+    let ready = decoded.is_some();
 
     div()
         .id("image-viewer-overlay")
         .absolute()
         .inset_0()
-        .bg(rgba(0x06080ee0))
-        .p_6()
+        .occlude()
+        .overflow_hidden()
+        .bg(rgba(0x000000bf))
         .flex()
-        .flex_col()
-        .gap_3()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
+        .items_center()
+        .justify_center()
+        .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+            cx.stop_propagation();
+            if !ready {
+                return;
+            }
+            let (dx, dy) = match ev.delta {
+                ScrollDelta::Lines(p) => (p.x * 20., p.y * 20.),
+                ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+            };
+            let Some(v) = &mut this.state.viewer else {
+                return;
+            };
+            let (x, y) = if ev.modifiers.control {
+                if dy == 0. || !dy.is_finite() {
+                    return;
+                }
+                let before = v.zoom;
+                v.zoom = (before * if dy > 0. { 1.15 } else { 1. / 1.15 }).clamp(1., 4. / fit);
+                let ratio = v.zoom / before;
+                let x = f32::from(ev.position.x);
+                let y = f32::from(ev.position.y);
+                (
+                    origin(vw, width * ratio, x - (x - left) * ratio),
+                    origin(vh, height * ratio, y - (y - top) * ratio),
+                )
+            } else {
+                (origin(vw, width, left + dx), origin(vh, height, top + dy))
+            };
+            this.viewer_scroll.set_offset(point(px(x), px(y)));
+            cx.notify();
+        }))
+        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            if let ClickEvent::Mouse(m) = ev
+                && zoom == 1.
+            {
+                let dx = f32::from(m.up.position.x - m.down.position.x);
+                let dy = f32::from(m.up.position.y - m.down.position.y);
+                if dx.abs() >= 70. && dx.abs() >= dy.abs() * 1.4 {
+                    navigate(this, if dx < 0. { 1 } else { -1 }, cx);
+                    return;
+                }
+            }
+            let (x, y) = (f32::from(ev.position().x), f32::from(ev.position().y));
+            if ready && (left..left + width).contains(&x) && (top..top + height).contains(&y) {
+                if let Some(v) = &mut this.state.viewer {
+                    v.zoom = if zoom == 1. { 1. / fit } else { 1. };
+                }
+            } else {
                 this.state.close_viewer();
-                cx.notify();
-            }),
-        )
-        .child(
+            }
+            this.viewer_scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        }))
+        .child(if let Some(d) = decoded {
             div()
-                .p_3()
-                .rounded_md()
-                .bg(rgb(BG_SURFACE))
-                .border_1()
-                .border_color(rgb(BORDER_STRONG))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    // 題名が長くても、右の操作ボタン（閉じる）を押し出さない。題名だけを省略表示する。
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .truncate()
-                                .child(format!("{} — {}", viewer.title, current.label)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(rgb(TEXT_SECONDARY))
-                                .child(format!("{idx_disp} / {total} | {meta_text}")),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(can_step, |d| {
-                            d.child(
-                                btn("btn-v-prev", "← 前へ").on_click(
-                                    cx.listener(|this, _, _, cx| this.viewer_step(-1, cx)),
-                                ),
-                            )
-                            .child(
-                                btn("btn-v-next", "次へ →").on_click(
-                                    cx.listener(|this, _, _, cx| this.viewer_step(1, cx)),
-                                ),
-                            )
-                        })
-                        .child(btn("btn-v-zoom-out", "−").on_click(
-                            cx.listener(|this, _, _, cx| this.zoom_viewer(ZoomChange::Out, cx)),
-                        ))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(format!("{}%", (viewer.zoom * 100.0).round() as i32)),
-                        )
-                        .child(btn("btn-v-zoom-in", "+").on_click(
-                            cx.listener(|this, _, _, cx| this.zoom_viewer(ZoomChange::In, cx)),
-                        ))
-                        .child(btn("btn-v-zoom-reset", "100%").on_click(
-                            cx.listener(|this, _, _, cx| this.zoom_viewer(ZoomChange::Reset, cx)),
-                        ))
-                        .child(
-                            btn_danger("btn-v-close", "閉じる (Esc)").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.state.close_viewer();
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                ),
-        )
-        .child(
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(8.))
+                .shadow_2xl()
+                .cursor_pointer()
+                .child(img(d.render).rounded(px(8.)).size_full())
+                .into_any_element()
+        } else {
             div()
-                .id("image-viewer-body")
-                .flex_1()
-                .overflow_scroll()
-                .track_scroll(&scroll)
-                .rounded_md()
-                .bg(rgb(BG_ELEVATED))
-                .p_4()
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.state.close_viewer();
-                        cx.notify();
+                .text_sm()
+                .text_color(rgb(0xffffff))
+                .child("画像を準備中")
+                .into_any_element()
+        })
+        .when(arrows, |d| {
+            d.children(
+                [(-1, "‹"), (1, "›")]
+                    .into_iter()
+                    .map(|(direction, symbol)| {
+                        div()
+                            .id(if direction < 0 {
+                                "catalog-modal-prev"
+                            } else {
+                                "catalog-modal-next"
+                            })
+                            .absolute()
+                            .top(px(vh / 2. - 22.))
+                            .when(direction < 0, |d| d.left(px(16.)))
+                            .when(direction > 0, |d| d.right(px(16.)))
+                            .size(px(44.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgba(0xffffff88))
+                            .bg(rgba(0x222222cc))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(0xffffff))
+                            .text_size(px(24.))
+                            .cursor_pointer()
+                            .child(symbol)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                navigate(this, direction, cx);
+                            }))
                     }),
-                )
-                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                    if !ev.modifiers.control {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    let delta_y = match ev.delta {
-                        ScrollDelta::Lines(pt) => pt.y,
-                        ScrollDelta::Pixels(pt) => f32::from(pt.y),
-                    };
-                    if let Some(v) = &mut this.state.viewer {
-                        let factor = if delta_y > 0.0 { 1.15 } else { 1.0 / 1.15 };
-                        v.zoom = (v.zoom * factor).clamp(0.25, 6.0);
-                        cx.notify();
-                    }
-                }))
-                .child(if let Some(d) = decoded {
-                    div()
-                        .id("image-viewer-img-box")
-                        .w(px(w))
-                        .h(px(h))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(v) = &mut this.state.viewer {
-                                v.zoom = toggle_zoom_target;
-                                cx.notify();
-                            }
-                        }))
-                        .child(img(d.render).size_full())
-                        .into_any_element()
-                } else {
-                    div()
-                        .text_sm()
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("Rust 側で画像をデコードしています...")
-                        .into_any_element()
-                }),
-        )
+            )
+        })
         .into_any_element()
 }

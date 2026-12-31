@@ -2,7 +2,7 @@
   "expo": {
     "name": "Event AutoPin",
     "slug": "event-autopin",
-    "version": "1.4.96",
+    "version": "1.4.98",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "eventtrailgo",
@@ -24,10 +24,10 @@
       "edgeToEdgeEnabled": true,
       "softwareKeyboardLayoutMode": "resize",
       "package": "com.eventtrail.go",
-      "versionCode": 236,
+      "versionCode": 238,
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.DOWNLOAD_WITHOUT_NOTIFICATION"
       ]
     },
     "plugins": [

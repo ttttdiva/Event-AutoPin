@@ -61,9 +61,17 @@ import {
 } from "@/lib/model-catalog";
 import { testApiKey } from "@/lib/crawl/llm-client";
 import {
+  cancelCurrentUpdate,
+  formatProgressLabel,
   getCurrentVersion,
-  checkForUpdate,
-  showUpdateAlert,
+  getUpdateUiState,
+  installCurrentUpdate,
+  openInstallPermissionSettings,
+  refreshUpdateState,
+  startUpdateDownload,
+  statusDetailLabel,
+  subscribeUpdateUi,
+  type UpdateUiState,
 } from "@/lib/update-service";
 
 type ProviderInfo = {
@@ -162,6 +170,9 @@ export default function SettingsScreen() {
   const [effortPickerFor, setEffortPickerFor] = useState<
     null | "text" | "vision" | "siteParsing" | "catalogPost"
   >(null);
+  const [updateState, setUpdateState] = useState<UpdateUiState>(() =>
+    getUpdateUiState(),
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -232,6 +243,14 @@ export default function SettingsScreen() {
   }, []);
 
   useEffect(() => {
+    const unsubscribe = subscribeUpdateUi(() => {
+      setUpdateState(getUpdateUiState());
+    });
+    void refreshUpdateState(false);
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
     setPriorityColorInputs(
       Object.fromEntries(
         priorityOptions.map((option) => [option.value, option.color]),
@@ -272,19 +291,24 @@ export default function SettingsScreen() {
   };
 
   const handleCheckUpdate = async () => {
-    const result = await checkForUpdate(true);
-    if (result.available) {
-      showUpdateAlert(result);
-    } else if (result.errorMessage) {
+    const next = await refreshUpdateState(true);
+    if (next.error) {
       Alert.alert(
         "更新確認に失敗しました",
-        `現在のバージョン: v${result.currentVersion}\n\n${result.errorMessage}`,
+        `現在のバージョン: v${getCurrentVersion()}\n\n${next.errorMessage ?? "通信エラー"}`,
       );
-    } else {
+    } else if (next.kind === "idle") {
       Alert.alert(
         "最新版です",
-        `現在のバージョン: v${result.currentVersion}`,
+        `現在のバージョン: v${getCurrentVersion()}`,
       );
+    }
+  };
+
+  const handleInstallNow = async () => {
+    const result = await installCurrentUpdate();
+    if (result === "permission_required") {
+      await openInstallPermissionSettings();
     }
   };
 
@@ -894,14 +918,134 @@ export default function SettingsScreen() {
           <Text style={[styles.label, { color: colors.text }]}>
             バージョン: v{getCurrentVersion()}
           </Text>
+          {updateState.kind === "running" && updateState.update && (
+            <View style={styles.updateStatusBox}>
+              <Text style={[styles.modelTitle, { color: colors.text }]}>
+                更新をダウンロード中（v{updateState.update.version}）
+              </Text>
+              <Text style={[styles.modelDesc, { color: colors.textSecondary }]}>
+                {statusDetailLabel(updateState.download?.statusDetail ?? "running")}
+              </Text>
+              {updateState.download?.progressPercent != null ? (
+                <View style={[styles.progressTrack, { backgroundColor: colors.border }]}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        backgroundColor: colors.tint,
+                        width: `${Math.min(100, Math.max(0, updateState.download.progressPercent))}%`,
+                      },
+                    ]}
+                  />
+                </View>
+              ) : (
+                <ActivityIndicator
+                  size="small"
+                  color={colors.tint}
+                  style={{ alignSelf: "flex-start", marginVertical: 6 }}
+                />
+              )}
+              <Text style={[styles.modelDesc, { color: colors.textSecondary }]}>
+                {formatProgressLabel(
+                  updateState.download?.downloadedBytes ?? 0,
+                  updateState.download?.totalBytes ?? null,
+                  updateState.download?.statusDetail ?? "running",
+                )}
+              </Text>
+              <View style={styles.btnRow}>
+                <TouchableOpacity
+                  style={[
+                    styles.btn,
+                    { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border },
+                  ]}
+                  onPress={() => void cancelCurrentUpdate()}
+                >
+                  <Text style={[styles.btnText, { color: colors.text }]}>キャンセル</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+          {updateState.kind === "ready" && updateState.update && (
+            <View style={styles.updateStatusBox}>
+              <Text style={[styles.modelTitle, { color: colors.text }]}>
+                更新のダウンロードが完了しました（v{updateState.update.version}）
+              </Text>
+              <Text style={[styles.modelDesc, { color: colors.textSecondary }]}>
+                {updateState.canRequestInstalls === false
+                  ? "インストールするには「不明なアプリのインストール」を許可してください。"
+                  : "アプリ内からそのままインストールを開始できます。"}
+              </Text>
+              <View style={styles.btnRow}>
+                <TouchableOpacity
+                  style={[styles.btn, { backgroundColor: colors.tint }]}
+                  onPress={() => void handleInstallNow()}
+                >
+                  <Text style={styles.btnText}>
+                    {updateState.canRequestInstalls === false ? "許可を設定" : "インストール"}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+          {updateState.kind === "failed" && updateState.update && (
+            <View style={styles.updateStatusBox}>
+              <Text style={[styles.modelTitle, { color: colors.text }]}>
+                ダウンロードに失敗しました（v{updateState.update.version}）
+              </Text>
+              <Text style={[styles.modelDesc, { color: colors.textSecondary }]}>
+                {updateState.failureReason ?? "ダウンロードに失敗しました。もう一度お試しください。"}
+              </Text>
+              <View style={styles.btnRow}>
+                <TouchableOpacity
+                  style={[
+                    styles.btn,
+                    { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border },
+                  ]}
+                  onPress={() => void cancelCurrentUpdate()}
+                >
+                  <Text style={[styles.btnText, { color: colors.text }]}>キャンセル</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.btn, { backgroundColor: colors.tint }]}
+                  onPress={() => {
+                    if (updateState.update) void startUpdateDownload(updateState.update);
+                  }}
+                >
+                  <Text style={styles.btnText}>再試行</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+          {updateState.kind === "available" && updateState.update && (
+            <View style={styles.updateStatusBox}>
+              <Text style={[styles.modelTitle, { color: colors.text }]}>
+                アプリの更新があります（v{updateState.update.version}）
+              </Text>
+              <View style={styles.btnRow}>
+                <TouchableOpacity
+                  style={[styles.btn, { backgroundColor: colors.tint }]}
+                  onPress={() => {
+                    if (updateState.update) void startUpdateDownload(updateState.update);
+                  }}
+                >
+                  <Text style={styles.btnText}>更新する</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
           <TouchableOpacity
             style={[
               styles.btn,
               { backgroundColor: colors.tint, marginTop: 12 },
             ]}
-            onPress={handleCheckUpdate}
+            onPress={() => void handleCheckUpdate()}
+            disabled={updateState.checking}
           >
-            <Text style={styles.btnText}>更新を確認</Text>
+            {updateState.checking ? (
+              <ActivityIndicator size="small" color="#fff" />
+            ) : (
+              <Text style={styles.btnText}>更新を確認</Text>
+            )}
           </TouchableOpacity>
         </View>
 
@@ -1224,5 +1368,20 @@ const styles = StyleSheet.create({
   pickerItem: {
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  updateStatusBox: {
+    marginTop: 8,
+    marginBottom: 4,
+    gap: 4,
+  },
+  progressTrack: {
+    height: 8,
+    borderRadius: 4,
+    overflow: "hidden",
+    marginVertical: 4,
+  },
+  progressFill: {
+    height: "100%",
+    borderRadius: 4,
   },
 });
