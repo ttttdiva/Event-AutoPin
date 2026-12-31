@@ -28,6 +28,9 @@ axum = "0.8"
 # 同期用 QR を GPUI で描くための行列生成だけを使う（画像・SVG 出力は不要なので無効化）。
 qrcode = { version = "0.15", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
 [build-dependencies]
 embed-resource = "3"
 

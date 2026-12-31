@@ -595,10 +595,6 @@ fn toggle_button(
         .when_some(
             match id {
                 "opt-collect-catalogs" | "opt-skip-images" => Some(Icon::Photo),
-
-                "opt-backup" => Some(Icon::Backup),
-                "opt-reprocess" => Some(Icon::Tree),
-                "opt-coordinates" => Some(Icon::Pin),
                 "opt-verbose" => Some(Icon::Document),
                 _ => None,
             },
@@ -651,7 +647,6 @@ fn toggle_button(
 
 fn field_label(text: &'static str) -> Div {
     div()
-        .w(css_px(90.0))
         .flex_none()
         .text_xs()
         .text_color(rgb(TEXT_SECONDARY))
@@ -1450,6 +1445,12 @@ fn dialog(
     )
 }
 fn suggested_model_label(provider: &str, model: &str) -> String {
+    // カタログにない保存値は削らず、取得できたモデルと区別する。
+    if !matches!(model, "無効" | "—" | "")
+        && eap_pipeline::model_catalog::catalog_provider(provider).is_some()
+    {
+        return format!("{model}（利用状態未確認）");
+    }
     if !model_suggestions(provider).contains(&model) {
         return model.to_owned();
     }
@@ -1589,7 +1590,8 @@ fn model_summary_table(
                             .border_color(rgb(BORDER))
                             .py(css_px(3.))
                             .line_height(css_px(12. * 20. / 14.))
-                            .px(css_px(5.))
+                            .pl(css_px(8.))
+                            .pr(css_px(3.))
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -1825,11 +1827,15 @@ pub fn render(
     let preview = app.state.extras.preview.clone();
     let cookie_summary = match &app.state.settings.cookie {
         Some(Ok(report)) => (
-            format!("Cookie: {}/{} 件有効", report.valid, report.total),
-            if report.valid > 0 { SUCCESS } else { WARNING },
+            format!("{}/{}", report.valid, report.total),
+            if report.total > 0 && report.valid == report.total {
+                0x80db9b
+            } else {
+                0xf7bd76
+            },
         ),
-        Some(Err(_)) => ("Cookie: 確認エラー".into(), DANGER),
-        None => ("Cookie: 未確認".into(), TEXT_MUTED),
+        Some(Err(_)) => ("確認失敗".into(), 0xf7bd76),
+        None => ("確認中…".into(), 0xb7c4d5),
     };
 
     // Step 1: 収集対象（イベントソース）
@@ -2166,6 +2172,8 @@ pub fn render(
                                 .child(
                                     div()
                                         .flex_1()
+                                        .text_right()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(rgb(cookie_summary.1))
                                         .child(cookie_summary.0),
                                 )
@@ -2202,45 +2210,109 @@ pub fn render(
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
-                .child(toggle_button(
-                    cx,
-                    "opt-backup",
-                    "バックアップ",
-                    options.backup,
-                    |o| o.backup = !o.backup,
-                ))
-                .child(toggle_button(
-                    cx,
-                    "opt-reprocess",
-                    "再処理",
-                    options.reprocess,
-                    |o| o.reprocess = !o.reprocess,
-                ))
-                .child(toggle_button(
-                    cx,
-                    "opt-coordinates",
-                    "座標再生成",
-                    options.regenerate_coordinates,
-                    |o| o.regenerate_coordinates = !o.regenerate_coordinates,
-                ))
-                .child(toggle_button(
-                    cx,
-                    "opt-verbose",
-                    "詳細ログ",
-                    options.verbose,
-                    |o| o.verbose = !o.verbose,
-                )),
+                .border_1()
+                .border_color(rgb(BORDER).opacity(0.65))
+                .rounded(css_px(8.))
+                .children(
+                    [
+                        ("opt-backup", Icon::Backup, "バックアップ", options.backup),
+                        ("opt-reprocess", Icon::Tree, "再処理", options.reprocess),
+                        (
+                            "opt-coordinates",
+                            Icon::Pin,
+                            "座標再生成",
+                            options.regenerate_coordinates,
+                        ),
+                        ("opt-verbose", Icon::Document, "詳細ログ", options.verbose),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (id, graphic, label, on))| {
+                        let two = (compact && !stacked) || width <= 700.;
+                        let fraction = if two {
+                            0.5
+                        } else if stacked {
+                            0.25
+                        } else {
+                            [1.15, 0.9, 1.08, 0.9][i] / 4.03
+                        };
+                        let cell = div()
+                            .flex()
+                            .items_center()
+                            .gap(css_px(7.))
+                            .p(css_px(7.))
+                            .w(relative(fraction))
+                            .text_xs()
+                            .when(i != 0 && !(two && i == 2), |d| {
+                                d.border_l_1().border_color(rgb(BORDER).opacity(0.4))
+                            });
+                        if i == 3 {
+                            return cell.child(
+                                toggle_button(cx, id, label, on, |o| o.verbose = !o.verbose)
+                                    .w_full()
+                                    .min_h(css_px(24.)),
+                            );
+                        }
+                        let field = div()
+                            .id(id)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .p(css_px(3.))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .rounded(css_px(5.))
+                            .cursor_pointer()
+                            .bg(rgb(INNER))
+                            .line_height(css_px(18.))
+                            .child(if on { "する" } else { "しない" })
+                            .child(super::select::arrow());
+                        cell.child(icon(graphic, 20.))
+                            .child(div().flex_1().child(label))
+                            .child(super::select::field(
+                                field,
+                                vec!["しない".to_owned(), "する".to_owned()],
+                                usize::from(on),
+                                cx,
+                                move |app, slot, _| {
+                                    let options = &mut app.state.crawl_options;
+                                    match i {
+                                        0 => options.backup = slot == 1,
+                                        1 => options.reprocess = slot == 1,
+                                        _ => options.regenerate_coordinates = slot == 1,
+                                    }
+                                },
+                            ))
+                    }),
+                ),
         )
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(css_px(7.))
+                .child(icon(Icon::Folder, 21.))
+                .child(field_label("イベント保存先").text_size(css_px(11.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(app.crawl_output_input.clone()),
+                )
                 .child(
                     div()
                         .id("open-output")
                         .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(css_px(28.))
+                        .px(css_px(6.))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .rounded(css_px(7.))
+                        .bg(gradient(180., TOP, INNER))
+                        .hover(|s| s.border_color(rgb(0x9b83e7)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let dir = this.crawl_output_input.read(cx).text().to_string();
                             if let Err(err) = open_folder_in_os(&dir) {
@@ -2248,19 +2320,14 @@ pub fn render(
                                 cx.notify();
                             }
                         }))
-                        .child(field_label("イベント保存先")),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(app.crawl_output_input.clone()),
+                        .child(icon(Icon::Folder, 21.)),
                 )
                 .child(help_trigger("help-crawl-output", HELP_CRAWL_OUTPUT, cx)),
         );
 
     // Step 4: AIモデル設定＋個別再処理キュー
     let step4_panel = card()
+        .when(!stacked, |d| d.flex_1())
         .flex()
         .flex_col()
         .gap(css_px(9.))
@@ -2500,15 +2567,19 @@ pub fn render(
         && !matches!(app.state.extras.catalog, CatalogState::Done(_)))
         || grok_pending;
     let unavailable = grok_active && checked_mode.is_some_and(|status| !status.available);
-    let ready = run_ready && !pending && !unavailable;
+    if unavailable {
+        let reason = checked_mode
+            .and_then(|status| status.reason.as_deref())
+            .unwrap_or("利用できません");
+        check.errors.insert(0, format!("Grok {mode}: {reason}"));
+    }
+    let ready = check.is_ok() && !pending;
     let check_message = if grok_pending {
         "モデル・認証確認中 / Grok利用可否を確認中".into()
     } else if pending {
         "モデル・認証確認中 / 実行時確認が必要".into()
     } else if !check.errors.is_empty() {
         check.errors.join(" / ")
-    } else if unavailable {
-        "Grok検索を利用できません".into()
     } else if !check.warnings.is_empty() {
         format!("実行可能（{}）", check.warnings.join(" / "))
     } else {
@@ -2523,14 +2594,10 @@ pub fn render(
         .border_color(rgb(BORDER))
         .px(css_px(if compact { 8. } else { 12. }))
         .py(css_px(if compact { 6. } else { 8. }))
-        .text_color(rgb(if run_ready { TEXT_PRIMARY } else { DANGER }))
+        .text_color(rgb(TEXT_PRIMARY))
         .child(check_message);
 
-    let run_error = check
-        .errors
-        .first()
-        .cloned()
-        .or_else(|| unavailable.then(|| "Grok検索を利用できません".to_string()));
+    let run_error = check.errors.first().cloned();
     let run_bar = card()
         .id("run-bar")
         .flex_row()
@@ -2553,7 +2620,7 @@ pub fn render(
                 .flex_none()
                 .size(css_px(42.))
                 .rounded_full()
-                .border_2()
+                .border(css_px(3.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2620,7 +2687,6 @@ pub fn render(
                 .font_weight(gpui::FontWeight::BOLD)
                 .border_color(rgb(0xbe9cfb))
                 .bg(gradient(180., 0x9666ff, 0x5826f4))
-                .when(!run_ready, |b| b.opacity(0.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(error) = &run_error {
                         this.state
@@ -2915,7 +2981,7 @@ pub fn render(
             d.child(tools_bar).child(reprocess_panel)
         })
         .when(
-            !check.errors.is_empty() || !check.warnings.is_empty(),
+            app.crawl_ui.tools && (!check.errors.is_empty() || !check.warnings.is_empty()),
             |el| {
                 el.child(
                     div()

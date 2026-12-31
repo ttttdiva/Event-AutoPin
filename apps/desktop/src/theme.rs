@@ -31,6 +31,20 @@ pub const PROGRESS_TRACK: u32 = 0x374151;
 
 pub const FONT_UI: &str = "Segoe UI";
 
+/// WebView2 の基準倍率には、モニターDPIのほかにWindowsの文字サイズが反映される。
+/// DPIはGPUIが適用するので、ここではユーザーの文字倍率だけを読む。
+pub fn text_scale() -> f32 {
+    #[cfg(windows)]
+    if let Ok(percent) = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Accessibility")
+        .and_then(|key| key.get_u32("TextScaleFactor"))
+        && (100..=225).contains(&percent)
+    {
+        return percent as f32 / 100.;
+    }
+    1.
+}
+
 pub fn status_color(status: PurchaseStatus) -> Rgba {
     match status {
         PurchaseStatus::NotYet => rgb(ACCENT),
@@ -199,6 +213,8 @@ pub fn rgb(value: u32) -> Rgba {
             0x182534 => 0xf1f5f9,
             0x33475d => 0xcbd5e1,
             0xb7c4d5 => 0x526175,
+            0x80db9b => 0x187641,
+            0xf7bd76 => 0xa45917,
             _ => value,
         }
     } else {

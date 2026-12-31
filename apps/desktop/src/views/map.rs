@@ -1488,20 +1488,32 @@ fn render_map_sidebar(
                                         .mx_auto()
                                         .mb_3()
                                         .size(gpui::rems(10.))
-                                        .rounded_md()
-                                        .overflow_hidden()
+                                        .relative()
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_circle_viewer(idx, 0, cx)
                                         }))
-                                        .child(centered_cut(d))
-                                        .relative()
-                                        .child(div().absolute().inset_0().rounded_md().hover(
-                                            |s| {
-                                                s.border_2()
-                                                    .border_color(rgb(0x3b82f6).opacity(0.5))
-                                            },
-                                        )),
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .rounded_md()
+                                                .overflow_hidden()
+                                                .hover(|s| {
+                                                    s.inset(gpui::rems(-0.15)).shadow(vec![
+                                                        gpui::BoxShadow {
+                                                            inset: false,
+                                                            color: rgb(0x3b82f6)
+                                                                .opacity(0.5)
+                                                                .into(),
+                                                            offset: gpui::point(px(0.), px(0.)),
+                                                            blur_radius: px(0.),
+                                                            spread_radius: px(2.),
+                                                        },
+                                                    ])
+                                                })
+                                                .child(centered_cut(d)),
+                                        ),
                                 )
                             })
                             .children(

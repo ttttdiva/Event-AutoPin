@@ -667,10 +667,25 @@ pub fn render(
 
     let controls =
         div()
-            .size_full()
-            .id("circle-pane-scroll")
-            .overflow_y_scroll()
-            .track_scroll(&app.circle_scroll)
+            .w_full()
+            .min_h_full()
+            .id("circle-pane-content")
+            // スクロール本体と分け、GPUIの標準ホイール処理との二重加算を防ぐ。
+            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                // 表の上にメモ・絞り込みがある場合も同じペインを動かす。
+                if let gpui::ScrollDelta::Lines(lines) = ev.delta
+                    && lines.y != 0.
+                    && !ev.modifiers.control
+                    && !ev.modifiers.shift
+                {
+                    let handle = &this.circle_scroll;
+                    let mut offset = handle.offset();
+                    offset.y = (offset.y + px(lines.y * 40.)).clamp(-handle.max_offset().y, px(0.));
+                    handle.set_offset(offset);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .flex()
             .flex_col()
             .bg(rgb(BG_BASE))
@@ -718,14 +733,7 @@ pub fn render(
                             })),
                     )
                     .when(app.state.event_memo_expanded, |d| {
-                        d.child(
-                            div()
-                                .h(px(64. * unit + 2.))
-                                .mb_2()
-                                .bg(rgb(BG_ELEVATED))
-                                .rounded_sm()
-                                .child(app.edit_event_memo.clone()),
-                        )
+                        d.child(div().flex_none().mb_2().child(app.edit_event_memo.clone()))
                     }),
             )
             .child(
@@ -984,11 +992,21 @@ pub fn render(
                     .line_height(css(13. * 20. / 14.))
                     .items_center()
                     .cursor_pointer()
-                    .child(if app.state.budget_panel_expanded {
-                        "▼ 予算"
-                    } else {
-                        "▶ 予算"
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(css(6.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(div().text_size(css(10.)).child(
+                                if app.state.budget_panel_expanded {
+                                    "▼"
+                                } else {
+                                    "▶"
+                                },
+                            ))
+                            .child("予算"),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -1148,7 +1166,7 @@ pub fn render(
         .child(
             div()
                 .id("th-fav-sort")
-                .w(css(30.))
+                .w(css(36.))
                 .text_center()
                 .flex_none()
                 .cursor_pointer()
@@ -1777,80 +1795,74 @@ pub fn render(
     let table = grid::table(cx)
         .id("circle-table-scroll")
         .track_scroll(&horizontal)
-        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
-            // WebView の Windows ホイールは1行40px。精密スクロールと拡大は親へ渡す。
-            if let gpui::ScrollDelta::Lines(lines) = ev.delta
-                && lines.y != 0.
-                && !ev.modifiers.control
-                && !ev.modifiers.shift
-            {
-                let handle = &this.circle_scroll;
-                let mut offset = handle.offset();
-                offset.y = (offset.y + px(lines.y * 40.)).clamp(-handle.max_offset().y, px(0.));
-                handle.set_offset(offset);
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
         .flex_none()
         .w_full()
         .overflow_x_scroll()
         .child(
             div()
-                .w(css(widths.iter().sum::<f32>() + 30.))
+                .w(css(widths.iter().sum::<f32>() + 36.))
                 .flex()
                 .flex_col()
                 .child(header)
                 .child(body),
         );
-    controls
+    div()
+        .size_full()
+        .id("circle-pane-scroll")
+        .overflow_y_scroll()
+        .track_scroll(&app.circle_scroll)
         .child(
-            div()
-                .relative()
-                .flex_none()
-                .w_full()
-                .child(table)
-                .child(crate::scrollbar::horizontal(horizontal)),
-        )
-        .when_some(
-            app.state
-                .selected_circle_index
-                .filter(|_| app.state.confirm_delete_circle),
-            |d, circle_idx| {
-                d.child(
+            controls
+                .child(
                     div()
-                        .flex()
-                        .gap_1()
-                        .child(
-                            btn_danger("btn-confirm-del-c", "本当に削除")
-                                .px_2()
-                                .py(css(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    match this.state.delete_circle(circle_idx) {
-                                        Ok(name) => {
-                                            this.state.expanded_circle_index = None;
-                                            this.sync_circle_inputs(cx);
-                                            this.schedule_autosave(cx);
-                                            this.state.set_info(format!("サークルを削除: {name}"));
-                                        }
-                                        Err(e) => this.state.set_error(format!("{e}")),
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            btn("btn-cancel-del-c", "取消")
-                                .px_2()
-                                .py(css(2.0))
-                                .text_xs()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.confirm_delete_circle = false;
-                                    cx.notify();
-                                })),
-                        ),
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .child(table)
+                        .child(crate::scrollbar::horizontal(horizontal)),
                 )
-            },
+                .when_some(
+                    app.state
+                        .selected_circle_index
+                        .filter(|_| app.state.confirm_delete_circle),
+                    |d, circle_idx| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    btn_danger("btn-confirm-del-c", "本当に削除")
+                                        .px_2()
+                                        .py(css(2.0))
+                                        .text_xs()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            match this.state.delete_circle(circle_idx) {
+                                                Ok(name) => {
+                                                    this.state.expanded_circle_index = None;
+                                                    this.sync_circle_inputs(cx);
+                                                    this.schedule_autosave(cx);
+                                                    this.state.set_info(format!(
+                                                        "サークルを削除: {name}"
+                                                    ));
+                                                }
+                                                Err(e) => this.state.set_error(format!("{e}")),
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    btn("btn-cancel-del-c", "取消")
+                                        .px_2()
+                                        .py(css(2.0))
+                                        .text_xs()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.confirm_delete_circle = false;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    },
+                ),
         )
         .into_any_element()
 }

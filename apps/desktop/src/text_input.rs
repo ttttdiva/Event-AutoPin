@@ -67,10 +67,12 @@ pub struct TextInput {
     item_cell: bool,
     small_field: bool,
     textarea_rows: usize,
-    resize_start: Option<(Pixels, usize)>,
+    resize_start: Option<(Pixels, f32)>,
+    memo_height: Option<f32>,
     thumb_start: Option<(Pixels, usize)>,
     scroll_row: Option<usize>,
     crawl_field: bool,
+    output_path: bool,
     preserve_lines: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -98,9 +100,11 @@ impl TextInput {
             small_field: false,
             textarea_rows: 1,
             resize_start: None,
+            memo_height: None,
             thumb_start: None,
             scroll_row: None,
             crawl_field: false,
+            output_path: false,
             preserve_lines: false,
             selected_range: 0..0,
             selection_reversed: false,
@@ -130,6 +134,21 @@ impl TextInput {
         self
     }
 
+    pub(crate) fn event_memo(mut self) -> Self {
+        self.preserve_lines = true;
+        self.textarea_rows = 3;
+        self.memo_height = Some(66.);
+        self
+    }
+
+    fn multiline(&self) -> bool {
+        self.preserve_lines && (self.crawl_field || self.memo_height.is_some())
+    }
+
+    fn row_height(&self) -> f32 {
+        if self.crawl_field { 18. } else { 16. }
+    }
+
     pub(crate) fn compact_cell(&mut self) {
         self.compact_cell = true;
     }
@@ -141,6 +160,11 @@ impl TextInput {
     pub(crate) fn item_cell(&mut self) {
         self.item_cell = true;
     }
+    pub(crate) fn output_path(mut self) -> Self {
+        self.output_path = true;
+        self
+    }
+
     pub(crate) fn crawl_field(mut self) -> Self {
         self.crawl_field = true;
         self
@@ -353,7 +377,7 @@ impl TextInput {
     }
 
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.crawl_field && self.preserve_lines {
+        if self.multiline() {
             self.replace_text_in_range(None, "\n", window, cx);
             return;
         }
@@ -417,7 +441,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if let Some((y, first)) = self.thumb_start {
-            let track = window.rem_size() * (18. * self.textarea_rows as f32 / 16.);
+            let track = window.rem_size() * (self.row_height() * self.textarea_rows as f32 / 16.);
             let delta = (event.position.y - y) / track * self.visual_rows.len() as f32;
             self.scroll_row = Some(
                 first
@@ -425,9 +449,15 @@ impl TextInput {
                     .min(self.visual_rows.len().saturating_sub(self.textarea_rows)),
             );
             cx.notify();
-        } else if let Some((y, rows)) = self.resize_start {
-            let delta = (event.position.y - y) / (window.rem_size() * (18. / 16.));
-            self.textarea_rows = rows.saturating_add_signed(delta.round() as isize).max(1);
+        } else if let Some((y, start)) = self.resize_start {
+            let delta = (event.position.y - y) / window.rem_size() * 16.;
+            if let Some(height) = &mut self.memo_height {
+                *height = (start + delta).clamp(48., 160.);
+                self.textarea_rows = ((*height - 18.) / 16.).floor().max(1.) as usize;
+            } else {
+                self.textarea_rows = (start + delta / self.row_height()).round().max(1.) as usize;
+            }
+
             cx.notify();
         } else if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
@@ -853,8 +883,7 @@ impl Element for TextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         // 旧版の rows=1 の textarea。改行と折り返しを区別し、保存文字列には折り返しを入れない。
         let mut visual_rows = Vec::new();
-        if input.crawl_field
-            && input.preserve_lines
+        if input.multiline()
             && !display_text.is_empty()
             && let Ok(lines) = window.text_system().shape_text(
                 if input.content.is_empty() {
@@ -1098,7 +1127,7 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        let multiline = self.crawl_field && self.preserve_lines;
+        let multiline = self.multiline();
         let overflow = self.visual_rows.len() > self.textarea_rows;
         div()
             .relative()
@@ -1119,7 +1148,29 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
-            .when(self.crawl_field && self.preserve_lines, |d| {
+            .when(multiline, |d| {
+                d.on_action(
+                    cx.listener(|this, _: &crate::app::ToggleCircleExpand, window, cx| {
+                        if this.marked_range.is_none() {
+                            this.submit(&Submit, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &crate::app::CirclePrev, window, cx| {
+                    if this.marked_range.is_none() {
+                        this.move_row(-1, false, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(
+                    |this, _: &crate::app::CircleNext, window, cx| {
+                        if this.marked_range.is_none() {
+                            this.move_row(1, false, window, cx);
+                        }
+                    },
+                ))
+            })
+            .when(multiline, |d| {
                 d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                     let delta = match event.keystroke.key.as_str() {
                         "up" => -1,
@@ -1207,6 +1258,11 @@ impl Render for TextInput {
                     .text_size(rems(0.75))
                     .line_height(rems(if self.preserve_lines { 18. / 16. } else { 1. }))
                     .border_color(rgb(if focused { ACCENT } else { 0x33475d }))
+                    .when(self.output_path, |d| {
+                        d.h(rems(28. / 16.))
+                            .py(rems(3. / 16.))
+                            .line_height(rems(1.25))
+                    })
                     .when(self.small_field, |d| {
                         d.h(rems(26. / 16.))
                             .px(rems(5. / 16.))
@@ -1218,6 +1274,15 @@ impl Render for TextInput {
                 self.preserve_lines && !self.compact_cell && !self.crawl_field,
                 |d| d.h_full().p_2().text_xs().line_height(rems(1.)),
             )
+            // 旧版の password は通常入力の背景・枠・paddingの指定対象外。
+            .when(self.masked, |d| {
+                d.p_0()
+                    .h(rems(1.25))
+                    .border_0()
+                    .rounded_none()
+                    .bg(rgba(0))
+                    .when(focused, |d| d.border_1().border_color(rgb(ACCENT)))
+            })
             .when((self.large || self.item_cell) && focused, |d| {
                 d.shadow(vec![gpui::BoxShadow {
                     inset: false,
@@ -1229,8 +1294,19 @@ impl Render for TextInput {
             })
             .overflow_hidden()
             .when(multiline, |d| {
-                d.h(rems((12. + 18. * self.textarea_rows as f32) / 16.))
-                    .when(overflow, |d| d.pr(rems(22. / 16.)))
+                let height = self.memo_height.map_or_else(
+                    || window.rem_size() * ((12. + 18. * self.textarea_rows as f32) / 16.),
+                    |height| window.rem_size() * ((height - 2.) / 16.) + px(2.),
+                );
+                d.h(height)
+                    .flex_none()
+                    .when(overflow, |d| {
+                        d.pr(rems(if self.crawl_field {
+                            22. / 16.
+                        } else {
+                            23. / 16.
+                        }))
+                    })
                     .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
                         if ev.modifiers.control {
                             return;
@@ -1338,7 +1414,10 @@ impl Render for TextInput {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                this.resize_start = Some((ev.position.y, this.textarea_rows));
+                                this.resize_start = Some((
+                                    ev.position.y,
+                                    this.memo_height.unwrap_or(this.textarea_rows as f32),
+                                ));
                                 cx.notify();
                                 cx.stop_propagation();
                             }),

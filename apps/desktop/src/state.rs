@@ -345,6 +345,8 @@ pub struct EventListItem {
     pub bought_count: usize,
     pub couldnt_buy_count: usize,
     pub not_yet_count: usize,
+    /// 旧版のサイドバーは一覧の再集計ではなく、同期時点の購入結果を表示する。
+    pub purchase_results: Option<[f32; 3]>,
     pub completed: bool,
     pub from_mobile: bool,
 }
@@ -723,6 +725,20 @@ impl AppState {
                         .all(|c| matches!(c, std::path::Component::Normal(_))))
                 .then(|| entry.dir.join(image))
                 .filter(|p| p.is_file());
+                let purchase_results = loaded
+                    .document
+                    .metadata()
+                    .get("purchase_results")
+                    .or_else(|| loaded.document.event().get("purchase_results"))
+                    .and_then(|stats| {
+                        let total = stats.get("total")?.as_u64()?;
+                        (total > 0).then(|| {
+                            ["bought", "couldnt_buy", "remaining"].map(|key| {
+                                let n = stats.get(key).and_then(Value::as_u64).unwrap_or(0);
+                                n.min(total) as f32 / total as f32
+                            })
+                        })
+                    });
                 items.push(EventListItem {
                     thumbnail,
                     entry,
@@ -735,6 +751,7 @@ impl AppState {
                     bought_count: summary.circle_status.get(PurchaseStatus::Bought),
                     couldnt_buy_count: summary.circle_status.get(PurchaseStatus::CouldntBuy),
                     not_yet_count: summary.circle_status.get(PurchaseStatus::NotYet),
+                    purchase_results,
                     completed,
                     from_mobile,
                 });

@@ -23,8 +23,8 @@ use crate::state::{
 use crate::text_input::{self, TextInput, TextInputEvent};
 use crate::theme::{
     ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_OVERLAY_BACKDROP, BG_SELECTED, BG_SURFACE,
-    BORDER_STRONG, BORDER_SUBTLE, DANGER, FONT_UI, PROGRESS_TRACK, SUCCESS, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger, btn_primary,
+    BORDER_STRONG, BORDER_SUBTLE, DANGER, FONT_UI, SUCCESS, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, WARNING, badge, btn, btn_danger, btn_primary,
 };
 use crate::views;
 
@@ -160,6 +160,7 @@ pub struct EventAutoPinApp {
     pub(crate) crawl_ui: views::queue::CrawlUi,
     pub(crate) select_popup: Option<views::select::Popup>,
     zoom_index: usize,
+    text_scale: f32,
     pub viewer_scroll: ScrollHandle,
     /// マップキャンバスのスクロール位置（サイドバー選択時のパン等に使う）。
     pub map_scroll: ScrollHandle,
@@ -275,7 +276,9 @@ impl EventAutoPinApp {
         let edit_event_date = cx.new(|cx| TextInput::new("YYYY-MM-DD", cx));
         let edit_event_venue = cx.new(|cx| TextInput::new("会場", cx));
         let edit_event_url = cx.new(|cx| TextInput::new("公式 URL", cx));
-        let edit_event_memo = cx.new(|cx| TextInput::new("メモ", cx).preserve_lines());
+        let edit_event_memo = cx.new(|cx| {
+            TextInput::new("イベントに関するメモ（会場情報、持ち物など）", cx).event_memo()
+        });
 
         let circle_name_input = cx.new(|cx| TextInput::new("サークル名", cx));
         let circle_penname_input = cx.new(|cx| TextInput::new("ペンネーム", cx));
@@ -307,8 +310,11 @@ impl EventAutoPinApp {
 
         let crawl_url_input =
             cx.new(|cx| TextInput::new("巡回対象URL（複数は空白かカンマ区切り）", cx));
-        let crawl_output_input =
-            cx.new(|cx| TextInput::new("出力先（events 内のイベントフォルダ）", cx));
+        let crawl_output_input = cx.new(|cx| {
+            TextInput::new("出力先（events 内のイベントフォルダ）", cx)
+                .crawl_field()
+                .output_path()
+        });
         let crawl_date_input = cx.new(|cx| TextInput::new("開催日 YYYY-MM-DD", cx));
         let crawl_days_before_input =
             cx.new(|cx| TextInput::new("前日数", cx).small_field().crawl_field());
@@ -444,7 +450,8 @@ impl EventAutoPinApp {
             settings_form,
             crawl_ui: Default::default(),
             select_popup: None,
-            zoom_index: 7,
+            zoom_index: 5,
+            text_scale: crate::theme::text_scale(),
             viewer_scroll: ScrollHandle::new(),
             map_scroll: ScrollHandle::new(),
             preview_feedback_input,
@@ -2239,19 +2246,6 @@ impl EventAutoPinApp {
                         }
 
                         let completed = ev.completed;
-                        let total = ev.circles_count;
-                        let bought = ev.bought_count.min(total);
-                        let couldnt = ev.couldnt_buy_count.min(total.saturating_sub(bought));
-                        let bought_ratio = if total > 0 {
-                            bought as f32 / total as f32
-                        } else {
-                            0.0
-                        };
-                        let couldnt_ratio = if total > 0 {
-                            couldnt as f32 / total as f32
-                        } else {
-                            0.0
-                        };
                         div()
                             .id(("ev-row", orig_idx))
                             .flex_none().px(gpui::rems(10./16.)).py_2()
@@ -2312,7 +2306,12 @@ impl EventAutoPinApp {
                                     .items_center()
                                     .gap_1()
                                      .child(div().id(("event-thumbnail",orig_idx)).when_some(ev.thumbnail.clone(),|d,path|d.on_click(cx.listener(move |this,_,_,cx|{cx.stop_propagation();this.open_single_image_viewer("イベント画像".into(),path.clone(),cx);}))).size(gpui::rems(2.25)).flex_none().mr_2().rounded(px(4.)).overflow_hidden().bg(rgb(BG_HOVER)).flex().items_center().justify_center().text_xs().child(if let Some(path)=&ev.thumbnail{gpui::img(path.clone()).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element()}else{div().child(ev.name.chars().take(1).collect::<String>()).into_any_element()}))
-.child(div().flex_1().min_w_0().overflow_hidden().when(completed,|s|s.opacity(0.4)).child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(ev.name.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).mt_0p5().line_height(gpui::rems(1.)).child(ev.date.clone())).child(div().text_xs().text_color(rgb(TEXT_MUTED)).line_height(gpui::rems(1.)).child(ev.venue.clone())))
+                                    .child(div().flex_1().min_w_0().overflow_hidden().when(completed,|s|s.opacity(0.4))
+                                        .child(div().text_sm().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(ev.name.clone()))
+                                        .child(div().text_xs().text_color(rgb(TEXT_MUTED)).mt_0p5().line_height(gpui::rems(1.))
+                                            .when(ev.date.is_empty(),|d|d.opacity(0.4)).child(if ev.date.is_empty(){"日付未設定".to_owned()}else{ev.date.clone()}))
+                                        .when(!ev.venue.is_empty(),|d|d.child(div().text_xs().text_color(rgb(TEXT_MUTED)).line_height(gpui::rems(1.)).child(ev.venue.clone()))))
+
 .child(
                                         div()
                                             .id(("ev-done-toggle", orig_idx))
@@ -2350,34 +2349,15 @@ impl EventAutoPinApp {
                                                 }
                                                 cx.notify();
                                             }))
- .child(if completed { "✓" } else { "" }))) .when(total > 0, |d| {
-                                d.child(
-                                    div()
-                                        .w_full()
-                                        .h(px(4.0))
-                                        .rounded_full()
-                                        .overflow_hidden()
-                                        .bg(rgb(PROGRESS_TRACK))
-                                        .flex()
-                                        .flex_row()
-                                        .when(bought > 0, |bar| {
-                                            bar.child(
-                                                div()
-                                                    .h_full()
-                                                    .w(relative(bought_ratio))
-                                                    .bg(rgb(SUCCESS)),
-                                            )
-                                        })
-                                        .when(couldnt > 0, |bar| {
-                                            bar.child(
-                                                div()
-                                                    .h_full()
-                                                    .w(relative(couldnt_ratio))
-                                                    .bg(rgb(DANGER)),
-                                            )
-                                        }),
+ .child(if completed { "✓" } else { "" })))
+                            .when_some(ev.purchase_results, |d, parts| {
+                                d.child(div().w_full().h_1().rounded_sm().overflow_hidden().flex()
+                                    .when(completed, |s| s.opacity(0.4))
+                                    .children(parts.into_iter().zip([0x00a63e,0xe7000b,BORDER_STRONG])
+                                        .map(|(ratio, color)| div().h_full().w(relative(ratio)).bg(rgb(color))))
                                 )
                             })
+
                             .when(ev.from_mobile, |d| d.child(div().text_size(gpui::rems(10./16.)).line_height(gpui::rems(15./16.)).text_color(rgb(TEXT_MUTED)).when(completed,|s|s.opacity(0.4)).child("モバイルから")))
                     })),
             )
@@ -2487,7 +2467,8 @@ impl EventAutoPinApp {
                                     .whitespace_nowrap()
                                     .flex_none()
                                     .px_4()
-                                    .py_2()
+                                    .h(gpui::rems(36./16.))
+                                    .flex().items_center()
                                     .cursor_pointer()
                                     .text_sm()
                                     .line_height(gpui::rems(1.25))
@@ -3081,9 +3062,9 @@ impl EventAutoPinApp {
 
 impl Render for EventAutoPinApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        const ZOOM: [f32; 12] = [0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.2, 1.33, 1.5, 1.75, 2.];
+        const ZOOM: [f32; 12] = [0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5];
         crate::theme::set_light(self.light_theme());
-        window.set_rem_size(px(16. * ZOOM[self.zoom_index]));
+        window.set_rem_size(px(16. * self.text_scale * ZOOM[self.zoom_index]));
         if self
             .select_popup
             .as_ref()
@@ -3110,6 +3091,7 @@ impl Render for EventAutoPinApp {
             .size_full()
             .font(gpui::Font {
                 fallbacks: Some(gpui::FontFallbacks(std::sync::Arc::new(vec![
+                    "Noto Sans JP".into(),
                     "Meiryo".into(),
                 ]))),
                 ..gpui::font(FONT_UI)
@@ -3123,7 +3105,7 @@ impl Render for EventAutoPinApp {
                 this.zoom_index = match ev.keystroke.key.as_str() {
                     "=" | "+" => (this.zoom_index + 1).min(ZOOM.len() - 1),
                     "-" => this.zoom_index.saturating_sub(1),
-                    "0" => 7,
+                    "0" => 5,
                     _ => return,
                 };
                 cx.stop_propagation();

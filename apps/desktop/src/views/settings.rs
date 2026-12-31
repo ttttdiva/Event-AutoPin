@@ -303,7 +303,7 @@ fn row(label: &'static str, field: impl IntoElement) -> Div {
             div()
                 .w(rems(
                     (if label.ends_with("Key") {
-                        126.0
+                        111.4
                     } else {
                         188.33
                     }) / 16.,
@@ -956,24 +956,31 @@ pub fn render(
             )
         })
         .child(shortcuts)
-        .child(updater)
         .child(
             div()
-                .id("settings-advanced")
-                .mt_7()
-                .py_1()
+                .flex()
+                .items_end()
+                .flex_wrap()
+                .gap_3()
                 .flex_none()
-                .cursor_pointer()
-                .text_color(rgb(TEXT_SECONDARY))
-                .child(if form.advanced {
-                    "▼ 詳細設定"
-                } else {
-                    "▶ 詳細設定"
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings_form.advanced = !this.settings_form.advanced;
-                    cx.notify();
-                })),
+                .child(updater)
+                .child(
+                    div()
+                        .id("settings-advanced")
+                        .py_1p5()
+                        .flex_none()
+                        .cursor_pointer()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(if form.advanced {
+                            "▼ 詳細設定"
+                        } else {
+                            "▶ 詳細設定"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings_form.advanced = !this.settings_form.advanced;
+                            cx.notify();
+                        })),
+                ),
         )
         .when(form.advanced, |d| d.child(advanced_settings(app, cx)))
         .when_some(form.menu, |d, (target, position)| {
@@ -1159,20 +1166,22 @@ fn shortcuts_table_panel() -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .max_w(rems(32.))
+        .w(rems(333.14 / 16.))
+        .max_w_full()
         .child(heading("キーボードショートカット"))
         .child(
             div()
                 .flex()
                 .px_2()
-                .py(px(6.))
+                .py_1p5()
+                .line_height(rems(1.))
                 .bg(rgb(BG_ELEVATED))
                 .border_b_1()
                 .border_color(rgb(BORDER_STRONG))
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT_SECONDARY))
-                .child(div().w(px(120.)).child("キー"))
+                .child(div().w(rems(107.15 / 16.)).child("キー"))
                 .child("操作"),
         )
         .children(ROWS.iter().map(|&(keys, desc)| {
@@ -1184,11 +1193,12 @@ fn shortcuts_table_panel() -> Div {
                 .border_b_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .child(
-                    div().w(px(120.)).flex().child(
+                    div().w(rems(107.15 / 16.)).flex_none().flex().child(
                         div()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
+                            .px_1p5()
+                            .py(rems(0.125))
+                            .line_height(rems(14. / 16.))
+                            .rounded(rems(0.25))
                             .bg(rgb(0x374151))
                             .text_color(rgb(0xe5e7eb))
                             .font_family("Consolas")
