@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.74",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.74/EventAutoPin.exe",
-    "notes": "サークル一覧の絞り込みと詳細欄、選択メニューの位置とキー操作、地図ピン、クロールと設定の余白、スクロールバーを修正しました。",
-    "date": "2026-12-31"
+    "version": "0.1.75",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.75/EventAutoPin.exe",
+    "notes": "Windowsの文字サイズと書体、イベントメモの複数行編集、サークル一覧のスクロールと優先度、購入集計、クロール設定と設定画面の表示を旧版に合わせて修正しました。",
+    "date": "2027-01-01"
   },
   "mobile": {
     "version": "1.4.99",
