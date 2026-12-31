@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.75",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.75/EventAutoPin.exe",
-    "notes": "Windowsの文字サイズと書体、イベントメモの複数行編集、サークル一覧のスクロールと優先度、購入集計、クロール設定と設定画面の表示を旧版に合わせて修正しました。",
+    "version": "0.1.76",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.76/EventAutoPin.exe",
+    "notes": "クロールの認証診断と予備モデル表示、設定のAPIキー付近の行間、地図の吹き出しと右側情報欄、サークル一覧の折り返しと選択メニューの枠を旧版に合わせました。",
     "date": "2027-01-01"
   },
   "mobile": {
