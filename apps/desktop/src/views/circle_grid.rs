@@ -3,7 +3,7 @@ use crate::app::{CircleNext, CirclePrev, EventAutoPinApp, FocusNext, FocusPrev};
 use crate::state::AppState;
 use crate::text_input::{Submit, TextInput, TextInputEvent};
 use eap_core::event::Circle;
-use gpui::{Context, Div, Entity, Focusable, ScrollStrategy, Window, div, prelude::*};
+use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*};
 use serde_json::{Value, json};
 
 type Input = Entity<TextInput>;
@@ -12,6 +12,9 @@ type Cx<'a> = Context<'a, EventAutoPinApp>;
 pub struct GridFields {
     pub(super) link: Input,
     pub(super) tags: Input,
+    pub(super) urls: [gpui::FocusHandle; 8],
+    pub(super) rows: Vec<(f32, f32)>,
+    pub(super) missing: std::collections::HashMap<std::path::PathBuf, bool>,
     resize: Option<(usize, f32, f32)>,
 }
 
@@ -105,6 +108,9 @@ impl GridFields {
         Self {
             link: cx.new(|cx| TextInput::new("", cx).preserve_lines()),
             tags: cx.new(|cx| TextInput::new("", cx)),
+            urls: std::array::from_fn(|_| cx.focus_handle()),
+            rows: Vec::new(),
+            missing: Default::default(),
             resize: None,
         }
     }
@@ -286,14 +292,22 @@ pub(super) fn table(cx: &mut Cx<'_>) -> Div {
         .capture_action(
             cx.listener(|this, _: &CircleNext, w, cx| navigate(this, Move::Down, w, cx)),
         )
+        .capture_action(
+            cx.listener(|this, _: &crate::app::ToggleCircleExpand, w, cx| {
+                if this.circle_extra.urls.iter().any(|h| h.is_focused(w)) {
+                    navigate(this, Move::Enter, w, cx);
+                }
+            }),
+        )
         .capture_action(cx.listener(|this, _: &Submit, w, cx| navigate(this, Move::Enter, w, cx)))
 }
 
-pub(super) fn panel_slots(items: usize, row_h: f32) -> usize {
-    if items == 0 {
-        return 0;
-    }
-    ((48. + items as f32 * 30. + 38.) / row_h).ceil() as usize
+pub(super) fn url(value: &str) -> Option<&str> {
+    value
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|v| v.starts_with("https://") || v.starts_with("http://"))
 }
 
 fn navigate(app: &mut EventAutoPinApp, dir: Move, window: &mut Window, cx: &mut Cx<'_>) {
@@ -316,7 +330,12 @@ fn navigate(app: &mut EventAutoPinApp, dir: Move, window: &mut Window, cx: &mut 
         app.item_edit_description.clone(),
     ];
     let focused = |input: &Input| input.read(cx).focus_handle(cx).is_focused(window);
-    let col = inputs.iter().position(focused);
+    let link_col = app
+        .circle_extra
+        .urls
+        .iter()
+        .position(|h| h.is_focused(window));
+    let col = link_col.or_else(|| inputs.iter().position(focused));
     let item_col = item_inputs.iter().position(focused);
     let Some(field) = col
         .map(|i| &inputs[i])
@@ -336,6 +355,30 @@ fn navigate(app: &mut EventAutoPinApp, dir: Move, window: &mut Window, cx: &mut 
     let Some(pos) = order.iter().position(|&i| i == index) else {
         return;
     };
+    if let Some(i) = link_col {
+        match dir {
+            Move::Enter => {
+                if let Some(target) = url(inputs[i].read(cx).text()) {
+                    cx.open_url(target);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            Move::Tab => {
+                focus(&inputs[i], window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
+        }
+    } else if matches!(dir, Move::BackTab)
+        && let Some(i) = col
+        && url(inputs[i].read(cx).text()).is_some()
+    {
+        window.focus(&app.circle_extra.urls[i], cx);
+        cx.stop_propagation();
+        return;
+    }
     let count = app.state.selected_circle().map_or(0, Circle::item_count);
     let mut target = pos;
     let mut col = col.unwrap_or_else(|| if item_col == Some(2) { 2 } else { 0 });
@@ -412,32 +455,36 @@ fn navigate(app: &mut EventAutoPinApp, dir: Move, window: &mut Window, cx: &mut 
     if next != index {
         app.select_circle_index(next, cx);
     }
-    let row_h = (40. * f32::from(1u8 << app.state.thumb_scale.min(2))).max(42.) + 9.;
-    let mut slot = target;
-    if let Some(expanded) = app.state.expanded_circle_index
-        && order
-            .iter()
-            .position(|&i| i == expanded)
-            .is_some_and(|i| i < target)
-        && let Some(circle) = app
-            .state
-            .current_event
-            .as_ref()
-            .and_then(|event| event.document.circles().get(expanded))
-    {
-        slot += panel_slots(circle.item_count().max(1), row_h);
-    }
+    let (mut top, mut height) = app
+        .circle_extra
+        .rows
+        .get(target)
+        .copied()
+        .unwrap_or_default();
     if let Some(i) = selected_item {
         if item != selected_item {
             app.state.selected_item_index = Some(i);
             app.sync_item_inputs(cx);
         }
         focus(&item_inputs[item_col], window, cx);
-        slot += 1 + ((48. + i as f32 * 30. + 29.) / row_h).floor() as usize;
+        top += height + 48. + i as f32 * 30.;
+        height = 30.;
+    } else if matches!(dir, Move::Tab) && url(inputs[col].read(cx).text()).is_some() {
+        window.focus(&app.circle_extra.urls[col], cx);
     } else {
         focus(&inputs[col], window, cx);
     }
-    app.circle_scroll
-        .scroll_to_item(slot, ScrollStrategy::Nearest);
+    let scroll = &app.circle_scroll;
+    let mut offset = scroll.offset();
+    let scale = f32::from(window.rem_size()) / 16.;
+    let start = gpui::px(top * scale);
+    let end = gpui::px((top + height) * scale);
+    let viewport = scroll.bounds().size.height;
+    if start < -offset.y {
+        offset.y = -start;
+    } else if end > viewport - offset.y {
+        offset.y = viewport - end;
+    }
+    scroll.set_offset(offset);
     cx.notify();
 }

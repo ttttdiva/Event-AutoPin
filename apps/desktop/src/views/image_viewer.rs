@@ -107,6 +107,7 @@ pub fn render(
     };
     let path = current.path.clone();
     let zoom = viewer.zoom;
+    let rem = f32::from(window.rem_size());
     let arrows = viewer.circle.is_some_and(|circle| {
         catalogs(&app.state, circle, &viewer.images).contains(&viewer.current_index)
     });
@@ -123,7 +124,12 @@ pub fn render(
     let (vw, vh) = (f32::from(size.width), f32::from(size.height));
     let (w, h) = decoded
         .as_ref()
-        .map(|d| (d.orig_width as f32, d.orig_height as f32))
+        .map(|d| {
+            (
+                d.orig_width as f32 * rem / 16.,
+                d.orig_height as f32 * rem / 16.,
+            )
+        })
         .unwrap_or((1., 1.));
     let fit = (vw * 0.9 / w).min(vh * 0.9 / h).clamp(f32::EPSILON, 1.);
     let (width, height) = (w * fit * zoom, h * fit * zoom);
@@ -229,10 +235,10 @@ pub fn render(
                                 "catalog-modal-next"
                             })
                             .absolute()
-                            .top(px(vh / 2. - 22.))
-                            .when(direction < 0, |d| d.left(px(16.)))
-                            .when(direction > 0, |d| d.right(px(16.)))
-                            .size(px(44.))
+                            .top(px(vh / 2. - 1.375 * rem))
+                            .when(direction < 0, |d| d.left(px(rem)))
+                            .when(direction > 0, |d| d.right(px(rem)))
+                            .size(px(2.75 * rem))
                             .rounded_full()
                             .border_1()
                             .border_color(rgba(0xffffff88))
@@ -241,7 +247,7 @@ pub fn render(
                             .items_center()
                             .justify_center()
                             .text_color(rgb(0xffffff))
-                            .text_size(px(24.))
+                            .text_size(px(1.5 * rem))
                             .cursor_pointer()
                             .child(symbol)
                             .on_click(cx.listener(move |this, _, _, cx| {

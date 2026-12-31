@@ -593,6 +593,7 @@ pub fn render(
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .mb_2()
                 .text_color(rgb(TEXT_SECONDARY))
+                .line_height(gpui::rems(1.))
                 .child("本タイトル / サークル名"),
         )
         .child(
@@ -622,6 +623,7 @@ pub fn render(
         .child(
             div()
                 .text_xs()
+                .line_height(gpui::rems(1.))
                 .mt_1()
                 .text_color(rgb(TEXT_MUTED))
                 .child("記号・空白を除いて2文字以上入力してください。"),

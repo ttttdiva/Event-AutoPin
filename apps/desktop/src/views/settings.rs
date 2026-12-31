@@ -814,6 +814,7 @@ pub fn render(
                 .child(
                     div()
                         .w(rems(188.33 / 16.))
+                        .whitespace_nowrap()
                         .flex_none()
                         .child("マップOCR（Unlimited OCR）"),
                 )

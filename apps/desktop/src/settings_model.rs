@@ -100,7 +100,13 @@ impl SettingsModel {
     pub fn load_from_config(&mut self, config: &Value) {
         self.roles = ROLES
             .iter()
-            .map(|role| RoleDraft::load(config, *role))
+            .map(|role| {
+                let mut draft = RoleDraft::load(config, *role);
+                if draft.primary.is_empty() || draft.fallback.is_empty() {
+                    draft.fill_defaults();
+                }
+                draft
+            })
             .collect();
         self.saved_roles = self.roles.clone();
         self.reload_grok(config);

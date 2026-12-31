@@ -64,6 +64,7 @@ pub struct TextInput {
     masked: bool,
     large: bool,
     compact_cell: bool,
+    crawl_field: bool,
     preserve_lines: bool,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -85,6 +86,7 @@ impl TextInput {
             masked: false,
             large: false,
             compact_cell: false,
+            crawl_field: false,
             preserve_lines: false,
             selected_range: 0..0,
             selection_reversed: false,
@@ -113,6 +115,11 @@ impl TextInput {
 
     pub(crate) fn compact_cell(&mut self) {
         self.compact_cell = true;
+    }
+
+    pub(crate) fn crawl_field(mut self) -> Self {
+        self.crawl_field = true;
+        self
     }
 
     pub fn large(mut self) -> Self {
@@ -892,8 +899,8 @@ impl Render for TextInput {
             } else {
                 1.875
             }))
-            .rounded(px(4.0))
-            .bg(rgb(BG_INPUT))
+            .rounded(rems(if self.crawl_field { 5. / 16. } else { 4. / 16. }))
+            .bg(rgb(if self.crawl_field { 0x101c2b } else { BG_INPUT }))
             .border_1()
             .border_color(if focused {
                 rgb(ACCENT)
@@ -903,6 +910,18 @@ impl Render for TextInput {
             .text_color(rgb(TEXT_PRIMARY))
             .text_size(rems(if self.large { 1.0 } else { 0.875 }))
             .line_height(rems(if self.large { 1.5 } else { 1.25 }))
+            .when(self.crawl_field, |d| {
+                d.px(rems(7. / 16.))
+                    .py(rems(5. / 16.))
+                    .text_size(rems(0.75))
+                    .line_height(rems(1.))
+                    .border_color(rgb(if focused { ACCENT } else { 0x33475d }))
+            })
+            .when(
+                self.preserve_lines && !self.compact_cell && !self.crawl_field,
+                |d| d.h_full().p_2().text_xs().line_height(rems(1.)),
+            )
+            .when(self.large && focused, |d| d.border_2())
             .overflow_hidden()
             .child(TextElement { input: cx.entity() })
     }

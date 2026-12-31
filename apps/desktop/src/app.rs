@@ -22,8 +22,8 @@ use crate::state::{
 };
 use crate::text_input::{self, TextInput, TextInputEvent};
 use crate::theme::{
-    ACCENT, BG_BASE, BG_COMPLETED, BG_ELEVATED, BG_HOVER, BG_OVERLAY_BACKDROP, BG_SELECTED,
-    BG_SURFACE, BORDER_STRONG, BORDER_SUBTLE, DANGER, FONT_UI, PROGRESS_TRACK, SUCCESS, TEXT_MUTED,
+    ACCENT, BG_BASE, BG_ELEVATED, BG_HOVER, BG_OVERLAY_BACKDROP, BG_SELECTED, BG_SURFACE,
+    BORDER_STRONG, BORDER_SUBTLE, DANGER, FONT_UI, PROGRESS_TRACK, SUCCESS, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, WARNING, badge, btn, btn_danger, btn_primary,
 };
 use crate::views;
@@ -154,7 +154,7 @@ pub struct EventAutoPinApp {
     pub circle_extra: views::circles::GridFields,
     pub image_paste: crate::image_paste::ImagePaste,
     sidebar_scroll: ScrollHandle,
-    pub circle_scroll: gpui::UniformListScrollHandle,
+    pub circle_scroll: gpui::ScrollHandle,
     pub settings_scroll: ScrollHandle,
     pub settings_form: views::settings::SettingsForm,
     pub(crate) crawl_ui: views::queue::CrawlUi,
@@ -276,7 +276,7 @@ impl EventAutoPinApp {
         let edit_event_date = cx.new(|cx| TextInput::new("YYYY-MM-DD", cx));
         let edit_event_venue = cx.new(|cx| TextInput::new("会場", cx));
         let edit_event_url = cx.new(|cx| TextInput::new("公式 URL", cx));
-        let edit_event_memo = cx.new(|cx| TextInput::new("メモ", cx));
+        let edit_event_memo = cx.new(|cx| TextInput::new("メモ", cx).preserve_lines());
 
         let circle_name_input = cx.new(|cx| TextInput::new("サークル名", cx));
         let circle_penname_input = cx.new(|cx| TextInput::new("ペンネーム", cx));
@@ -582,6 +582,13 @@ impl EventAutoPinApp {
             return;
         };
         let genre = self.circle_genre_input.read(cx).text().to_string();
+        if self
+            .state
+            .selected_circle()
+            .is_some_and(|c| self.state.display_genre(c) == genre)
+        {
+            return;
+        }
         match self.state.set_circle_genre(index, &genre) {
             Ok(true) => self
                 .state
@@ -864,7 +871,11 @@ impl EventAutoPinApp {
                 .unwrap_or("")
                 .to_string();
             self.state.ensure_circle_master();
-            let genre = self.state.circle_master_flags(&name, &penname).1;
+            let genre = self
+                .state
+                .selected_circle()
+                .map(|c| self.state.display_genre(c))
+                .unwrap_or_default();
             self.circle_name_input
                 .update(cx, |i, cx| i.set_text(name, cx));
             self.circle_penname_input
@@ -2234,21 +2245,11 @@ impl EventAutoPinApp {
                         };
                         div()
                             .id(("ev-row", orig_idx))
-                            .flex_none().px(px(10.)).py_2()
-.cursor_pointer()
-                            .bg(if selected {
-                                rgb(BG_SELECTED)
-                            } else if completed {
-                                rgb(BG_COMPLETED)
-                            } else {
-                                rgb(BG_SURFACE)
-                            })
-                            .border_1()
-                            .border_color(if selected {
-                                rgb(ACCENT)
-                            } else {
-                                rgb(BORDER_SUBTLE)
-                            })
+                            .flex_none().px(gpui::rems(10./16.)).py_2()
+                            .cursor_pointer()
+                            .bg(if completed { gpui::rgba(0x78787840) } else if selected { rgb(BG_SELECTED) } else { rgb(BG_SURFACE) })
+                            .border_b_1().border_color(rgb(BORDER_SUBTLE))
+                            .when(selected,|d|d.border_l_2().border_color(rgb(ACCENT)))
                             .hover(|s| s.bg(rgb(BG_HOVER)))
                             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                                 if ev.click_count() >= 2 {
@@ -2368,6 +2369,7 @@ impl EventAutoPinApp {
                                         }),
                                 )
                             })
+                            .when(ev.from_mobile, |d| d.child(div().text_size(gpui::rems(10./16.)).line_height(gpui::rems(15./16.)).text_color(rgb(TEXT_MUTED)).when(completed,|s|s.opacity(0.4)).child("モバイルから")))
                     })),
             )
             .when(
@@ -2458,7 +2460,7 @@ impl EventAutoPinApp {
                             .flex()
                             .items_center()
 
-                            .children(ActiveTab::ALL.into_iter().map(|tab| {
+                            .px_2().children(ActiveTab::ALL.into_iter().map(|tab| {
                                 let active = self.state.active_tab == tab;
                                 let label = if tab == ActiveTab::Circles {
                                     match circle_count {
@@ -2474,11 +2476,7 @@ impl EventAutoPinApp {
                                     .py_2()
                                     .cursor_pointer()
                                     .text_sm()
-                                    .font_weight(if active {
-                                        gpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
+                                    .line_height(gpui::rems(1.25))
                                     .border_b_2()
                                     .border_color(if active {
                                         rgb(ACCENT)
@@ -3215,10 +3213,7 @@ impl Render for EventAutoPinApp {
                     .child(self.render_log_drawer(cx)),
             )
             .when(self.state.active_tab == ActiveTab::Circles, |el| {
-                el.child(crate::scrollbar::render(
-                    self.circle_scroll.0.borrow().base_handle.clone(),
-                    cx,
-                ))
+                el.child(crate::scrollbar::render(self.circle_scroll.clone(), cx))
             })
             .when(self.state.active_tab == ActiveTab::Settings, |el| {
                 el.child(crate::scrollbar::render(self.settings_scroll.clone(), cx))

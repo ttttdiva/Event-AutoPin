@@ -197,7 +197,7 @@ impl SourceRow {
                 .unwrap_or_default(),
         ]
         .map(|value| {
-            let input = cx.new(|cx| TextInput::new("", cx).with_value(value));
+            let input = cx.new(|cx| TextInput::new("", cx).crawl_field().with_value(value));
             cx.subscribe(&input, |this, _, event: &TextInputEvent, cx| {
                 if matches!(event, TextInputEvent::Changed(_)) {
                     persist_sources(this, cx);
@@ -601,7 +601,7 @@ fn toggle_button(
         .when_some(
             match id {
                 "opt-collect-catalogs" | "opt-skip-images" => Some(Icon::Photo),
-                "opt-grok" => Some(Icon::Search),
+
                 "opt-backup" => Some(Icon::Backup),
                 "opt-reprocess" => Some(Icon::Tree),
                 "opt-coordinates" => Some(Icon::Pin),
@@ -610,7 +610,9 @@ fn toggle_button(
             },
             |d, glyph| d.child(icon(glyph, 21.)),
         )
-        .child(div().flex_1().child(label.to_owned()))
+        .when(!label.is_empty(), |d| {
+            d.child(div().flex_1().child(label.to_owned()))
+        })
         .child(
             div()
                 .flex_none()
@@ -1488,6 +1490,7 @@ fn model_summary_table(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
             continue;
         };
         let mut row = div()
+            .min_h(css_px(70.))
             .h(css_px(70.))
             .flex_none()
             .border_t_1()
@@ -1503,8 +1506,10 @@ fn model_summary_table(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                     .flex()
                     .items_center()
                     .w(relative(0.34))
+                    .text_size(css_px(13.))
+                    .line_height(css_px(20.8))
                     .text_color(rgb(TEXT_SECONDARY))
-                    .gap(css_px(5.))
+                    .gap(css_px(9.))
                     .child(icon(
                         match idx {
                             1 => Icon::Tree,
@@ -1555,7 +1560,13 @@ fn model_summary_table(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .child(div().flex_1().min_w_0().truncate().child(model.to_string()))
+                            .child(div().flex_1().min_w_0().truncate().child(
+                                if slot.provider == "cli:codex" && model == "gpt-5.5" {
+                                    "GPT-5.5 / CLI候補".to_owned()
+                                } else {
+                                    model.to_string()
+                                },
+                            ))
                             .child("⌄"),
                         cx,
                     ))
@@ -1577,6 +1588,7 @@ fn model_summary_table(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                 div()
                     .id(("settings-gear", idx))
                     .size(css_px(32.))
+                    .mx(css_px(4.))
                     .flex_none()
                     .cursor_pointer()
                     .border_1()
@@ -1672,6 +1684,34 @@ pub fn render(
         check.errors.insert(0, error.clone());
     }
     let options = form.options.clone();
+    use crate::features::CatalogState;
+    use crate::settings_model::ProbeState;
+    if !options.reprocess && matches!(app.state.extras.catalog, CatalogState::Idle) {
+        app.run_catalog_fetch(cx);
+    }
+    let grok_active =
+        options.use_grok_search && options.collect_catalogs && options.enable_twitter_catalog;
+    let mode = &options.grok_search_mode;
+    let grok_status = if grok_active {
+        Some(match &app.state.settings.probe {
+            ProbeState::Done {
+                mode: checked,
+                probe,
+            } if checked == mode => probe.summary_for(mode),
+            ProbeState::Failed {
+                mode: checked,
+                reason,
+            } if checked == mode => format!("Grok検索の確認に失敗: {reason}"),
+            _ => {
+                if app.state.start_grok_probe_for(mode.clone()) {
+                    app.schedule_probe_poll(cx);
+                }
+                "Grok検索の利用可否を確認中…".to_string()
+            }
+        })
+    } else {
+        None
+    };
 
     let (date_range_text, date_range_color) = compute_date_range_display(&form);
     let event_display = app.state.current_event.as_ref().map(|loaded| {
@@ -1711,14 +1751,22 @@ pub fn render(
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .py(css_px(8.))
-                .child(div().w(css_px(30.)).pl(css_px(8.)).child("#"))
+                .child(div().w(css_px(30.)).flex_none().pl(css_px(8.)).child("#"))
                 .children(
                     ["ソース名", "URL", "マップURL", "追加プロンプト"]
                         .into_iter()
-                        .zip([0.16, 0.34, 0.29, 0.21])
-                        .map(|(label, w)| div().w(relative(w)).pl(css_px(5.)).child(label)),
+                        .zip([0.16, 0.34, 0.29, 0.])
+                        .map(|(label, w)| {
+                            div()
+                                .when(w > 0., |d| d.w(relative(w)).flex_none())
+                                .when(w == 0., |d| d.flex_1())
+                                .pl(css_px(8.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(label)
+                        }),
                 )
-                .child(div().w(css_px(38.))),
+                .child(div().w(css_px(38.)).flex_none()),
         )
         .children(app.crawl_ui.rows.iter().enumerate().map(|(index, row)| {
             div()
@@ -1731,24 +1779,27 @@ pub fn render(
                 .child(
                     div()
                         .w(css_px(30.))
+                        .flex_none()
                         .pl(css_px(7.))
                         .child((index + 1).to_string()),
                 )
                 .children(
                     row.fields
                         .iter()
-                        .zip([0.16, 0.34, 0.29, 0.21])
+                        .zip([0.16, 0.34, 0.29, 0.])
                         .map(|(field, w)| {
                             div()
-                                .w(relative(w))
+                                .when(w > 0., |d| d.w(relative(w)).flex_none())
+                                .when(w == 0., |d| d.flex_1())
                                 .min_w_0()
-                                .px(css_px(3.))
+                                .px(css_px(4.))
                                 .child(field.clone())
                         }),
                 )
                 .child(
                     div()
                         .id(("remove-source", index))
+                        .flex_none()
                         .w(css_px(38.))
                         .h(css_px(28.))
                         .flex()
@@ -1955,17 +2006,12 @@ pub fn render(
                                 .flex_wrap()
                                 .items_center()
                                 .gap_2()
-                                .child(toggle_button(
-                                    cx,
-                                    "opt-grok",
-                                    "Grok検索を使用",
-                                    options.use_grok_search,
-                                    |o| o.use_grok_search = !o.use_grok_search,
-                                ))
+                                .child(icon(Icon::Search, 21.))
+                                .child(div().flex_1().text_xs().child("Grok検索を使用"))
                                 .child(
                                     div()
                                         .id("opt-grok-mode")
-                                        .flex_1()
+                                        .w(relative(0.43))
                                         .bg(rgb(INNER))
                                         .border_1()
                                         .border_color(rgb(BORDER))
@@ -1984,8 +2030,24 @@ pub fn render(
                                             this.state.crawl_options.cycle_grok_mode();
                                             cx.notify();
                                         })),
-                                ),
+                                )
+                                .child(toggle_button(
+                                    cx,
+                                    "opt-grok",
+                                    "",
+                                    options.use_grok_search,
+                                    |o| o.use_grok_search = !o.use_grok_search,
+                                )),
                         )
+                        .when_some(grok_status, |d, status| {
+                            d.child(
+                                div()
+                                    .text_size(css_px(11.))
+                                    .line_height(css_px(16.))
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(status),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -2313,32 +2375,47 @@ pub fn render(
         );
 
     // 実行バー（旧 UI の crawl-run-bar 再現）
-    let check_badge = if run_ready {
-        if check.warnings.is_empty() {
-            badge("実行可能", rgb(SUCCESS))
-        } else {
-            badge(
-                format!("実行可能（注意 {} 件）", check.warnings.len()),
-                rgb(WARNING),
-            )
-        }
+    let grok_pending =
+        grok_active && matches!(&app.state.settings.probe, ProbeState::Running { .. });
+    let pending = (!options.reprocess && matches!(app.state.extras.catalog, CatalogState::Running))
+        || grok_pending;
+    let probe_failed = grok_active
+        && matches!(&app.state.settings.probe, ProbeState::Failed { mode: checked, .. } if checked == mode);
+    let model_failed =
+        !options.reprocess && matches!(app.state.extras.catalog, CatalogState::Failed(_));
+    let ready = run_ready && !pending && !probe_failed && !model_failed;
+    let check_message = if let Some(reason) = check.errors.first() {
+        reason.clone()
+    } else if grok_pending {
+        "モデル・認証確認中 / Grok利用可否を確認中".into()
+    } else if pending {
+        "モデル・認証確認中 / 実行時確認が必要".into()
+    } else if probe_failed {
+        "Grok検索の利用可否を確認できません".into()
+    } else if model_failed {
+        "モデル・認証は実行時に確認が必要".into()
+    } else if let Some(warning) = check.warnings.first() {
+        warning.clone()
     } else {
-        badge(
-            check
-                .errors
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "設定を確認してください".into()),
-            rgb(DANGER),
-        )
+        "実行可能".into()
     };
+    let check_badge = div()
+        .text_xs()
+        .bg(rgb(TOP))
+        .rounded(css_px(7.))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .px(css_px(if compact { 8. } else { 12. }))
+        .py(css_px(if compact { 6. } else { 8. }))
+        .text_color(rgb(if run_ready { TEXT_PRIMARY } else { DANGER }))
+        .child(check_message);
 
     let run_bar = card()
         .id("run-bar")
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap(css_px(10.))
+        .gap(css_px(14.))
         .mt(css_px(4.))
         .py(css_px(9.))
         .bg(gradient(115., TOP, PANEL))
@@ -2363,20 +2440,20 @@ pub fn render(
                 .font_weight(gpui::FontWeight::BOLD)
                 .border_color(rgb(if running {
                     0xb29bff
-                } else if run_ready {
+                } else if ready {
                     0x80c94e
                 } else {
                     0xd4a94b
                 }))
                 .bg(if running {
                     gradient(180., 0x6651a6, 0x382665)
-                } else if run_ready {
+                } else if ready {
                     gradient(180., 0x638a47, 0x284325)
                 } else {
                     gradient(180., 0x8d7134, 0x58421d)
                 })
-                .when(run_ready && !running, |d| d.child(icon(Icon::Check, 29.)))
-                .when(!run_ready || running, |d| {
+                .when(ready && !running, |d| d.child(icon(Icon::Check, 29.)))
+                .when(!ready || running, |d| {
                     d.child(if running { "…" } else { "!" })
                 }),
         )
@@ -2388,10 +2465,12 @@ pub fn render(
                 .mr(css_px(8.))
                 .child(if running {
                     "実行中"
-                } else if run_ready {
-                    "実行準備完了"
-                } else {
+                } else if ready {
                     "実行準備"
+                } else if pending {
+                    "確認中"
+                } else {
+                    "設定確認が必要"
                 }),
         )
         .child(
@@ -2584,7 +2663,8 @@ pub fn render(
         )
         .child(
             div()
-                .flex_1()
+                .w(relative(0.43))
+                .gap(css_px(2.))
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -2615,7 +2695,8 @@ pub fn render(
                     .border_l_1()
                     .border_color(rgb(BORDER))
                     .pl(css_px(24.))
-                    .w(relative(0.36))
+                    .flex_1()
+                    .min_w(css_px(190.))
                     .flex()
                     .items_center()
                     .gap(css_px(10.))
@@ -2677,7 +2758,11 @@ pub fn render(
                     .gap(css_px(13.))
                     .child(
                         div()
-                            .when(!stacked, |d| d.flex_1())
+                            .when(!stacked, |d| {
+                                let mut col = d.flex_1();
+                                col.style().flex_grow = Some(if compact { 1.35 } else { 1.46 });
+                                col
+                            })
                             .min_w_0()
                             .flex()
                             .flex_col()
@@ -2688,9 +2773,7 @@ pub fn render(
                     )
                     .child(
                         div()
-                            .when(!stacked, |d| {
-                                d.w(relative(if compact { 1. / 2.35 } else { 1. / 2.46 }))
-                            })
+                            .when(!stacked, |d| d.flex_1())
                             .min_w_0()
                             .flex()
                             .flex_col()

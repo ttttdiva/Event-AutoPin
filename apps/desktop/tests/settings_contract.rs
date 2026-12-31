@@ -264,9 +264,11 @@ fn llm_roles_are_edited_through_the_screen_and_saved_without_losing_other_config
     );
     assert_ne!(saved_yaml, before_yaml);
 
-    // 未設定のサイト構造解析: 既定値は注入されず、プロバイダーを選ぶと候補の先頭が入る。
+    // 旧版と同じく未設定のサイト構造解析にも初期候補を表示する。保存前の設定は変えない。
     view.update(vcx, |app, cx| {
-        assert!(app.state.settings.roles[1].primary.is_empty());
+        assert_eq!(app.state.settings.roles[1].primary.model, "gpt-5.6-luna");
+        assert_eq!(app.role_model_inputs[1].0.read(cx).text(), "gpt-5.6-luna");
+        assert!(read_config(&root)["site_parsing"].get("model").is_none());
         app.choose_role_provider(1, Which::Primary, "api:openai", cx);
         assert_eq!(app.role_model_inputs[1].0.read(cx).text(), "gpt-5.6-luna");
         app.save_role_from_inputs(1, cx);

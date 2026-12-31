@@ -704,7 +704,11 @@ impl AppState {
                     .get("from_mobile")
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
-                    || loaded.document.event().text("source") == "mobile"
+                    || matches!(
+                        loaded.document.event().text("source"),
+                        "mobile" | "mobile_import"
+                    )
+                    || loaded.document.metadata().text("source") == "mobile_import"
                     || loaded
                         .document
                         .extra()
@@ -2086,6 +2090,14 @@ impl AppState {
         let config = self.config_value();
         let event = self.event_crawl_settings();
         self.crawl_options = CrawlOptions::resolve(config.as_ref(), event.as_ref());
+        // 旧デスクトップ版の初期値。明示された無効設定を優先する。
+        if [config.as_ref(), event.as_ref()]
+            .into_iter()
+            .flatten()
+            .all(|layer| layer.get("use_grok_search").is_none())
+        {
+            self.crawl_options.use_grok_search = true;
+        }
     }
 
     /// 巡回・解析の入力欄へ入れる既定値。選択中のイベントのフォルダ・開催日・URL から作る。
@@ -2139,6 +2151,18 @@ impl AppState {
                     .map(|view| view.event_sources())
                     .unwrap_or_default();
                 from_event.retain(|source| !source.url.is_empty());
+                if from_event.is_empty() {
+                    // 旧形式は map_config の URL 対応表、または単独の map_url を持つ。
+                    let event = loaded.document.event();
+                    let raw = ["map_config", "map_url"]
+                        .into_iter()
+                        .map(|key| event.text(key))
+                        .find(|s| !s.trim().is_empty())
+                        .unwrap_or("");
+                    if !raw.is_empty() {
+                        from_event = legacy_map_sources(urls, raw);
+                    }
+                }
                 from_event.extend(known_sources);
                 known_sources = from_event;
                 loaded.document.event_name().trim().to_string()
@@ -2573,10 +2597,13 @@ impl AppState {
     /// Grok の疎通確認を、明示操作 1 回につき 1 回だけバックグラウンドで始める。
     /// 実行中は何もしない（`false`）。結果は `poll_grok_probe` で取り込む。
     pub fn start_grok_probe(&mut self) -> bool {
+        self.start_grok_probe_for(self.settings.grok_mode.clone())
+    }
+
+    pub fn start_grok_probe_for(&mut self, mode: String) -> bool {
         if !self.grok_probe.begin() {
             return false;
         }
-        let mode = self.settings.grok_mode.clone();
         self.settings.probe = ProbeState::Running { mode: mode.clone() };
         let slot = self.grok_probe.clone();
         let root = self.root.path().to_path_buf();
@@ -2940,6 +2967,52 @@ fn startup_paths(
         root.display()
     );
     Ok((root, config_path))
+}
+
+fn legacy_map_sources(urls: &str, raw: &str) -> Vec<eap_core::config::EventSource> {
+    use eap_pipeline::crawl::parse_urls;
+    let mut sources = parse_urls(urls)
+        .0
+        .into_iter()
+        .enumerate()
+        .map(|(i, url)| eap_core::config::EventSource {
+            url,
+            name: format!("ソース{}", i + 1),
+            map_urls: Vec::new(),
+            catalog_additional_prompt: String::new(),
+        })
+        .collect::<Vec<_>>();
+    let mut plain = Vec::new();
+    let mut explicit = false;
+    let append = |list: &mut Vec<String>, maps: &[String]| {
+        for map in maps {
+            if !list.contains(map) {
+                list.push(map.clone());
+            }
+        }
+    };
+    for line in raw.lines() {
+        if let Some((keys, values)) = line.split_once("=>").or_else(|| line.split_once("->")) {
+            explicit = true;
+            let keys = parse_urls(keys).0;
+            let maps = parse_urls(values).0;
+            for source in &mut sources {
+                if keys.contains(&source.url) {
+                    append(&mut source.map_urls, &maps);
+                }
+            }
+        } else {
+            append(&mut plain, &parse_urls(line).0);
+        }
+    }
+    let positional = !explicit && sources.len() == plain.len();
+    for (i, source) in sources.iter_mut().enumerate() {
+        append(
+            &mut source.map_urls,
+            if positional { &plain[i..=i] } else { &plain },
+        );
+    }
+    sources
 }
 
 #[cfg(test)]

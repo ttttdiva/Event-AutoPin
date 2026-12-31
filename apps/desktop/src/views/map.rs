@@ -1647,8 +1647,9 @@ fn render_map_sidebar(
                                 .id(("map-circle-row", idx))
                                 .relative()
                                 .flex_none()
-                                .px(px(10.0))
-                                .py(px(6.0))
+                                .pl(gpui::rems(13. / 16.))
+                                .pr(gpui::rems(10. / 16.))
+                                .py(gpui::rems(6. / 16.))
                                 .opacity(if pin_info.is_some() { 0.7 } else { 1.0 })
                                 .cursor_pointer()
                                 .bg(if is_placing_this {
@@ -1714,7 +1715,7 @@ fn render_map_sidebar(
                                         .size(gpui::rems(2.25))
                                         .flex_none()
                                         .rounded_sm()
-                                        .bg(rgb(BG_SURFACE))
+                                        .bg(rgb(BG_ELEVATED))
                                         .overflow_hidden()
                                         .flex()
                                         .items_center()
@@ -1728,7 +1729,6 @@ fn render_map_sidebar(
                                             div()
                                                 .text_xs()
                                                 .text_color(rgb(TEXT_MUTED))
-                                                .child("-")
                                                 .into_any_element()
                                         }),
                                 )
