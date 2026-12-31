@@ -189,6 +189,23 @@ fn key(
     cx.notify();
 }
 
+/// 旧 numeric-select.ts と同じ順序で上下を決めてから高さを制限する。
+/// 両側が狭い場合でも CSS の 4px の余白を確保する。
+fn vertical_placement(
+    viewport: Pixels,
+    top: Pixels,
+    bottom: Pixels,
+    margin: Pixels,
+    natural_height: Pixels,
+) -> (bool, Pixels) {
+    let below = (viewport - bottom - margin).max(px(0.));
+    let above = (top - margin).max(px(0.));
+    let initial_height = natural_height.min(viewport / 2.);
+    let open_below = initial_height <= below || below >= above;
+    let room = if open_below { below } else { above };
+    (open_below, (viewport / 2.).min(room).max(px(1.)))
+}
+
 pub(crate) fn render(
     menu: &Popup,
     window: &Window,
@@ -200,14 +217,36 @@ pub(crate) fn render(
     let pitch = f32::from(window.rem_size()) * 1.75 * scale;
     let edge = |i: usize| (pitch * i as f32).round();
     let width = (menu.viewport.width - margin * 2.).max(px(1.));
-    let room = menu
-        .rect
-        .top()
-        .max(menu.viewport.height - menu.rect.bottom())
-        - margin;
-    let height = (menu.viewport.height / 2.).min(room).max(px(1.));
+    let border = crate::theme::css_border(window);
+    let (open_below, height) = vertical_placement(
+        menu.viewport.height,
+        menu.rect.top(),
+        menu.rect.bottom(),
+        margin,
+        px(edge(menu.labels.len()) / scale) + border * 2.,
+    );
+    let anchor = if open_below {
+        gpui::Anchor::TopLeft
+    } else {
+        gpui::Anchor::BottomLeft
+    };
+    let position = gpui::point(
+        menu.rect.left(),
+        if open_below {
+            menu.rect.bottom()
+        } else {
+            menu.rect.top()
+        },
+    );
     let scroll = menu.scroll.clone();
     let watching = scroll.clone();
+    let popup_shadow = || gpui::BoxShadow {
+        inset: false,
+        color: gpui::rgba(0x00000055).into(),
+        offset: gpui::point(px(0.), margin),
+        blur_radius: margin * 3.,
+        spread_radius: px(0.),
+    };
     let list = div()
         .id("numeric-select-popup")
         .occlude()
@@ -219,13 +258,21 @@ pub(crate) fn render(
         .border(crate::theme::css_border(window))
         .border_color(rgb(BORDER_STRONG))
         .rounded(rems(0.25))
-        .shadow(vec![gpui::BoxShadow {
-            inset: false,
-            color: gpui::rgba(0x00000055).into(),
-            offset: gpui::point(px(0.), margin),
-            blur_radius: margin * 3.,
-            spread_radius: px(0.),
-        }])
+        .shadow(vec![popup_shadow()])
+        // 旧WebViewの :focus-visible は輪郭を外側へ描く。枠の寸法と
+        // アンカー位置を変えず、キーボード操作中だけ同じ暗色の輪郭を出す。
+        .focus_visible(|style| {
+            style.border_color(gpui::rgb(0x101010)).shadow(vec![
+                popup_shadow(),
+                gpui::BoxShadow {
+                    inset: false,
+                    color: gpui::rgb(0x101010).into(),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: margin * 0.375,
+                },
+            ])
+        })
         .text_sm()
         .text_color(rgb(TEXT_PRIMARY))
         .line_height(rems(1.25))
@@ -282,7 +329,8 @@ pub(crate) fn render(
         .inset_0()
         .child(
             gpui::anchored()
-                .attach(menu.rect, gpui::Anchor::BottomLeft)
+                .anchor(anchor)
+                .position(position)
                 .snap_to_window_with_margin(margin)
                 .child(list),
         )
@@ -307,5 +355,34 @@ pub(crate) fn render(
 impl Popup {
     pub(crate) fn resized(&self, window: &Window) -> bool {
         self.viewport != window.viewport_size()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_popup_prefers_below_when_it_fits() {
+        assert_eq!(
+            vertical_placement(px(600.), px(350.), px(380.), px(4.), px(200.)),
+            (true, px(216.))
+        );
+    }
+
+    #[test]
+    fn legacy_popup_opens_above_when_bottom_margin_would_be_lost() {
+        assert_eq!(
+            vertical_placement(px(600.), px(360.), px(399.), px(4.), px(200.)),
+            (false, px(300.))
+        );
+    }
+
+    #[test]
+    fn legacy_popup_limits_height_to_half_the_viewport_and_available_side() {
+        assert_eq!(
+            vertical_placement(px(300.), px(95.), px(215.), px(4.), px(500.)),
+            (false, px(91.))
+        );
     }
 }

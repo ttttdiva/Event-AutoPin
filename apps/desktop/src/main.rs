@@ -197,6 +197,10 @@ fn main() {
     }
 
     gpui_platform::application().run(move |cx: &mut App| {
+        // 旧WebViewの描画と同じグレースケールのアンチエイリアス。
+        // OSの設定を変えず、このアプリの文字描画だけを合わせる。
+        #[cfg(windows)]
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         bind_app_keys(cx);
         let bounds = if smoke_offscreen {
             // 自動スモーク確認では利用者のデスクトップに窓を出さない。
@@ -606,6 +610,10 @@ fn run_notice(
     smoke_report: Option<PathBuf>,
 ) {
     gpui_platform::application().run(move |cx: &mut App| {
+        // 旧WebViewの描画と同じグレースケールのアンチエイリアス。
+        // OSの設定を変えず、このアプリの文字描画だけを合わせる。
+        #[cfg(windows)]
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         bind_app_keys(cx);
         let bounds = Bounds::centered(None, size(px(620.0), px(280.0)), cx);
         let options = WindowOptions {
