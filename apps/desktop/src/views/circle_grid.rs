@@ -18,13 +18,20 @@ pub struct GridFields {
     resize: Option<(usize, f32, f32)>,
 }
 
-pub(crate) fn link_memo(circle: &Circle) -> String {
+fn links(circle: &Circle) -> impl Iterator<Item = &str> {
     ["twitter_url", "website_url", "pixiv_url"]
         .into_iter()
         .map(|key| circle.text(key).trim())
         .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+}
+
+// 旧 circleLinkMemo は最初の非空欄だけを表示する。編集時は他のリンクも保持する。
+pub(crate) fn primary_link(circle: &Circle) -> String {
+    links(circle).next().unwrap_or_default().to_owned()
+}
+
+fn link_memo(circle: &Circle) -> String {
+    links(circle).collect::<Vec<_>>().join("\n")
 }
 
 pub(super) fn item_tags(circle: &Circle) -> String {

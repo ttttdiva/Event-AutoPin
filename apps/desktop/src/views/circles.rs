@@ -3,7 +3,7 @@
 #[path = "circle_grid.rs"]
 mod grid;
 pub use grid::GridFields;
-pub(super) use grid::link_memo;
+pub(super) use grid::primary_link;
 
 use crate::theme::rgb;
 use eap_core::purchase::PurchaseStatus;
@@ -67,7 +67,7 @@ pub fn configure_inputs(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>
 }
 
 const ITEM_HEADER: f32 = 52.5;
-const ITEM_HEIGHT: f32 = 30.5;
+const ITEM_HEIGHT: f32 = 30.;
 const ITEM_FOOTER: f32 = 42.5;
 
 fn css(n: f32) -> gpui::Rems {
@@ -115,8 +115,9 @@ fn filter_menu(
         .text_xs()
         .gap_2()
         .when(id.as_ref() == "catalog-select", |d| d.ml_1())
-        .px_2()
-        .py(css(3.))
+        .px_1p5()
+        .py(css(2.))
+        .line_height(css(16.))
         .rounded(css(4.))
         .bg(rgb(BG_ELEVATED))
         .border_1()
@@ -717,6 +718,7 @@ pub fn render(
             .child(
                 div()
                     .text_base()
+                    .line_height(css(24.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .py_2()
                     .child("サークルリスト編集"),
@@ -733,6 +735,7 @@ pub fn render(
                     .child(
                         div()
                             .id("toggle-event-memo")
+                            .line_height(css(16.))
                             .py_1()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
@@ -1554,7 +1557,7 @@ pub fn render(
                     .child(div().w(css(widths[6] - 16.)).flex_none().child(cell(
                         4,
                         "circle-twitter",
-                        grid::link_memo(circle),
+                        grid::primary_link(circle),
                         this.circle_extra.link.clone(),
                         cx,
                     )))
@@ -1683,7 +1686,8 @@ pub fn render(
                                 div()
                                     .w_full()
                                     .px_2()
-                                    .py(css(3.0))
+                                    .py(css(2.0))
+                                    .line_height(css(16.))
                                     .rounded_md()
                                     .border_2()
                                     .border_color(rgb(status_style.foreground))

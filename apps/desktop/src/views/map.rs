@@ -1245,8 +1245,8 @@ pub fn render(
                                                 .shadow_xl().flex().flex_col().items_center()
                                                 .child(div().absolute().left(px(-4.0 * scale)).top_0().bottom_0().w(px(4.0 * scale)).bg(pin_color.opacity(0.86)))
                                                 .when_some(pin.cut_thumb, |d, decoded| {
-                                                    d.child(img(decoded.render)
-                                                        .size(px(112.0 * scale)).object_fit(gpui::ObjectFit::Cover)
+                                                    d.child(div().child(centered_cut(decoded))
+                                                        .size(px(112.0 * scale)).overflow_hidden()
                                                         .rounded(px(6.0 * scale)).mb(px(8.0 * scale)))
                                                 })
                                                 .child(div().w_full().text_center().text_color(rgb(0xffffff))
@@ -1430,7 +1430,7 @@ fn render_map_sidebar(
                             || "未配置".to_owned(),
                             |p| format!("({:.4}, {:.4})", p.x, p.y),
                         );
-                        let memo = super::circles::link_memo(&circle);
+                        let memo = super::circles::primary_link(&circle);
                         let memo_url = memo
                             .lines()
                             .find(|url| url.starts_with("https://") || url.starts_with("http://"))

@@ -2722,9 +2722,9 @@ pub fn render(
                 .child(
                     div()
                         .text_size(css_px(24.))
-                        .line_height(css_px(30.))
+                        .line_height(css_px(36.))
                         .py_2()
-                        .font_weight(gpui::FontWeight::BOLD)
+                        .font_weight(gpui::FontWeight(750.))
                         .child("クロール実行"),
                 )
                 .child(help_trigger("help-crawl-overview", HELP_CRAWL_OVERVIEW, cx)),

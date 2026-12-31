@@ -2478,7 +2478,7 @@ impl EventAutoPinApp {
                                 div()
                                     .id(("tab", tab as usize))
                                     .px_4()
-                                    .py_2().pb(gpui::rems(9. / 16.))
+                                    .py_2()
                                     .cursor_pointer()
                                     .text_sm()
                                     .line_height(gpui::rems(1.25))
