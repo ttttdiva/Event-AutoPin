@@ -294,8 +294,8 @@ impl EventAutoPinApp {
         let add_circle_penname = cx.new(|cx| TextInput::new("ペンネーム", cx));
         let add_circle_space = cx.new(|cx| TextInput::new("スペース", cx));
 
-        let item_edit_name = cx.new(|cx| TextInput::new("頒布物名", cx));
-        let item_edit_price = cx.new(|cx| TextInput::new("価格 (円・空欄は未定)", cx));
+        let item_edit_name = cx.new(|cx| TextInput::new("アイテム名", cx));
+        let item_edit_price = cx.new(|cx| TextInput::new("0", cx));
         let item_edit_type = cx.new(|cx| TextInput::new("種別 (新刊/グッズ等)", cx));
         let item_edit_description = cx.new(|cx| TextInput::new("メモ", cx));
         let new_item_name = cx.new(|cx| TextInput::new("頒布物名", cx));

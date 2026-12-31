@@ -68,6 +68,19 @@ pub fn configure_inputs(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>
 
 const ITEM_HEADER: f32 = 52.5;
 const ITEM_HEIGHT: f32 = 30.;
+const ITEM_THUMB: f32 = 36.;
+
+fn item_height(raw: &Value, dir: &std::path::Path) -> f32 {
+    if raw
+        .get("image")
+        .and_then(Value::as_str)
+        .is_some_and(|v| !v.is_empty() && dir.join(v).is_file())
+    {
+        ITEM_THUMB + 4. + 1.
+    } else {
+        ITEM_HEIGHT
+    }
+}
 const ITEM_FOOTER: f32 = 42.5;
 
 fn css(n: f32) -> gpui::Rems {
@@ -129,7 +142,11 @@ fn filter_menu(
                 .gap_0()
                 .px_1()
                 .py(css(2.))
-                .text_size(css(12.8))
+                .text_size(css(if id.starts_with("item-category-") {
+                    12.
+                } else {
+                    12.8
+                }))
         })
         .child(
             div()
@@ -138,7 +155,7 @@ fn filter_menu(
                 .whitespace_nowrap()
                 .child(label.clone()),
         )
-        .child("⌄")
+        .child(div().flex_none().w(css(13.)).text_center().child("⌄"))
         .child(
             gpui::canvas(
                 move |rect, _, _| measure.set(Some(rect.bottom_left())),
@@ -698,7 +715,13 @@ pub fn render(
                 (((content_height + 8.) * unit + 1.) * scale_factor).ceil() / (unit * scale_factor);
             app.circle_extra.rows.push((total_height, height));
             let panel = if expanded_panel == Some((pos + 1, idx)) {
-                ITEM_HEADER + ITEM_FOOTER + ITEM_HEIGHT * panel_items as f32
+                ITEM_HEADER
+                    + ITEM_FOOTER
+                    + circle
+                        .items()
+                        .map(|item| item_height(item.raw(), &event.entry.dir))
+                        .sum::<f32>()
+                        .max(ITEM_HEIGHT)
             } else {
                 0.
             };
@@ -1491,7 +1514,11 @@ pub fn render(
                                             .when(item_count > 0, |d| {
                                                 d.child(
                                                     div()
-                                                        .px_1()
+                                                        .px_1p5()
+                                                        .ml_1()
+                                                        .min_w_4()
+                                                        .text_center()
+                                                        .line_height(css(16.))
                                                         .rounded_full()
                                                         .text_size(css(10.))
                                                         .text_color(rgb(0xffffff))
@@ -1874,6 +1901,10 @@ fn item_panel_row(
         return div().into_any_element();
     };
     let total = circle.item_count();
+    let item = row
+        .checked_sub(1)
+        .filter(|&i| i < total)
+        .and_then(|i| circle.items().nth(i));
     let base = div()
         .px_4()
         .h(css(if row == 0 {
@@ -1881,7 +1912,8 @@ fn item_panel_row(
         } else if row > total.max(1) {
             ITEM_FOOTER
         } else {
-            ITEM_HEIGHT
+            item.as_ref()
+                .map_or(ITEM_HEIGHT, |i| item_height(i.raw(), &loaded.entry.dir))
         }))
         .flex_none()
         .w_full()
@@ -1904,6 +1936,7 @@ fn item_panel_row(
                     .items_center()
                     .bg(rgb(BG_ELEVATED))
                     .text_color(rgb(TEXT_MUTED))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .line_height(css(16.))
                     .border_b_1()
                     .border_color(rgb(BORDER_STRONG))
@@ -1948,10 +1981,11 @@ fn item_panel_row(
             .into_any_element();
     }
     let idx = row - 1;
-    let Some(item) = circle.items().nth(idx) else {
+    let Some(item) = item else {
         return base
-            .text_color(rgb(TEXT_MUTED))
-            .child("アイテムなし")
+            .text_color(rgb(0x9ca3af))
+            .text_sm()
+            .child(div().w(css(849.)).text_center().child("アイテムなし"))
             .into_any_element();
     };
     let name = item.name().to_owned();
@@ -1989,8 +2023,13 @@ fn item_panel_row(
         div().w(css(width)).px_1().child(if selected {
             input.into_any_element()
         } else {
-            field_face(if value.is_empty() && id == "edit-item-desc" {
-                "メモ".to_owned()
+            field_face(if value.is_empty() {
+                match id {
+                    "edit-item-name" => "アイテム名",
+                    "edit-item-price" => "0",
+                    _ => "メモ",
+                }
+                .to_owned()
             } else {
                 value.clone()
             })
@@ -2019,11 +2058,18 @@ fn item_panel_row(
         div()
             .id(("item-picture", idx))
             .cursor_pointer()
-            .size(css(32.))
+            .size(css(ITEM_THUMB))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_single_image_viewer(title.clone(), path.clone(), cx)
             }))
-            .when_some(decoded, |d, image| d.child(img(image.render).size_full()))
+            .when_some(decoded, |d, image| {
+                d.child(
+                    img(image.render)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .rounded(css(4.)),
+                )
+            })
             .into_any_element()
     } else {
         div()
@@ -2048,7 +2094,17 @@ fn item_panel_row(
                 .h(px(1.))
                 .bg(rgb(TEXT_PRIMARY).opacity(0.05)),
         )
-        .when(known, |d| d.bg(rgb(0x142c22)))
+        .when(known, |d| {
+            d.bg(rgb(0x142c22)).child(
+                div()
+                    .absolute()
+                    .left_4()
+                    .top_0()
+                    .bottom_0()
+                    .w(css(3.))
+                    .bg(rgb(0x2e7d32)),
+            )
+        })
         .on_drop(cx.listener(move |this, drag: &ItemDrag, _, cx| {
             if drag.circle != circle_idx {
                 return;
@@ -2069,7 +2125,9 @@ fn item_panel_row(
             div()
                 .id(("item-handle", idx))
                 .w(css(32.))
-                .px_2()
+                .px_1()
+                .text_center()
+                .text_size(css(14.))
                 .cursor_pointer()
                 .text_color(rgb(TEXT_MUTED))
                 .child("⠿")

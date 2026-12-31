@@ -485,7 +485,7 @@ fn map_select(
                 .cursor_pointer()
                 .when(id != "map-number", |d| {
                     d.text_xs()
-                        .line_height(gpui::rems(1.))
+                        .line_height(gpui::rems(1.1))
                         .w(gpui::rems(73. / 16.))
                         .justify_between()
                         .gap_0()
@@ -1305,7 +1305,7 @@ fn render_map_sidebar(
     let selected_circle = app.state.selected_circle().cloned();
     let selected_cut = selected_idx
         .and_then(|idx| app.state.circle_cut_path(idx))
-        .and_then(|p| app.request_image(&p, 220, cx));
+        .and_then(|p| app.request_image(&p, 512, cx));
 
     let search_q = app
         .map_circle_search_input
@@ -1449,6 +1449,7 @@ fn render_map_sidebar(
                                 div()
                                     .mb_2()
                                     .text_sm()
+                                    .line_height(gpui::rems(1.25))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(linked_text(
                                         "map-title",
@@ -1468,7 +1469,14 @@ fn render_map_sidebar(
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_circle_viewer(idx, 0, cx)
                                         }))
-                                        .child(centered_cut(d)),
+                                        .child(centered_cut(d))
+                                        .relative()
+                                        .child(div().absolute().inset_0().rounded_md().hover(
+                                            |s| {
+                                                s.border_2()
+                                                    .border_color(rgb(0x3b82f6).opacity(0.5))
+                                            },
+                                        )),
                                 )
                             })
                             .children(
@@ -1657,12 +1665,13 @@ fn render_map_sidebar(
                         .min_h_0()
                         .overflow_y_scroll()
                         .mx_3()
+                        .mb_3()
                         .flex()
                         .flex_col()
                         .when(sidebar_items.is_empty(), |el| {
                             el.child(
                                 div()
-                                    .p_3()
+                                    .p_2()
                                     .text_xs()
                                     .text_color(rgb(TEXT_MUTED))
                                     .child("該当するサークルがありません"),
@@ -1697,7 +1706,7 @@ fn render_map_sidebar(
                                 .py(gpui::rems(6. / 16.))
                                 .cursor_pointer()
                                 .bg(if is_placing_this {
-                                    rgb(WARNING).opacity(0.2)
+                                    rgb(0x1e3a8a).opacity(0.3)
                                 } else if is_sel {
                                     rgb(BG_SELECTED)
                                 } else {
@@ -1705,7 +1714,7 @@ fn render_map_sidebar(
                                 })
                                 .border_b_1()
                                 .border_color(if is_placing_this {
-                                    rgb(WARNING)
+                                    rgb(0x60a5fa)
                                 } else if is_sel {
                                     rgb(ACCENT)
                                 } else {
