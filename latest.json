@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.78",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.78/EventAutoPin.exe",
-    "notes": "ジャンル等の選択メニューを欄の外枠に合わせ、サークル一覧の縮小画像の補間と地図ピンの吹き出しの枠を修正しました。",
+    "version": "0.1.79",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.79/EventAutoPin.exe",
+    "notes": "旧版に合わせてグレースケール文字描画、選択メニューの上下配置判定、キーボード操作時のフォーカス輪郭を修正しました。",
     "date": "2027-01-01"
   },
   "mobile": {
