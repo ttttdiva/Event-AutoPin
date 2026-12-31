@@ -44,17 +44,19 @@ fn bar(handle: ScrollHandle, image_limit: Option<Pixels>) -> impl IntoElement + 
             );
             let hit = window.insert_hitbox(track, HitboxBehavior::BlockMouseExceptScroll);
             let drag = window.use_keyed_state(key, cx, |_, _| Cell::new(None::<Pixels>));
-            let length = (height * (height / (height + max))).max(px(20.));
-            let travel = height - length;
+            let end = px(17.).min(height / 6.);
+            let rail = height - end * 2.;
+            let length = (rail * (height / (height + max))).max(px(20.));
+            let travel = rail - length;
             if travel <= px(0.) {
                 return None;
             }
-            let top = track.top() + travel * (-handle.offset().y / max).clamp(0., 1.);
+            let top = track.top() + end + travel * (-handle.offset().y / max).clamp(0., 1.);
             let thumb = Bounds::new(point(track.left() + px(3.), top), size(px(10.), length));
-            Some((handle, hit, drag, track, thumb, travel, max))
+            Some((handle, hit, drag, track, thumb, travel, max, end))
         },
         move |_, state, window, cx| {
-            let Some((handle, hit, drag, track, thumb, travel, max)) = state else {
+            let Some((handle, hit, drag, track, thumb, travel, max, end)) = state else {
                 return;
             };
             let active = hit.is_hovered(window) || drag.read(cx).get().is_some();
@@ -62,6 +64,19 @@ fn bar(handle: ScrollHandle, image_limit: Option<Pixels>) -> impl IntoElement + 
             window.paint_quad(
                 fill(thumb, rgb(if active { 0xbcbcbc } else { 0x9f9f9f })).corner_radii(px(5.)),
             );
+            for row in 0..4 {
+                let dy = px(row as f32);
+                let left = track.left() + px(7.) - dy;
+                for y in [
+                    track.top() + end / 2. - px(2.) + dy,
+                    track.bottom() - end / 2. + px(1.) - dy,
+                ] {
+                    window.paint_quad(fill(
+                        Bounds::new(point(left, y), size(px(2.) + dy * 2., px(1.))),
+                        rgb(0x9f9f9f),
+                    ));
+                }
+            }
             let pressed = drag.clone();
             let page = handle.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -73,7 +88,11 @@ fn bar(handle: ScrollHandle, image_limit: Option<Pixels>) -> impl IntoElement + 
                     pressed.read(cx).set(Some(y - thumb.top()));
                 } else {
                     let mut offset = page.offset();
-                    let step = if y < thumb.top() {
+                    let step = if y < track.top() + end {
+                        px(40.)
+                    } else if y > track.bottom() - end {
+                        -px(40.)
+                    } else if y < thumb.top() {
                         track.size.height
                     } else {
                         -track.size.height
@@ -96,7 +115,8 @@ fn bar(handle: ScrollHandle, image_limit: Option<Pixels>) -> impl IntoElement + 
                     moving.read(cx).set(None);
                     return;
                 }
-                let fraction = ((event.position.y - track.top() - grab) / travel).clamp(0., 1.);
+                let fraction =
+                    ((event.position.y - track.top() - end - grab) / travel).clamp(0., 1.);
                 handle.set_offset(point(handle.offset().x, -max * fraction));
                 window.refresh();
                 cx.stop_propagation();

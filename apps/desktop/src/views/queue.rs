@@ -189,15 +189,36 @@ struct SourceRow {
 impl SourceRow {
     fn new(url: String, known: Option<&EventSource>, cx: &mut Context<EventAutoPinApp>) -> Self {
         let fields = [
-            known.map(|s| s.name.clone()).unwrap_or_default(),
-            url,
-            known.map(|s| s.map_urls.join(" ")).unwrap_or_default(),
-            known
-                .map(|s| s.catalog_additional_prompt.clone())
-                .unwrap_or_default(),
+            (
+                "ソース",
+                known.map(|s| s.name.clone()).unwrap_or_default(),
+                false,
+            ),
+            ("https://…", url, false),
+            (
+                "https://…（複数行可）",
+                known.map(|s| s.map_urls.join("\n")).unwrap_or_default(),
+                true,
+            ),
+            (
+                "追加プロンプト",
+                known
+                    .map(|s| s.catalog_additional_prompt.clone())
+                    .unwrap_or_default(),
+                true,
+            ),
         ]
-        .map(|value| {
-            let input = cx.new(|cx| TextInput::new("", cx).crawl_field().with_value(value));
+        .map(|(placeholder, value, multiline)| {
+            let input = cx.new(|cx| {
+                let input = TextInput::new(placeholder, cx)
+                    .crawl_field()
+                    .with_value(value);
+                if multiline {
+                    input.preserve_lines()
+                } else {
+                    input
+                }
+            });
             cx.subscribe(&input, |this, _, event: &TextInputEvent, cx| {
                 if matches!(event, TextInputEvent::Changed(_)) {
                     persist_sources(this, cx);
@@ -914,7 +935,7 @@ fn select_field(
                 .chain(std::iter::once(slot.model.as_str()))
             {
                 if !model.is_empty() && !options.iter().any(|(id, _)| id == model) {
-                    options.push((model.into(), model.into()));
+                    options.push((model.into(), suggested_model_label(&slot.provider, model)));
                 }
             }
         }
@@ -1459,7 +1480,38 @@ fn dialog(
             .into_any_element(),
     )
 }
-fn model_summary_table(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>) -> Div {
+fn suggested_model_label(provider: &str, model: &str) -> String {
+    if !model_suggestions(provider).contains(&model) {
+        return model.to_owned();
+    }
+    match provider {
+        "cli:codex" => {
+            let mut words = model.split('-');
+            let name = words.next().unwrap_or_default().to_uppercase();
+            let version = words.next().unwrap_or_default();
+            let variant = words
+                .map(|word| {
+                    let mut chars = word.chars();
+                    chars
+                        .next()
+                        .map(|first| format!(" {}{}", first.to_uppercase(), chars.as_str()))
+                        .unwrap_or_default()
+                })
+                .collect::<String>();
+            format!("{name}-{version}{variant} / CLI候補")
+        }
+        "cli:grok" | "cli:antigravity" => format!("{model} / CLI候補"),
+        "cli:claude" => format!("{model} / 候補"),
+        _ => model.to_owned(),
+    }
+}
+
+fn model_summary_table(
+    app: &EventAutoPinApp,
+    width: f32,
+    cx: &mut Context<EventAutoPinApp>,
+) -> Div {
+    let title_width = if width >= 1600. { 0.35 } else { 0.34 };
     let mut table = div()
         .rounded(css_px(9.))
         .overflow_hidden()
@@ -1476,7 +1528,7 @@ fn model_summary_table(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                 .items_center()
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(div().w(relative(0.34)).child("処理"))
+                .child(div().w(relative(title_width)).child("処理"))
                 .child(div().w(relative(0.31)).child("使用モデル（主）"))
                 .child(div().flex_1().child("フォールバック")),
         );
@@ -1505,11 +1557,11 @@ fn model_summary_table(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                     .px(css_px(6.))
                     .flex()
                     .items_center()
-                    .w(relative(0.34))
-                    .text_size(css_px(13.))
+                    .w(relative(title_width))
+                    .text_size(css_px(if width <= 1400. { 12. } else { 13. }))
                     .line_height(css_px(20.8))
                     .text_color(rgb(TEXT_SECONDARY))
-                    .gap(css_px(9.))
+                    .gap(css_px(if width <= 1400. { 5. } else { 9. }))
                     .child(icon(
                         match idx {
                             1 => Icon::Tree,
@@ -1560,13 +1612,18 @@ fn model_summary_table(app: &EventAutoPinApp, cx: &mut Context<EventAutoPinApp>)
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .child(div().flex_1().min_w_0().truncate().child(
-                                if slot.provider == "cli:codex" && model == "gpt-5.5" {
-                                    "GPT-5.5 / CLI候補".to_owned()
-                                } else {
-                                    model.to_string()
-                                },
-                            ))
+                            .child(
+                                div().flex_1().min_w_0().truncate().child(
+                                    app.state
+                                        .catalog_models(&slot.provider)
+                                        .into_iter()
+                                        .find(|item| item.id == model)
+                                        .map(|item| item.label)
+                                        .unwrap_or_else(|| {
+                                            suggested_model_label(&slot.provider, model)
+                                        }),
+                                ),
+                            )
                             .child("⌄"),
                         cx,
                     ))
@@ -1701,7 +1758,7 @@ pub fn render(
             ProbeState::Failed {
                 mode: checked,
                 reason,
-            } if checked == mode => format!("Grok検索の確認に失敗: {reason}"),
+            } if checked == mode => format!("Grok検索確認失敗: {reason}"),
             _ => {
                 if app.state.start_grok_probe_for(mode.clone()) {
                     app.schedule_probe_poll(cx);
@@ -1751,6 +1808,7 @@ pub fn render(
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .py(css_px(8.))
+                .line_height(css_px(16.8))
                 .child(div().w(css_px(30.)).flex_none().pl(css_px(8.)).child("#"))
                 .children(
                     ["ソース名", "URL", "マップURL", "追加プロンプト"]
@@ -1863,6 +1921,7 @@ pub fn render(
             div().flex().justify_end().child(
                 action("common-prompt", "共通プロンプト")
                     .text_size(css_px(11.))
+                    .line_height(css_px(15.4))
                     .px(css_px(7.))
                     .py(css_px(3.))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2200,7 +2259,7 @@ pub fn render(
                         )),
                 ),
         )
-        .child(model_summary_table(app, cx))
+        .child(model_summary_table(app, width, cx))
         .child(
             div()
                 .flex()
@@ -2375,25 +2434,28 @@ pub fn render(
         );
 
     // 実行バー（旧 UI の crawl-run-bar 再現）
-    let grok_pending =
-        grok_active && matches!(&app.state.settings.probe, ProbeState::Running { .. });
-    let pending = (!options.reprocess && matches!(app.state.extras.catalog, CatalogState::Running))
+    // 旧版では取得失敗も利用可否が未確定の状態。失敗理由は検索欄に残す。
+    let checked_mode = match &app.state.settings.probe {
+        ProbeState::Done {
+            mode: checked,
+            probe,
+        } if checked == mode => probe.mode(mode),
+        _ => None,
+    };
+    let grok_pending = grok_active && checked_mode.is_none();
+    let pending = (!options.reprocess
+        && !matches!(app.state.extras.catalog, CatalogState::Done(_)))
         || grok_pending;
-    let probe_failed = grok_active
-        && matches!(&app.state.settings.probe, ProbeState::Failed { mode: checked, .. } if checked == mode);
-    let model_failed =
-        !options.reprocess && matches!(app.state.extras.catalog, CatalogState::Failed(_));
-    let ready = run_ready && !pending && !probe_failed && !model_failed;
-    let check_message = if let Some(reason) = check.errors.first() {
-        reason.clone()
-    } else if grok_pending {
+    let unavailable = grok_active && checked_mode.is_some_and(|status| !status.available);
+    let ready = run_ready && !pending && !unavailable;
+    let check_message = if grok_pending {
         "モデル・認証確認中 / Grok利用可否を確認中".into()
     } else if pending {
         "モデル・認証確認中 / 実行時確認が必要".into()
-    } else if probe_failed {
-        "Grok検索の利用可否を確認できません".into()
-    } else if model_failed {
-        "モデル・認証は実行時に確認が必要".into()
+    } else if let Some(reason) = check.errors.first() {
+        reason.clone()
+    } else if unavailable {
+        "Grok検索を利用できません".into()
     } else if let Some(warning) = check.warnings.first() {
         warning.clone()
     } else {
@@ -2467,7 +2529,7 @@ pub fn render(
                     "実行中"
                 } else if ready {
                     "実行準備"
-                } else if pending {
+                } else if pending && run_ready && !unavailable {
                     "確認中"
                 } else {
                     "設定確認が必要"
@@ -2643,7 +2705,7 @@ pub fn render(
         .flex_row()
         .when(stacked, |d| d.flex_wrap())
         .items_center()
-        .gap_x(css_px(24.))
+        .gap_x(css_px(16.))
         .gap_y(css_px(12.))
         .min_h(css_px(59.))
         .py(css_px(9.))
@@ -2665,61 +2727,73 @@ pub fn render(
         .child(
             div()
                 .flex_1()
-                .gap(css_px(2.))
                 .min_w_0()
                 .flex()
-                .flex_col()
+                .items_center()
+                .flex_wrap()
+                .gap_x(css_px(if stacked { 14. } else { 24. }))
+                .gap_y(css_px(12.))
                 .child(
                     div()
-                        .text_size(css_px(16.))
-                        .line_height(css_px(20.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(if form.event_name.is_empty() {
-                            "サイドバーでイベントを選択してください".to_owned()
-                        } else {
-                            form.event_name.clone()
+                        .when(!stacked, |d| d.flex_basis(relative(0.43)))
+                        .gap(css_px(2.))
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(css_px(16.))
+                                .line_height(css_px(20.))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child(if form.event_name.is_empty() {
+                                    "サイドバーでイベントを選択してください".to_owned()
+                                } else {
+                                    form.event_name.clone()
+                                }),
+                        )
+                        .when_some(app.state.current_event.as_ref(), |d, loaded| {
+                            d.child(
+                                div()
+                                    .text_size(css_px(13.))
+                                    .line_height(css_px(18.))
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(loaded.document.event().text("venue").to_string()),
+                            )
                         }),
                 )
-                .when_some(app.state.current_event.as_ref(), |d, loaded| {
+                .when(app.state.current_event.is_some(), |d| {
                     d.child(
                         div()
-                            .text_size(css_px(13.))
-                            .line_height(css_px(18.))
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(loaded.document.event().text("venue").to_string()),
+                            .border_l_1()
+                            .border_color(rgb(BORDER))
+                            .pl(css_px(if stacked { 14. } else { 24. }))
+                            .text_size(css_px(14.))
+                            .line_height(css_px(20.))
+                            .min_w(css_px(190.))
+                            .flex()
+                            .items_center()
+                            .gap(css_px(10.))
+                            .child(icon(Icon::Calendar, 24.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(css_px(11.))
+                                            .line_height(css_px(15.))
+                                            .text_color(rgb(TEXT_SECONDARY))
+                                            .child("開催日"),
+                                    )
+                                    .child(
+                                        parse_event_date(&form.event_date)
+                                            .map(|date| date.format("%Y年%-m月%-d日").to_string())
+                                            .unwrap_or_else(|| "未設定".into()),
+                                    ),
+                            ),
                     )
                 }),
         )
-        .when(app.state.current_event.is_some(), |d| {
-            d.child(
-                div()
-                    .border_l_1()
-                    .border_color(rgb(BORDER))
-                    .pl(css_px(24.))
-                    .flex_1()
-                    .min_w(css_px(190.))
-                    .flex()
-                    .items_center()
-                    .gap(css_px(10.))
-                    .child(icon(Icon::Calendar, 24.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(css_px(11.))
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child("開催日"),
-                            )
-                            .child(
-                                parse_event_date(&form.event_date)
-                                    .map(|date| date.format("%Y年%-m月%-d日").to_string())
-                                    .unwrap_or_else(|| "未設定".into()),
-                            ),
-                    ),
-            )
-        })
         .child(
             action("edit-event", "イベント情報を編集")
                 .border_color(rgb(0x7866b0))

@@ -256,7 +256,7 @@ pub fn render(
                             .absolute()
                             .top(px(vh / 2. - 1.375 * rem))
                             .when(direction < 0, |d| d.left(px(rem)))
-                            .when(direction > 0, |d| d.right(px(rem)))
+                            .when(direction > 0, |d| d.right(px(rem + vw - usable)))
                             .size(px(2.75 * rem))
                             .rounded_full()
                             .border_1()

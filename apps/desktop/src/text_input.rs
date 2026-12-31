@@ -73,6 +73,8 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     scroll_x: Pixels,
     is_selecting: bool,
+    visual_rows: Vec<Range<usize>>,
+    visible_row: usize,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -95,6 +97,8 @@ impl TextInput {
             last_bounds: None,
             scroll_x: px(0.),
             is_selecting: false,
+            visual_rows: Vec::new(),
+            visible_row: 0,
         }
     }
 
@@ -320,7 +324,11 @@ impl TextInput {
         }
     }
 
-    fn submit(&mut self, _: &Submit, _window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.crawl_field && self.preserve_lines {
+            self.replace_text_in_range(None, "\n", window, cx);
+            return;
+        }
         cx.emit(TextInputEvent::Submitted(self.content.to_string()));
     }
 
@@ -336,7 +344,7 @@ impl TextInput {
         if event.click_count >= 3 || (self.masked && event.click_count == 2) {
             self.select_all(&SelectAll, window, cx);
         } else if event.click_count == 2 && !self.content.is_empty() {
-            let mut start = idx.min(self.content.len());
+            let mut start = self.visible_index(idx.min(self.content.len()));
             if start == self.content.len() {
                 start = self
                     .content
@@ -380,6 +388,37 @@ impl TextInput {
     ) {
         if self.is_selecting {
             self.select_to(self.index_for_mouse_position(event.position), window, cx);
+        }
+    }
+
+    fn visible_index(&self, index: usize) -> usize {
+        self.visual_rows
+            .get(self.visible_row)
+            .map_or(index, |r| index.clamp(r.start, r.end))
+    }
+
+    fn move_row(
+        &mut self,
+        delta: isize,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = self.visible_row.saturating_add_signed(delta);
+        let Some(target) = self.visual_rows.get(row) else {
+            return;
+        };
+        let Some(line) = &self.last_layout else {
+            return;
+        };
+        let x = line.x_for_index(self.cursor_offset()) - self.scroll_x;
+        let index = line
+            .closest_index_for_x(line.x_for_index(target.start) + x)
+            .clamp(target.start, target.end);
+        if select {
+            self.select_to(index, window, cx);
+        } else {
+            self.move_to(index, window, cx);
         }
     }
 
@@ -633,7 +672,7 @@ impl EntityInputHandler for TextInput {
                 .nth(char_idx)
                 .map_or(self.content.len(), |(b, _)| b)
         } else {
-            utf8_index.min(self.content.len())
+            self.visible_index(utf8_index.min(self.content.len()))
         };
         Some(self.offset_to_utf16(actual))
     }
@@ -644,6 +683,9 @@ struct TextElement {
 }
 
 struct PrepaintState {
+    visual_rows: Vec<Range<usize>>,
+    visible_row: usize,
+    clip_width: Pixels,
     scroll_x: Pixels,
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
@@ -752,12 +794,50 @@ impl Element for TextElement {
         };
 
         let font_size = style.font_size.to_pixels(window.rem_size());
+        // 旧版の rows=1 の textarea。改行と折り返しを区別し、保存文字列には折り返しを入れない。
+        let mut visual_rows = Vec::new();
+        if input.crawl_field
+            && input.preserve_lines
+            && !input.content.is_empty()
+            && let Ok(lines) = window.text_system().shape_text(
+                input.content.clone(),
+                font_size,
+                &runs,
+                Some(bounds.size.width.max(px(1.))),
+                None,
+            )
+        {
+            let mut base = 0;
+            for wrapped in lines {
+                let mut start = base;
+                for boundary in &wrapped.wrap_boundaries {
+                    let end = base
+                        + wrapped.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+                            .index;
+                    visual_rows.push(start..end);
+                    start = end;
+                }
+                visual_rows.push(start..base + wrapped.len());
+                base += wrapped.len() + 1;
+            }
+        }
+        let visible_row = if input.focus_handle.is_focused(window) {
+            visual_rows
+                .iter()
+                .rposition(|r| r.start <= cursor_idx)
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let line = window
             .text_system()
             .shape_line(display_text, font_size, &runs, None);
 
         // 文字の描画、ドラッグ選択、IME 候補位置の原点を同じだけずらす。
-        let scroll_x = if input.focus_handle.is_focused(window) && !input.content.is_empty() {
+        let visible = visual_rows.get(visible_row);
+        let scroll_x = if let Some(row) = visible {
+            line.x_for_index(row.start)
+        } else if input.focus_handle.is_focused(window) && !input.content.is_empty() {
             let visible = (bounds.size.width - px(1.5)).max(px(0.));
             let caret = line.x_for_index(cursor_idx);
             input
@@ -801,7 +881,13 @@ impl Element for TextElement {
             )
         };
 
+        let clip_width = visible.map_or(bounds.size.width, |row| {
+            (line.x_for_index(row.end) - scroll_x + px(1.5)).min(bounds.size.width)
+        });
         PrepaintState {
+            visual_rows,
+            visible_row,
+            clip_width,
             scroll_x,
             line: Some(line),
             cursor,
@@ -825,31 +911,38 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-            if let Some(selection) = prepaint.selection.take() {
-                window.paint_quad(selection);
-            }
-            if let Some(line) = prepaint.line.take() {
-                let _ = line.paint(
-                    point(bounds.left() - prepaint.scroll_x, bounds.top()),
-                    window.line_height(),
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-                if focus_handle.is_focused(window)
-                    && let Some(cursor) = prepaint.cursor.take()
-                {
-                    window.paint_quad(cursor);
+        window.with_content_mask(
+            Some(gpui::ContentMask {
+                bounds: Bounds::new(bounds.origin, size(prepaint.clip_width, bounds.size.height)),
+            }),
+            |window| {
+                if let Some(selection) = prepaint.selection.take() {
+                    window.paint_quad(selection);
                 }
-                self.input.update(cx, |input, _| {
-                    input.last_layout = Some(line);
-                    input.last_bounds = Some(bounds);
-                    input.scroll_x = prepaint.scroll_x;
-                });
-            }
-        });
+                if let Some(line) = prepaint.line.take() {
+                    let _ = line.paint(
+                        point(bounds.left() - prepaint.scroll_x, bounds.top()),
+                        window.line_height(),
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                    if focus_handle.is_focused(window)
+                        && let Some(cursor) = prepaint.cursor.take()
+                    {
+                        window.paint_quad(cursor);
+                    }
+                    self.input.update(cx, |input, _| {
+                        input.visual_rows = std::mem::take(&mut prepaint.visual_rows);
+                        input.visible_row = prepaint.visible_row;
+                        input.last_layout = Some(line);
+                        input.last_bounds = Some(bounds);
+                        input.scroll_x = prepaint.scroll_x;
+                    });
+                }
+            },
+        );
     }
 }
 
@@ -874,6 +967,19 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
+            .when(self.crawl_field && self.preserve_lines, |d| {
+                d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    let delta = match event.keystroke.key.as_str() {
+                        "up" => -1,
+                        "down" => 1,
+                        _ => return,
+                    };
+                    if this.marked_range.is_none() {
+                        this.move_row(delta, event.keystroke.modifiers.shift, window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -914,7 +1020,7 @@ impl Render for TextInput {
                 d.px(rems(7. / 16.))
                     .py(rems(5. / 16.))
                     .text_size(rems(0.75))
-                    .line_height(rems(1.))
+                    .line_height(rems(if self.preserve_lines { 18. / 16. } else { 1. }))
                     .border_color(rgb(if focused { ACCENT } else { 0x33475d }))
             })
             .when(
