@@ -1,8 +1,8 @@
 {
   "desktop": {
-    "version": "0.1.62",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.62/EventAutoPin.exe",
-    "notes": "サークル一覧の直接編集と自動保存、画像拡大、地図や各タブの操作を改善し、お品書きの連続閲覧を追加",
+    "version": "0.1.63",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.63/EventAutoPin.exe",
+    "notes": "サークル表の行高とTab移動、クロールのURLとモデル表示、画像拡大、設定の折り返しを修正",
     "date": "2026-12-31"
   },
   "mobile": {
