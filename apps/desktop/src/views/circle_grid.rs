@@ -235,7 +235,9 @@ pub(super) fn header_cell(col: usize, width: f32, cx: &mut Cx<'_>) -> Div {
         .w(super::css(width))
         .flex_none()
         .px_2()
-        .child(LABELS[col])
+        // CJK の小書き文字の禁則で GPUI は「カッ」をまとめるが、旧表は
+        // 1文字単位で折り返す。列を広げたときはそのまま1行に戻す。
+        .child(LABELS[col].replace('ッ', "\u{200b}ッ"))
         .child(
             div()
                 .id(("resize-column", col))

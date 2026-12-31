@@ -233,6 +233,9 @@ impl SourceRow {
 #[derive(Default)]
 pub(crate) struct CrawlUi {
     rows: Vec<SourceRow>,
+    codex_models: Option<Vec<(String, String)>>,
+    catalog_loaded: bool,
+    probe_form: Option<(CrawlOptions, Vec<String>)>,
     scroll: gpui::ScrollHandle,
     tools: bool,
     presets: bool,
@@ -901,6 +904,11 @@ fn select_field(
         }
         Choice::Model(idx, which) | Choice::Proxy(idx, which) => {
             let slot = app.state.settings.roles[idx].slot(which);
+            if slot.provider == "cli:codex"
+                && let Some(cache) = &app.crawl_ui.codex_models
+            {
+                options.clone_from(cache);
+            }
             options.extend(
                 app.state
                     .catalog_models(&slot.provider)
@@ -913,7 +921,16 @@ fn select_field(
                 .chain(std::iter::once(slot.model.as_str()))
             {
                 if !model.is_empty() && !options.iter().any(|(id, _)| id == model) {
-                    options.push((model.into(), suggested_model_label(&slot.provider, model)));
+                    if slot.provider == "cli:codex"
+                        && app.crawl_ui.codex_models.is_some()
+                        && model != slot.model
+                    {
+                        continue;
+                    }
+                    options.push((
+                        model.into(),
+                        suggested_model_label(app, &slot.provider, model),
+                    ));
                 }
             }
         }
@@ -1444,11 +1461,60 @@ fn dialog(
             .into_any_element(),
     )
 }
-fn suggested_model_label(provider: &str, model: &str) -> String {
-    // カタログにない保存値は削らず、取得できたモデルと区別する。
-    if !matches!(model, "無効" | "—" | "")
-        && eap_pipeline::model_catalog::catalog_provider(provider).is_some()
+// 旧codex_candidate_modelsと同じ表示用キャッシュだけを参照する。
+// 保存したモデルが一覧から消えても、別候補を自動選択しない。
+fn codex_models() -> Option<Vec<(String, String)>> {
+    let path = Path::new(&std::env::var_os("USERPROFILE")?).join(".codex/models_cache.json");
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let rows: Vec<_> = data
+        .get("models")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let id = item["slug"].as_str()?;
+            if id.is_empty() || item["visibility"] != "list" {
+                return None;
+            }
+            let name = item["display_name"].as_str().unwrap_or(id);
+            let suffix = match item["input_modalities"].as_array() {
+                Some(inputs) if inputs.iter().any(|v| v == "text") => "",
+                Some(_) => return None,
+                None => " / 能力未確認",
+            };
+            Some((id.to_owned(), format!("{name} / Codex CLI cache{suffix}")))
+        })
+        .collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
+fn suggested_model_label(app: &EventAutoPinApp, provider: &str, model: &str) -> String {
+    if matches!(model, "無効" | "—" | "") {
+        return model.to_owned();
+    }
+    if provider == "cli:codex"
+        && let Some(cache) = &app.crawl_ui.codex_models
     {
+        return cache
+            .iter()
+            .find(|(id, _)| id == model)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| format!("{model}（能力未確認）"));
+    }
+    if provider == "cli:grok"
+        && matches!(
+            app.state.extras.catalog,
+            crate::features::CatalogState::Done(_)
+        )
+    {
+        return if model_suggestions(provider).contains(&model) {
+            format!("{model} / Grok Build")
+        } else {
+            format!("{model}（能力未確認）")
+        };
+    }
+
+    // カタログにない保存値は削らず、取得できたモデルと区別する。
+    if eap_pipeline::model_catalog::catalog_provider(provider).is_some() {
         return format!("{model}（利用状態未確認）");
     }
     if !model_suggestions(provider).contains(&model) {
@@ -1591,7 +1657,8 @@ fn model_summary_table(
                             .py(css_px(3.))
                             .line_height(css_px(12. * 20. / 14.))
                             .pl(css_px(8.))
-                            .pr(css_px(3.))
+                            .pr(css_px(5.))
+                            .gap(css_px(5.))
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -1608,7 +1675,7 @@ fn model_summary_table(
                                             .find(|item| item.id == model)
                                             .map(|item| item.label)
                                             .unwrap_or_else(|| {
-                                                suggested_model_label(&slot.provider, model)
+                                                suggested_model_label(app, &slot.provider, model)
                                             }),
                                     ),
                             )
@@ -1732,6 +1799,11 @@ pub fn render(
     let options = form.options.clone();
     use crate::features::CatalogState;
     use crate::settings_model::ProbeState;
+    let loaded = matches!(app.state.extras.catalog, CatalogState::Done(_));
+    if app.crawl_ui.catalog_loaded != loaded {
+        app.crawl_ui.codex_models = if loaded { codex_models() } else { None };
+        app.crawl_ui.catalog_loaded = loaded;
+    }
     if !options.reprocess && matches!(app.state.extras.catalog, CatalogState::Idle) {
         app.run_catalog_fetch(cx);
     }
@@ -2574,7 +2646,40 @@ pub fn render(
         check.errors.insert(0, format!("Grok {mode}: {reason}"));
     }
     let ready = check.is_ok() && !pending;
-    let check_message = if grok_pending {
+    // 旧 refreshGrokAvailability は検索欄だけを書き換える。実行バーは
+    // updateCrawlSettingsStatus の呼出時（フォームの変更・実行時）に再検証する。
+    // 実行可否と警告一覧は常に最新の判定を使用し、診断文の更新のみ分ける。
+    if grok_pending || app.crawl_ui.probe_form.is_some() {
+        let mut fields = vec![
+            form.output_dir.clone(),
+            form.event_date.clone(),
+            form.days_before.clone(),
+            form.days_after.clone(),
+        ];
+        fields.extend(
+            app.crawl_ui
+                .rows
+                .iter()
+                .flat_map(|row| row.fields.iter())
+                .map(|field| field.read(cx).text().to_owned()),
+        );
+        for role in &app.state.settings.roles {
+            for slot in [&role.primary, &role.fallback] {
+                fields.extend([
+                    slot.provider.clone(),
+                    slot.model.clone(),
+                    slot.effort.clone(),
+                ]);
+            }
+        }
+        let current = (options.clone(), fields);
+        if grok_pending {
+            app.crawl_ui.probe_form = Some(current);
+        } else if app.crawl_ui.probe_form.as_ref() != Some(&current) {
+            app.crawl_ui.probe_form = None;
+        }
+    }
+    let check_message = if grok_pending || app.crawl_ui.probe_form.is_some() {
         "モデル・認証確認中 / Grok利用可否を確認中".into()
     } else if pending {
         "モデル・認証確認中 / 実行時確認が必要".into()
@@ -2688,6 +2793,7 @@ pub fn render(
                 .border_color(rgb(0xbe9cfb))
                 .bg(gradient(180., 0x9666ff, 0x5826f4))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.crawl_ui.probe_form = None;
                     if let Some(error) = &run_error {
                         this.state
                             .set_error(format!("巡回・解析を開始できません: {error}"));

@@ -702,7 +702,7 @@ pub fn render(
 ) -> impl IntoElement {
     let form = &app.settings_form;
     let updater = update_panel(app, cx);
-    let shortcuts = shortcuts_table_panel();
+    let shortcuts = shortcuts_table_panel(window);
     let hint = "専用venv・モデルキャッシュはPCごとに異なるため、配布先で設定してください。モデルパスを指定した場合はHub IDより優先します。";
     // 旧CSSの行ピッチは (20px + 上下4px + gap-y-2) × 倍率 + 枠2px。
     // 各行で高さとgapを個別に丸めると端数が累積するので、行の先頭を基準にする。
@@ -1147,7 +1147,14 @@ pub(crate) fn save_desktop_from_inputs(
     cx.notify();
 }
 
-fn shortcuts_table_panel() -> Div {
+fn shortcuts_table_panel(window: &Window) -> Div {
+    // border-collapse の旧表は行高28 CSS px＋実線1px。各行を個別に
+    // 切り上げず、累積した境界の差分を取る（120%で34/35pxを交互に使う）。
+    let scale = window.scale_factor();
+    let pitch = (f32::from(window.rem_size()) * 1.75 + 1.) * scale;
+    // 表の端では隣のセルと共有する罫線の半分だけを含める。
+    let boundary = |i: usize| (i as f32 * pitch - if i == 0 { 0. } else { 0.5 * scale }).round();
+    let height = |i| px((boundary(i + 1) - boundary(i)) / scale);
     const ROWS: &[(&str, &str)] = &[
         ("Alt + 1", "クロール実行タブ"),
         ("Alt + 2", "サークルリスト編集タブ"),
@@ -1173,7 +1180,8 @@ fn shortcuts_table_panel() -> Div {
             div()
                 .flex()
                 .px_2()
-                .py_1p5()
+                .h(height(0))
+                .items_center()
                 .line_height(rems(1.))
                 .bg(rgb(BG_ELEVATED))
                 .border_b_1()
@@ -1184,12 +1192,13 @@ fn shortcuts_table_panel() -> Div {
                 .child(div().w(rems(107.15 / 16.)).child("キー"))
                 .child("操作"),
         )
-        .children(ROWS.iter().map(|&(keys, desc)| {
+        .children(ROWS.iter().enumerate().map(|(i, &(keys, desc))| {
             div()
                 .flex()
                 .items_center()
                 .px_2()
-                .py_1()
+                .flex_none()
+                .h(height(i + 1))
                 .border_b_1()
                 .border_color(rgb(BORDER_SUBTLE))
                 .child(

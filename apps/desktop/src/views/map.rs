@@ -771,7 +771,8 @@ pub fn render(
             div()
                 .flex_none()
                 .px_2()
-                .py_1p5()
+                .pt_1p5()
+                .pb_1p5()
                 .bg(rgb(BG_SURFACE))
                 .border_b_1()
                 .border_color(rgb(BORDER_STRONG))
@@ -779,6 +780,7 @@ pub fn render(
                 .flex_wrap()
                 .items_center()
                 .gap_3()
+                .gap_y(px((12. * ui_scale).ceil()))
                 .child("マップ:")
                 .child(map_select("map-number", app.state.map_slots.iter().map(|s| format!("マップ {}", s.map_number)).collect(),
                     app.state.active_map_index, window, cx, |app, index, _| {
@@ -1258,24 +1260,25 @@ pub fn render(
                                         // 旧 .map-pin-tooltip は mapInner と共に拡縮する。
                                         .when_some(opacities.get(&idx).copied(), |el, alpha| {
                                             el.child(div().absolute()
-                                                .bottom(px(height + 7.0 * scale))
+                                                .bottom(px(height + (8. - 1. / ui_scale) * scale))
                                                 .left(px(width / 2.0 - 104.0 * scale))
                                                 .w(px(208.0 * scale))
-                                                .px(px(10.0 * scale)).py(px(8.0 * scale))
+                                                .px(px(10.0 * scale)).py(px((8. + 1. / ui_scale) * scale))
                                                 .rounded(px(6.0 * scale))
                                                 .bg(rgb(0x0f172a).opacity(0.72))
-                                                .border(px(scale)).border_l(px(4.0 * scale))
-                                                .border_color(rgb(0xffffff).opacity(0.22))
+                                                .child(div().absolute().inset_0().rounded(px(6. * scale))
+                                                    .border(px(scale / ui_scale))
+                                                    .border_color(rgb(0xffffff).opacity(0.22)))
                                                 .shadow(vec![gpui::BoxShadow { inset:false, color:gpui::rgba(0x0000001a).into(), offset:gpui::point(px(0.),px(20.*scale)), blur_radius:px(25.*scale), spread_radius:px(-5.*scale) }])
                                                 .flex().flex_col().items_center()
-                                                .child(div().absolute().left(px(-4.0 * scale)).top_0().bottom_0().w(px(4.0 * scale)).bg(pin_color.opacity(0.86)))
+                                                .child(div().absolute().left_0().top_0().bottom_0().w(px(4.0 * scale / ui_scale)).bg(pin_color.opacity(0.86)))
                                                 .when_some(pin.cut_thumb, |d, decoded| {
                                                     d.child(div().child(centered_cut(decoded))
                                                         .size(px(112.0 * scale)).overflow_hidden()
                                                         .rounded(px(6.0 * scale)).mb(px(8.0 * scale)))
                                                 })
                                                 .child(div().w_full().text_center().text_color(rgb(0xffffff))
-                                                    .text_size(px(14.0 * scale)).line_height(px(19.25 * scale))
+                                                    .text_size(px(14.0 * scale)).line_height(px(19.25 * scale)).min_h(px(19.25 * scale))
                                                     .child(format!("{} {}", pin.full_space, pin.name)))
                                                 .opacity(alpha))
                                         })
@@ -1321,6 +1324,9 @@ fn render_map_sidebar(
     (disp_w, disp_h, shift_x, shift_y): (f32, f32, f32, f32),
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement {
+    let device_scale = window.scale_factor();
+    let row_pitch = f32::from(window.rem_size()) * (18. / 16.) * device_scale;
+    let row_edge = |i: usize| (i as f32 * row_pitch).ceil() / device_scale;
     let viewport = app.map_scroll.bounds().size;
     let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
     let selected_idx = app
@@ -1520,14 +1526,15 @@ fn render_map_sidebar(
                                 fields
                                     .into_iter()
                                     .filter(|(label, v)| *label != "メモ" || !v.is_empty())
-                                    .map(|(label, value)| {
+                                    .enumerate()
+                                    .map(|(i, (label, value))| {
                                         div()
                                             .flex()
                                             .items_start()
                                             .text_xs()
                                             .gap_2()
                                             .line_height(gpui::rems(1.))
-                                            .mb(gpui::rems(0.125))
+                                            .min_h(px(row_edge(i + 1) - row_edge(i)))
                                             .child(
                                                 div()
                                                     .flex_none()
@@ -1549,7 +1556,7 @@ fn render_map_sidebar(
                                                     .id("map-open-memo")
                                                     .cursor_pointer()
                                                     .text_xs()
-                                                    .text_color(rgb(0x51a2ff))
+                                                    .text_color(rgb(0x60a5fa))
                                                     .py_1()
                                                     .child("開く")
                                                     .on_click(move |_, _, cx| cx.open_url(&url)),

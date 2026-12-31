@@ -191,6 +191,10 @@ pub(crate) fn render(
     cx: &mut Context<EventAutoPinApp>,
 ) -> impl IntoElement + use<> {
     let margin = window.rem_size() / 4.;
+    // 旧版の選択肢は行高20px＋上下4px。行単位の丸めで下端がずれないようにする。
+    let scale = window.scale_factor();
+    let pitch = f32::from(window.rem_size()) * 1.75 * scale;
+    let edge = |i: usize| (pitch * i as f32).round();
     let width = (menu.viewport.width - margin * 2.).max(px(1.));
     let room = menu
         .rect
@@ -211,7 +215,13 @@ pub(crate) fn render(
         .border_1()
         .border_color(rgb(BORDER_STRONG))
         .rounded(rems(0.25))
-        .shadow_lg()
+        .shadow(vec![gpui::BoxShadow {
+            inset: false,
+            color: gpui::rgba(0x00000055).into(),
+            offset: gpui::point(px(0.), margin),
+            blur_radius: margin * 3.,
+            spread_radius: px(0.),
+        }])
         .text_sm()
         .text_color(rgb(TEXT_PRIMARY))
         .line_height(rems(1.25))
@@ -245,7 +255,10 @@ pub(crate) fn render(
             div()
                 .id(("select-option", i))
                 .px_2()
-                .py_1()
+                .h(px((edge(i + 1) - edge(i)) / scale))
+                .flex_none()
+                .flex()
+                .items_center()
                 .cursor_pointer()
                 .when(i == menu.active, |d| {
                     d.bg(rgb(0x5478a8)).text_color(rgb(0xffffff))
