@@ -1,9 +1,9 @@
 {
   "desktop": {
-    "version": "0.1.57",
-    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.57/EventAutoPin.exe",
-    "notes": "GPUIデスクトップUI再構築（サークルリスト・マップ編集・画像ビューア・クロール実行・過去出展検索・メインウィンドウタイトル設定）を反映",
-    "date": "2026-12-30"
+    "version": "0.1.62",
+    "url": "https://github.com/ttttdiva/Event-AutoPin/releases/download/desktop-v0.1.62/EventAutoPin.exe",
+    "notes": "サークル一覧の直接編集と自動保存、画像拡大、地図や各タブの操作を改善し、お品書きの連続閲覧を追加",
+    "date": "2026-12-31"
   },
   "mobile": {
     "version": "1.4.97",
